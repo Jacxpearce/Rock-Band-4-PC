@@ -21,8 +21,7 @@ is no CPU emulation. Graphics are translated to Vulkan. A fallback version using
 **RB4Native.exe** is the direction of the project: the game on a runtime written for it, with shadPS4's parts
 replaced one library at a time. Graphics is the largest part still provided by shadPS4.
 
-**RB4Recomp.exe** is a build of [shadPS4](https://github.com/shadps4-emu/shadPS4) with this project's fixes. It also
-installs the game. The launcher's Play button starts RB4Native.exe.
+**RB4Recomp.exe** is a build of [shadPS4](https://github.com/shadps4-emu/shadPS4) with this project's fixes. The launcher's Play button starts RB4Native.exe.
 
 ## 🚀 Getting started
 
