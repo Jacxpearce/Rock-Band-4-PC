@@ -133,7 +133,18 @@ inline constexpr bool kHasPipelineList = false;
 // controller before the game or a guitar reads it (src/rb4/controller_remap.cpp); the players' instruments under
 // Players ---
 
-inline constexpr std::array<KeyDefault, 0> kKeyboardDefaults{};
+// Rock Band 4's keys by default: the arrows strum and navigate (the d-pad, not the SDK's camera stick, which the game
+// does not use), so the right stick has none.
+inline constexpr std::array<KeyDefault, 8> kKeyboardDefaults{{
+    {"keybind_dpad_up", "Up"},
+    {"keybind_dpad_down", "Down"},
+    {"keybind_dpad_left", "Left"},
+    {"keybind_dpad_right", "Right"},
+    {"keybind_rstick_up", ""},
+    {"keybind_rstick_down", ""},
+    {"keybind_rstick_left", ""},
+    {"keybind_rstick_right", ""},
+}};
 inline constexpr const char* kKeyboardTapTarget = "";
 // The whammy bar and tilt calibrated on the Controls tab (gamepad_whammy_calibration, gamepad_tilt_calibration),
 // read by the emulator for a controller that plays a guitar (src/rb4/controller_remap.cpp).

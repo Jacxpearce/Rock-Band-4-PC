@@ -4501,7 +4501,7 @@ Texts ForPs4(Texts t) {
       "Before you play, the game has to be installed. The launcher installs it from your PlayStation 4 packages; "
       "you only need to do it once.";
   t.settings_controls_note =
-      "Keyboard: Enter Options, N Cross, B Circle, arrows (user\\input_config\\default.ini). Controllers work as they are.";
+      "Keyboard: player 1 plays with the keys on Controls > Keyboard. Controllers work as they are.";
   t.need_iso = "Your PlayStation 4 packages";
   t.need_iso_hint = "Your copy of %s: its fake packages (fPKG: the game, its update, its add-ons), or a dump.";
   t.choose_title = "Choose your package";
