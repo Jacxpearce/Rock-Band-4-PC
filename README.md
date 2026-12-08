@@ -9,7 +9,7 @@ with update 2.21 and any add-ons. This repository and its releases contain no ga
 ## 🎸 How it runs
 
 The PS4's CPU is an x86-64 processor, so Rock Band 4's code runs directly on your CPU, unchanged. There
-is no CPU emulation. Graphics are translated to Vulkan. A fallback version using shadps4 is also provided, therr are two executables:
+is no CPU emulation. Graphics are translated to Vulkan. A fallback version using shadps4 is also provided, there are two executables:
 
 | | **RB4Native.exe** (default) | **RB4Recomp.exe** (fallback) |
 |---|---|---|
