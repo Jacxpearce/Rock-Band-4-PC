@@ -131,6 +131,7 @@ The first build takes 20 to 60 minutes. ForgeTool (the Convert tab) is copied in
 - Dear ImGui, SDL, toml++ and stb, the launcher's libraries
 - The Oswald and Source Sans 3 fonts (SIL Open Font License), in the launcher and the quit prompt
 - Harmonix, for Rock Band 4
+- Claude, by Anthropic
 
 ## 📜 License
 
