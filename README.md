@@ -46,14 +46,14 @@ Retail packages can't be installed; make fake packages of your copy first.
 
 ## ✨ Features
 
-- **Install from your own copy:** fake packages or a dump; the game, its update and its add-ons in one go. Add-on
+- **Install from your own copy:** fake packages or a dump of the game, its update and its add-ons in one go. Add-on
   packages can also be installed later, on their own.
-- **Your songs folder read in place:** point the launcher at your add-on folder; nothing is copied. Each add-on can be
+- **Your songs folder read in place:** point the launcher at your add-on folder (This is where converts are saved), nothing is copied. Each add-on can be
   turned on or off.
 - **Song conversion:** turn Clone Hero songs and Rock Band 3 packages (`rb3con`) into Rock Band 4 add-ons from the
   launcher's Convert tab, with ForgeTool, from a fork of [LibForge](https://github.com/maxton/LibForge) (LGPL 2.1).
 - **Plastic instruments:** each player can play as a controller, a guitar or a drum kit. Guitars that show up as a
-  controller work, including the CRKD guitars in their PC mode.
+  controller work, including the CRKD guitars in their PC mode (Mode 1).
 - **Controller layouts:** remap each controller's buttons in the launcher, and calibrate the whammy bar and tilt.
 - **Native controller input** (RB4Native, new): controllers, keyboard, light bar and rumble read and driven by the
   runtime itself, up to four players.
@@ -61,9 +61,9 @@ Retail packages can't be installed; make fake packages of your copy first.
   only draw more often.
 - **Your profile name in the game:** the launcher's profile is player 1's name.
 - **Trophies without the console's trophy key:** the icons come from your copy, the names from this project's own list.
-  The launcher's Achievements page shows them.
+  The launcher's Trophy tab shows them.
 - **Saves where you can find them:** `user\home\1000\savedata\` next to the game.
-- **"Quit the game?"** with B (Circle, the red fret) on the main menu (RB4Native, new).
+- **"Quit the game?"** with B on the main menu (RB4Native, new).
 - **Graphics fixes:** a black box that covered part of the picture, occlusion queries, and several shader and Vulkan fixes, some of them
   from the [Bloodborne PC port](https://github.com/Supermedo/bloodborne_pc).
 - **The game's window on the launcher's monitor**, windowed, borderless or exclusive full screen.
@@ -77,8 +77,8 @@ Retail packages can't be installed; make fake packages of your copy first.
 | **Play** | ▶️ | Starts the game with your profile |
 | **DLC** | 📦 | Your songs folder, and the add-ons installed with the game, each on or off |
 | **Convert** | 🔄 | Converts Clone Hero songs and Rock Band 3 packages into Rock Band 4 add-ons |
-| **Achievements** | 🏆 | Your trophies and your progress |
-| **Mods** | 🧩 | Developer switches (the game has no mod packs yet) |
+| **Achievements(Trophies)** | 🏆 | Your trophies and your progress |
+| **Mods** | 🧩 | Developer switches (the game has no compatible mod packs yet) |
 | **Controls** | 🎛️ | Controller layouts, whammy and tilt calibration, keyboard keys, each player's instrument, button glyphs |
 | **Settings** | ⚙️ | Display, monitor, frame rate and more |
 
@@ -90,11 +90,13 @@ Open an issue and attach the logs from the session where it went wrong, with wha
 - `RB4Native.log` next to the game (RB4Native.exe)
 - `user\log\rb4recomp.log` (the renderer and shadPS4's libraries)
 
-### Known limitations
+### Known limitations/Issues
 
 - Online features are off: the game runs as if PlayStation Network were unavailable.
 - The audio output adds about 20 ms of delay of its own; the game's calibration accounts for it.
 - RB4Native.exe still uses shadPS4 for graphics, video, the PS4 user service and the network libraries.
+- Official DLC Install into the addcont folder, instead of your user picked folder
+- Only guitar and bass have been tested using a CRKD Multi-platform guitar
 
 ## 🔧 Building from source
 
