@@ -2,17 +2,17 @@
 
 Rock Band 4 for the PlayStation 4 (USA, CUSA02084, update 2.21), running on Windows from your own copy of the game.
 
-> **The game is not included.** You need your own copy of Rock Band 4 for PS4, as fake packages (fPKG) of the game,
-> update 2.21 and any add-ons, or as a dump. This repository and its releases contain no game code, data, art or keys:
-> the launcher installs your copy on your PC the first time it runs.
+> **The game is not included.** You need your own copy of Rock Band 4 for PS4, as a fake package (fPKG), or a dump straight from your ps4
+with update 2.21 and any add-ons. This repository and its releases contain no game code, data, art or keys
+> the launcher extracts and installs your copy on your PC and translates all of the code once during setup.
 
 ## 🎸 How it runs
 
-The PS4's CPU is an ordinary x86-64 processor, so Rock Band 4's own code runs directly on your CPU, unchanged. There
+The PS4's CPU is an x86-64 processor, so Rock Band 4's own code runs directly on your CPU, unchanged. There
 is no CPU emulation. What a PC lacks is the PS4's operating system and graphics hardware, which the game calls into
 for everything else. This project provides those, in two executables:
 
-| | **RB4Native.exe** (default) | **RB4Recomp.exe** |
+| | **RB4Native.exe** (default) | **RB4Recomp.exe (fallback)** |
 |---|---|---|
 | Loads and links the game's code | this project's own runtime | shadPS4's loader, at first run, into `RB4Game.dll` |
 | Threads, timers, files, memory for the game's code | this project's own runtime | shadPS4 |
@@ -29,13 +29,12 @@ and RB4Recomp.exe otherwise.
 ## 🚀 Getting started
 
 1. Download the latest release zip and extract it anywhere.
-2. Make fake packages (fPKG) of your own copy: the game, update 2.21 and any add-ons, all in one folder.
-3. Open `Rock Band 4 Launcher.exe` and choose any one of those packages. The launcher checks that it's the right game,
-   then installs the game, its update and its add-ons from that folder. This takes 10 to 30 minutes and about 24 GB.
-   A dump works too: choose its `eboot.bin`.
+2. Fake packages of your own copy of the game, update 2.21 and any add-ons, extract and install together if they are in the same folder when chosen during setup.
+3. Open `Rock Band 4 Launcher.exe` and choose the game pkg or eboot.bin. The launcher checks that it's the right game,
+   then installs the game, its update and its add-ons from that folder. This takes 5 to 30 minutes depending on your drive's speed and is about 24 GB.
 4. Press **Play**.
 
-Retail packages can't be installed; make fake packages of your copy first.
+Retail packages can't be installed, they require keys that this repo does not include. If you must, make fake packages of your copy first.
 
 ## 💻 Requirements
 
@@ -43,27 +42,26 @@ Retail packages can't be installed; make fake packages of your copy first.
 - A graphics card with Vulkan 1.3
 - A CPU with AVX2 (x86-64-v3)
 - About 24 GB of free space for the installed game
+- About 7-10 GB of free ram when the game starts, it reserves memory for the gpu translation.
 
 ## ✨ Features
 
 - **Install from your own copy:** fake packages or a dump of the game, its update and its add-ons in one go. Add-on
   packages can also be installed later, on their own.
-- **Your songs folder read in place:** point the launcher at your add-on folder (This is where converts are saved), nothing is copied. Each add-on can be
-  turned on or off.
-- **Song conversion:** turn Clone Hero songs and Rock Band 3 packages (`rb3con`) into Rock Band 4 add-ons from the
+- **Your converted songs folder read in place:** point the launcher at custom location in the dlc tab
+- **Song conversion:** turn Clone Hero songs and rb3con Rock Band 3 packages into Rock Band 4 add-ons from the
   launcher's Convert tab, with ForgeTool, from a fork of [LibForge](https://github.com/maxton/LibForge) (LGPL 2.1).
-- **Plastic instruments:** each player can play as a controller, a guitar or a drum kit. Guitars that show up as a
+- **Instruments:** each player can play as a controller, a guitar or a drum kit. Guitars that show up as a
   controller work, including the CRKD guitars in their PC mode (Mode 1).
 - **Controller layouts:** remap each controller's buttons in the launcher, and calibrate the whammy bar and tilt.
-- **Native controller input** (RB4Native, new): controllers, keyboard, light bar and rumble read and driven by the
-  runtime itself, up to four players.
+- **Native controller input** (RB4Native, new): controllers and keyboard input read natively by the game, up to four players.
 - **Higher frame rates:** 60, 75, 90, 120, 144, 160, 165 or 240 FPS. Song timing follows the audio, so higher rates
   only draw more often.
 - **Your profile name in the game:** the launcher's profile is player 1's name.
-- **Trophies without the console's trophy key:** the icons come from your copy, the names from this project's own list.
+- **Trophies without the console's trophy key (WIP):** the icons come from your copy, the names from this project's own list.
   The launcher's Trophy tab shows them.
 - **Saves where you can find them:** `user\home\1000\savedata\` next to the game.
-- **"Quit the game?"** with B on the main menu (RB4Native, new).
+- **"Quit the game?"** with B on the main menu
 - **Graphics fixes:** a black box that covered part of the picture, occlusion queries, and several shader and Vulkan fixes, some of them
   from the [Bloodborne PC port](https://github.com/Supermedo/bloodborne_pc).
 - **The game's window on the launcher's monitor**, windowed, borderless or exclusive full screen.
