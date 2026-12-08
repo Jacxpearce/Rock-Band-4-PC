@@ -3,8 +3,8 @@
 Rock Band 4 for the PlayStation 4 (USA, CUSA02084, update 2.21), running on Windows from your own copy of the game.
 
 > **The game is not included.** You need your own copy of Rock Band 4 for PS4, as a fake package (fPKG), or a dump straight from your ps4
-with update 2.21 and any add-ons. This repository and its releases contain no game code, data, art or keys
-> the launcher extracts and installs your copy on your PC and translates all of the code once during setup.
+with update 2.21 and any add-ons. This repository and its releases contain no game code, data, art or keys.
+> The launcher extracts and installs your copy on your PC and translates all of the code once during setup.
 
 ## 🎸 How it runs
 
