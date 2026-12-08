@@ -1,23 +1,22 @@
 # Rock Band 4 PC
 
-Rock Band 4 for the PlayStation 4 (USA, CUSA02084, update 2.21), running on Windows from your own copy of the game.
+Rock Band 4 for the PlayStation 4 (USA, CUSA02084, update 2.21), running on Windows natively from your own copy of the game.
 
-> **The game is not included.** You need your own copy of Rock Band 4 for PS4, as a fake package (fPKG), or a dump straight from your ps4
+> **The game is not included.** You need your own copy of Rock Band 4 for PS4, as a fake package (fPKG), or a dump straight from your PS4
 with update 2.21 and any add-ons. This repository and its releases contain no game code, data, art or keys.
 > The launcher extracts and installs your copy on your PC.
 
 ## 🎸 How it runs
 
-The PS4's CPU is an x86-64 processor, so Rock Band 4's own code runs directly on your CPU, unchanged. There
-is no CPU emulation. What a PC lacks is the PS4's operating system and graphics hardware, which the game calls into
-for everything else. This project provides those, in two executables:
+The PS4's CPU is an x86-64 processor, so Rock Band 4's code runs directly on your CPU, unchanged. There
+is no CPU emulation. Graphics are translated to Vulkan. A fallback version using shadps4 is also provided, therr are two executables:
 
-| | **RB4Native.exe** (default) | **RB4Recomp.exe (fallback)** |
+| | **RB4Native.exe** (default) | **RB4Recomp.exe** (fallback) |
 |---|---|---|
 | Loads and links the game's code | this project's own runtime | shadPS4's loader, at first run, into `RB4Game.dll` |
 | Threads, timers, files, memory for the game's code | this project's own runtime | shadPS4 |
 | Save data, trophies, audio output, controllers | this project's own runtime | shadPS4 |
-| Graphics (PS4 GPU commands and shaders → Vulkan), video, networking stubs | shadPS4's renderer and libraries | shadPS4 |
+| Graphics (PS4 GPU commands and shaders translated to Vulkan), video, networking stubs | shadPS4's renderer and libraries | shadPS4 |
 
 **RB4Native.exe** is the direction of the project: the game on a runtime written for it, with shadPS4's parts
 replaced one library at a time. Graphics is the largest part still provided by shadPS4.
