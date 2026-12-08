@@ -1,0 +1,47 @@
+From eacafe67a8aadc6415ad6ecf2d96e673e894047d Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sun, 6 Dec 2026 04:48:34 -0500
+Subject: [PATCH] No Xbox 360 or Xenos in a PlayStation 4 game's settings
+
+The hints and notices the Display settings can show (the image format,
+the graphics card, the renderer) and the add-on and controller texts
+speak of the game instead of the Xbox 360, Xenos or NativeXRenderer.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Jnri5zWEn2N7sPHcLwG3Bc
+---
+ texts.cpp | 18 ++++++++++++++++++
+ 1 file changed, 18 insertions(+)
+
+diff --git a/texts.cpp b/texts.cpp
+index 574522b..9b899b7 100755
+--- a/texts.cpp
++++ b/texts.cpp
+@@ -4519,6 +4519,24 @@ Texts ForPs4(Texts t) {
+   t.detected_no_xex = "No param.sfo beside eboot.bin";
+   t.detected_none = "None (not the game's PlayStation 4 package)";
+   t.extracting_text = "This takes 10 to 30 minutes for the whole game. Do not close the launcher.";
++  // No Xbox 360, Xenos or NativeXRenderer in what the PlayStation 4 game shows: its settings' hints speak of the game.
++  t.format_hint_xenos = "The game always shows 16:9, with bars on a wider screen.";
++  t.xenos_text = "The game's own renderer.";
++  t.renderer_xenos_sub = "The game's own renderer.";
++  t.shadows_hint_xenos = "Not available for this game.";
++  t.api_hint = "The game draws with Vulkan.";
++  t.gpu_help =
++      "On a PC with two graphics cards (a laptop's integrated one and its dedicated one), the one the game draws with. "
++      "Automatic takes the first one Windows lists.";
++  t.xenos_notice = "This game has no upscaling, antialiasing or sharpness settings.";
++  t.xenos_notice_dlss = "This game has no upscaling, DLSS, antialiasing or sharpness settings.";
++  t.xenos_notice_msaa = "This game has no upscaling or sharpness settings.";
++  t.dlc_install_text =
++      "Choose the folder where your add-ons are (folders with sce_sys\\param.sfo). The launcher looks in it and its "
++      "subfolders; your files stay where they are. You can also drop the folder on this window.";
++  t.device_guitar = "Guitar connected";
++  t.device_drums = "Drum kit connected";
++  t.play_style_guitar = "Guitar";
+   // The Achievements tab shows the game's trophies (achievements.cpp, LoadTrophies).
+   t.nav_achievements = "Trophies";
+   t.achievements_title = "Trophies";
+-- 
+2.43.0
+

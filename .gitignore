@@ -1,0 +1,34 @@
+# Never commit the game or anything made from it: the installed game, its code, builds made with it.
+RB4Recomp/
+Releases/
+FirstRunTest/
+_build/_dev_game_code_do_not_ship/
+_build/removed_code*/
+_build/RB4Game*.dll
+_build/patches/_old/
+*.pkg
+eboot.bin
+*.prx
+*.sprx
+*.elf
+*.self
+
+# Build output and the shadPS4 checkout the build makes
+_build/build/
+_build/src/
+_build/launcher/launcher_build/
+_build/launcher/launcher_build_failed_old/
+NativeRuntime/build/
+
+# Logs, local notes and test files
+*.log
+_build/build_number.txt
+_build/crash.bin
+_build/usbregion.bin
+_build/config.json.before_vblank
+_build/rb4_gfxstats.txt.off*
+_build/install_tool_linux
+_build/rb4_launcher_src.tgz
+NativeRuntime/notes/nid_names_local.tsv
+NativeRenderer/captures/
+move_here.bat

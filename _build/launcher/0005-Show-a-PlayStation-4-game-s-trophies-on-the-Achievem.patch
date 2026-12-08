@@ -1,0 +1,367 @@
+From c2f618d631827e98e1e66e5e4833963fed906921 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sun, 6 Dec 2026 03:54:23 -0500
+Subject: [PATCH] Show a PlayStation 4 game's trophies on the Achievements tab
+
+For a game with GAME_PS4_TITLE_ID the Achievements tab, named Trophies,
+reads the port's trophy list (user\trophy\<NP communication ID>\Xml\
+TROPCONF.XML, with Icons\ from the player's game) and Player 1's unlocks
+(user\home\1000\trophy\<NP communication ID>.xml). Each trophy shows its
+grade instead of a gamerscore, and the totals count the console's points
+(bronze 15, silver 30, gold 90, platinum 180). The list is written by the
+port each time the game starts, so the launcher does not ask for it.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Jnri5zWEn2N7sPHcLwG3Bc
+---
+ achievements.cpp      | 191 ++++++++++++++++++++++++++++++++++++++++++
+ achievements.h        |   5 +-
+ page_achievements.cpp |  20 ++++-
+ shell.cpp             |   5 +-
+ texts.cpp             |   9 ++
+ 5 files changed, 225 insertions(+), 5 deletions(-)
+
+diff --git a/achievements.cpp b/achievements.cpp
+index 3f6c37b..1fea6d8 100755
+--- a/achievements.cpp
++++ b/achievements.cpp
+@@ -17,6 +17,7 @@
+ 
+ #include <algorithm>
+ #include <cstdio>
++#include <cstdlib>
+ #include <ctime>
+ #include <fstream>
+ #include <iterator>
+@@ -103,10 +104,191 @@ std::filesystem::path FromUtf8(std::string_view path) {
+ 
+ }  // namespace
+ 
++#ifdef GAME_PS4_TITLE_ID
++// A PlayStation 4 game's trophies, as the port keeps them (rb4/trophy_list.h in its source):
++// - user\trophy\<NP communication ID>\Xml\TROPCONF.XML: the list (<trophy id ttype hidden><name><detail>), made
++//   from the port's own table when there is no trophy key, and Icons\TROP<id>.PNG, from the player's game;
++// - user\home\1000\trophy\<NP communication ID>.xml: Player 1's copy of it, with unlockstate="true" and
++//   timestamp (Unix seconds) on each trophy unlocked.
++namespace {
++
++std::string Unescape(std::string_view text) {
++  std::string out;
++  for (size_t i = 0; i < text.size(); ++i) {
++    if (text[i] != '&') {
++      out += text[i];
++      continue;
++    }
++    size_t end = text.find(';', i);
++    if (end == std::string_view::npos) {
++      out += text[i];
++      continue;
++    }
++    std::string_view entity = text.substr(i + 1, end - i - 1);
++    if (entity == "amp") out += '&';
++    else if (entity == "lt") out += '<';
++    else if (entity == "gt") out += '>';
++    else if (entity == "quot") out += '"';
++    else if (entity == "apos") out += '\'';
++    else if (!entity.empty() && entity[0] == '#') {
++      unsigned long code = entity.size() > 1 && (entity[1] == 'x' || entity[1] == 'X')
++                               ? std::strtoul(std::string(entity.substr(2)).c_str(), nullptr, 16)
++                               : std::strtoul(std::string(entity.substr(1)).c_str(), nullptr, 10);
++      // UTF-8
++      if (code < 0x80) out += char(code);
++      else if (code < 0x800) { out += char(0xC0 | (code >> 6)); out += char(0x80 | (code & 0x3F)); }
++      else if (code < 0x10000) { out += char(0xE0 | (code >> 12)); out += char(0x80 | ((code >> 6) & 0x3F)); out += char(0x80 | (code & 0x3F)); }
++      else { out += char(0xF0 | (code >> 18)); out += char(0x80 | ((code >> 12) & 0x3F)); out += char(0x80 | ((code >> 6) & 0x3F)); out += char(0x80 | (code & 0x3F)); }
++    } else {
++      out += text.substr(i, end - i + 1);
++    }
++    i = end;
++  }
++  return out;
++}
++
++std::string Attribute(std::string_view tag, std::string_view name) {
++  std::string key = " " + std::string(name) + "=\"";
++  size_t at = tag.find(key);
++  if (at == std::string_view::npos) return {};
++  at += key.size();
++  size_t end = tag.find('"', at);
++  return end == std::string_view::npos ? std::string() : Unescape(tag.substr(at, end - at));
++}
++
++std::string Child(std::string_view body, std::string_view name) {
++  std::string open = "<" + std::string(name) + ">";
++  size_t at = body.find(open);
++  if (at == std::string_view::npos) return {};
++  at += open.size();
++  size_t end = body.find("</" + std::string(name) + ">", at);
++  return end == std::string_view::npos ? std::string() : Unescape(body.substr(at, end - at));
++}
++
++struct TrophyNode {
++  std::string tag;   // <trophy ...>
++  std::string body;  // between it and </trophy>
++};
++
++std::vector<TrophyNode> ReadTrophyNodes(const std::filesystem::path& path) {
++  std::vector<TrophyNode> nodes;
++  std::ifstream file(path, std::ios::binary);
++  if (!file) return nodes;
++  std::string xml((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
++  size_t at = 0;
++  while ((at = xml.find("<trophy ", at)) != std::string::npos) {
++    size_t tag_end = xml.find('>', at);
++    if (tag_end == std::string::npos) break;
++    TrophyNode node;
++    node.tag = xml.substr(at, tag_end - at);
++    if (xml[tag_end - 1] != '/') {
++      size_t close = xml.find("</trophy>", tag_end);
++      if (close == std::string::npos) break;
++      node.body = xml.substr(tag_end + 1, close - tag_end - 1);
++      at = close;
++    } else {
++      at = tag_end;
++    }
++    nodes.push_back(std::move(node));
++  }
++  return nodes;
++}
++
++// The trophy folder with a list in it (one per NP communication ID; the game has one).
++std::filesystem::path TrophyFolder(const std::filesystem::path& exe_dir) {
++  std::error_code ec;
++  for (const auto& entry : std::filesystem::directory_iterator(exe_dir / L"user" / L"trophy", ec)) {
++    if (std::filesystem::exists(entry.path() / L"Xml" / L"TROPCONF.XML", ec)) {
++      return entry.path();
++    }
++  }
++  return exe_dir / L"user" / L"trophy";
++}
++
++// The points a grade is worth on the console.
++uint32_t GradePoints(char grade) {
++  switch (grade) {
++    case 'P': return 180;
++    case 'G': return 90;
++    case 'S': return 30;
++    default: return 15;
++  }
++}
++
++std::optional<Achievements> LoadTrophies(const std::filesystem::path& exe_dir) {
++  const std::filesystem::path folder = TrophyFolder(exe_dir);
++  std::vector<TrophyNode> list = ReadTrophyNodes(folder / L"Xml" / L"TROPCONF.XML");
++  if (list.empty()) return std::nullopt;
++
++  // Player 1's unlocks: id -> Unix seconds.
++  std::vector<std::pair<int, uint64_t>> unlocks;
++  const std::filesystem::path save =
++      exe_dir / L"user" / L"home" / L"1000" / L"trophy" / (folder.filename().wstring() + L".xml");
++  for (const TrophyNode& node : ReadTrophyNodes(save)) {
++    if (Attribute(node.tag, "unlockstate") == "true") {
++      unlocks.emplace_back(std::atoi(Attribute(node.tag, "id").c_str()),
++                           std::strtoull(Attribute(node.tag, "timestamp").c_str(), nullptr, 10));
++    }
++  }
++
++#ifdef _WIN32
++  IWICImagingFactory* factory = nullptr;
++  bool com = SUCCEEDED(CoInitializeEx(nullptr, COINIT_MULTITHREADED));
++  CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory));
++#endif
++
++  constexpr uint64_t kUnixEpoch = 116'444'736'000'000'000ULL;  // 1970-01-01 in FILETIME units
++  Achievements result;
++  for (const TrophyNode& node : list) {
++    Achievement a;
++    const std::string id = Attribute(node.tag, "id");
++    a.id = uint32_t(std::atoi(id.c_str()));
++    const std::string ttype = Attribute(node.tag, "ttype");
++    a.grade = ttype.empty() ? 'B' : ttype[0];
++    a.gamerscore = GradePoints(a.grade);
++    // Shown while locked unless hidden (the Xbox flag 0x8, achievements.h).
++    a.flags = Attribute(node.tag, "hidden") == "yes" ? 0 : 0x8;
++    a.label = Child(node.body, "name");
++    a.description = Child(node.body, "detail");
++    a.unachieved_description = a.description;
++    for (const auto& [unlocked_id, seconds] : unlocks) {
++      if (unlocked_id == int(a.id)) {
++        a.unlocked = kUnixEpoch + seconds * 10'000'000ULL;
++        if (a.unlocked == kUnixEpoch) a.unlocked = kUnixEpoch + 1;
++      }
++    }
++    wchar_t icon[16];
++    std::swprintf(icon, std::size(icon), L"TROP%03u.PNG", a.id);
++#ifdef _WIN32
++    if (factory) DecodeImage(factory, folder / L"Icons" / icon, a);
++#else
++    DecodeImage(folder / L"Icons" / icon, a);
++#endif
++    result.total_gamerscore += a.gamerscore;
++    if (a.unlocked) {
++      result.unlocked++;
++      result.gamerscore += a.gamerscore;
++    }
++    result.items.push_back(std::move(a));
++  }
++
++#ifdef _WIN32
++  if (factory) factory->Release();
++  if (com) CoUninitialize();
++#endif
++  return result;
++}
++
++}  // namespace
++#endif  // GAME_PS4_TITLE_ID
++
+ // The game's user data folder: userdata\ next to it, or Documents\<game::kDocumentsFolder> (src/startup.cpp,
+ // ConfigureUserData).
+ // The one that has the list.
+ std::filesystem::path AchievementsFolder(const std::filesystem::path& exe_dir) {
++#ifdef GAME_PS4_TITLE_ID
++  return TrophyFolder(exe_dir);
++#endif
+   wchar_t name[16];
+   std::swprintf(name, std::size(name), L"%08X.info.toml", game::kTitleId);
+   std::error_code ec;
+@@ -135,6 +317,10 @@ std::filesystem::path AchievementsFolder(const std::filesystem::path& exe_dir) {
+ }
+ 
+ std::optional<Achievements> LoadAchievements(const std::filesystem::path& exe_dir, uint32_t language) {
++#ifdef GAME_PS4_TITLE_ID
++  (void)language;
++  return LoadTrophies(exe_dir);
++#endif
+   // The unlocks: the profile's the game runs with (profile_store.h), else the installation's.
+   std::filesystem::path folder = AchievementsFolder(exe_dir);
+   wchar_t title[16];
+@@ -277,6 +463,11 @@ std::optional<GameIcon> FindGameIcon(const std::filesystem::path& exe_dir) {
+ }
+ 
+ bool WriteAchievementList(const std::filesystem::path& exe_dir) {
++#ifdef GAME_PS4_TITLE_ID
++  // The port writes the trophy list each time the game starts; nothing to ask for.
++  (void)exe_dir;
++  return false;
++#endif
+   std::filesystem::path game = exe_dir / game::kRecompExecutable;
+ #ifndef _WIN32
+   posix::Child process;
+diff --git a/achievements.h b/achievements.h
+index ee9a639..0f6804c 100755
+--- a/achievements.h
++++ b/achievements.h
+@@ -30,6 +30,8 @@ struct Achievement {
+   std::string description;
+   std::string unachieved_description;
+   uint64_t unlocked = 0;  // when it was unlocked (FILETIME, UTC); 0 = locked
++  // A PlayStation 4 trophy's grade: 'P', 'G', 'S' or 'B' (0 for an Xbox achievement).
++  char grade = 0;
+   // The icon as RGBA pixels (straight alpha); empty if it has none.
+   std::vector<uint8_t> icon;
+   int icon_width = 0;
+@@ -53,7 +55,8 @@ std::optional<Achievements> LoadAchievements(const std::filesystem::path& exe_di
+ // profiles' store keeps them (profile_store.h).
+ std::optional<Achievements> LoadAchievementsFrom(const std::filesystem::path& folder, uint32_t title_id,
+                                                  const std::filesystem::path& unlocks_file, uint32_t language);
+-// The folder where this game writes its list (its user data folder's achievements\).
++// The folder where this game writes its list (its user data folder's achievements\). A PlayStation 4 game: its
++// trophy folder (user\trophy\<NP communication ID>\, the port writes Xml\TROPCONF.XML and Icons\ at each start).
+ std::filesystem::path AchievementsFolder(const std::filesystem::path& exe_dir);
+ 
+ // Starts the game to write the list, without a window, and waits for it (at most 30 s). False if it could not run.
+diff --git a/page_achievements.cpp b/page_achievements.cpp
+index 09d46f3..007944c 100755
+--- a/page_achievements.cpp
++++ b/page_achievements.cpp
+@@ -18,6 +18,18 @@ using namespace ui;
+ 
+ namespace {
+ 
++// An achievement's points ("30 G"), or a trophy's grade ("Gold").
++std::string PointsText(const Achievement& a) {
++  switch (a.grade) {
++    case 'P': return "Platinum";
++    case 'G': return "Gold";
++    case 'S': return "Silver";
++    case 'B': return "Bronze";
++    default: return std::to_string(a.gamerscore) + " G";
++  }
++}
++
++
+ // "Unlocked (%d)" without its count: the tab's word (every language's text ends in " (%d)").
+ std::string FilterWord(const char* format) {
+   std::string word = format;
+@@ -91,7 +103,11 @@ void App::AchievementsPage(const ImRect& rect) {
+       x += MeasureText(kSoft, soft).x + Px(20.0f);
+     };
+     pair(std::to_string(list.unlocked), " / " + std::to_string(total));
++#ifdef GAME_PS4_TITLE_ID
++    pair(std::to_string(list.gamerscore), " / " + std::to_string(list.total_gamerscore) + " pts");
++#else
+     pair(std::to_string(list.gamerscore), " / " + std::to_string(list.total_gamerscore) + " G");
++#endif
+     float fraction = list.total_gamerscore ? float(list.gamerscore) / float(list.total_gamerscore) : 0.0f;
+     Progress(ImRect(ImVec2(x, title_center - Px(3.0f)), ImVec2(x + Px(200.0f), title_center + Px(3.0f))), fraction,
+              col::kChip, col::kAccent);
+@@ -217,7 +233,7 @@ void App::AchievementsPage(const ImRect& rect) {
+       DrawParagraph(kName, ImVec2(text_x, ty), text_width, 1.25f, unlocked ? col::kText : col::kTextDim, name);
+       ImGui::PopClipRect();
+       float my = ty + name_height + Px(5.0f);
+-      std::string points = std::to_string(a.gamerscore) + " G";
++      std::string points = PointsText(a);
+       DrawLabel(kMeta, ImVec2(text_x, my), unlocked ? col::kTextMuted : col::kTextDim, points);
+       float mx = text_x + MeasureText(kMeta, points).x + Px(8.0f);
+       if (a.secret()) {
+@@ -244,7 +260,7 @@ void App::AchievementsPage(const ImRect& rect) {
+     constexpr Type kWhen{Font::kRegular, 14};
+     constexpr Type kPoints{Font::kDisplayMedium, 20, 0.01f};
+     float cy = strip_y + strip_height * 0.5f;
+-    std::string points = std::to_string(a.gamerscore) + " G";
++    std::string points = PointsText(a);
+     float x_points = right - MeasureText(kPoints, points).x;
+     DrawLabel(kPoints, ImVec2(x_points, cy - LineHeight(kPoints) * 0.5f), col::kTextSoft, points);
+     std::string when = t_.still_locked;
+diff --git a/shell.cpp b/shell.cpp
+index da7c48a..e949e8f 100755
+--- a/shell.cpp
++++ b/shell.cpp
+@@ -33,10 +33,11 @@ constexpr Page kTabs[] = {Page::kPlay,        Page::kDlc,      Page::kConvert, P
+ 
+ bool HasPage(Page page) {
+ #ifdef GAME_PS4_TITLE_ID
+-  // A PlayStation 4 game runs in an emulator: no Xbox achievements to read, and no Mods tab (its only row, the debug
++  // A PlayStation 4 game: no Mods tab (its only row, the debug
+   // keys, is the Xbox recompilation's).
+   // Nor a Controls tab: the emulator has its own key map (user\input_config) and reads the controllers itself.
+-  if (page == Page::kAchievements || page == Page::kModsHighway || page == Page::kControls) return false;
++  // Its trophies are on the Achievements tab, named Trophies (texts.cpp, ForPs4).
++  if (page == Page::kModsHighway || page == Page::kControls) return false;
+ #endif
+   return (page != Page::kDlc || game::kHasDlcPage) && (page != Page::kConvert || game::kHasConvert);
+ }
+diff --git a/texts.cpp b/texts.cpp
+index 70999bc..574522b 100755
+--- a/texts.cpp
++++ b/texts.cpp
+@@ -4519,6 +4519,15 @@ Texts ForPs4(Texts t) {
+   t.detected_no_xex = "No param.sfo beside eboot.bin";
+   t.detected_none = "None (not the game's PlayStation 4 package)";
+   t.extracting_text = "This takes 10 to 30 minutes for the whole game. Do not close the launcher.";
++  // The Achievements tab shows the game's trophies (achievements.cpp, LoadTrophies).
++  t.nav_achievements = "Trophies";
++  t.achievements_title = "Trophies";
++  t.achievements_empty_title = "No trophies yet";
++  t.achievements_empty = "Play once: the game's trophies and your unlocks will appear here.";
++  t.achievements_card = "TROPHIES";
++  t.see_achievements = "See trophies";
++  t.achievements_after_play = "Play once to see your trophies here.";
++  t.strip_achievements = "%d / %d trophies";
+   // The DLC page: add-on folders (custom songs among them), read where they are.
+   t.dlc_subtitle = "PlayStation 4 add-ons for the game: extra songs, your custom songs and more.";
+   t.dlc_library_title = "Your songs folder";
+-- 
+2.43.0
+

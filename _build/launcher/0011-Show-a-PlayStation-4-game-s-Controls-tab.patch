@@ -1,0 +1,51 @@
+From 21776f1bf26566e83ffcace3243ba0c31ce78c8e Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sun, 6 Dec 2026 20:26:32 -0500
+Subject: [PATCH] Show a PlayStation 4 game's Controls tab
+
+For a game with GAME_PS4_TITLE_ID the Controls tab is shown: each
+controller's layout and whammy calibration (the emulator applies them,
+src/rb4/controller_remap.cpp), and its second section, named Players,
+holds each player's instrument.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Jnri5zWEn2N7sPHcLwG3Bc
+---
+ shell.cpp | 7 ++++---
+ texts.cpp | 2 ++
+ 2 files changed, 6 insertions(+), 3 deletions(-)
+
+diff --git a/shell.cpp b/shell.cpp
+index e949e8f..0c8b222 100755
+--- a/shell.cpp
++++ b/shell.cpp
+@@ -35,9 +35,10 @@ bool HasPage(Page page) {
+ #ifdef GAME_PS4_TITLE_ID
+   // A PlayStation 4 game: no Mods tab (its only row, the debug
+   // keys, is the Xbox recompilation's).
+-  // Nor a Controls tab: the emulator has its own key map (user\input_config) and reads the controllers itself.
+-  // Its trophies are on the Achievements tab, named Trophies (texts.cpp, ForPs4).
+-  if (page == Page::kModsHighway || page == Page::kControls) return false;
++  // Its Controls tab: each controller's layout and whammy calibration, applied by the emulator
++  // (src/rb4/controller_remap.cpp), and the players' instruments (Players). Its trophies are on the Achievements tab,
++  // named Trophies (texts.cpp, ForPs4).
++  if (page == Page::kModsHighway) return false;
+ #endif
+   return (page != Page::kDlc || game::kHasDlcPage) && (page != Page::kConvert || game::kHasConvert);
+ }
+diff --git a/texts.cpp b/texts.cpp
+index 0e4a266..15a852a 100755
+--- a/texts.cpp
++++ b/texts.cpp
+@@ -4562,6 +4562,8 @@ Texts ForPs4(Texts t) {
+       "ForgeTool is missing: it belongs in the forgetool folder next to the launcher (the build script puts it there).";
+   t.convert_open_folder = "Open the RB4 Conversions folder";
+   t.convert_building = "Making the Rock Band 4 song (audio takes a minute or two)…";
++  // The Controls tab's second section: each player's instrument (game.h's kChoices).
++  t.group_glyphs = "Players";
+   // The Achievements tab shows the game's trophies (achievements.cpp, LoadTrophies).
+   t.nav_achievements = "Trophies";
+   t.achievements_title = "Trophies";
+-- 
+2.43.0
+

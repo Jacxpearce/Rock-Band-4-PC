@@ -1,0 +1,462 @@
+// The Convert tab (launcher next; convert.h, game::kHasConvert): Clone Hero songs made into Rock Band 3 packages by
+// Onyx, into the DLC folder's RB3-Blitz Conversions folder. The DLC page's layout: the title and its line; at the left (56 dp,
+// 340 wide) what the tab does, where the packages go, the buttons; a hairline at 432; at the right the songs, a row
+// each (64 dp), with what is being done to each.
+
+#include <SDL3/SDL_dialog.h>
+
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cstdio>
+#include <string>
+#include <vector>
+
+#include "app.h"
+#include "convert.h"
+#include "dlc.h"
+#include "game.h"
+#include "launcher_log.h"
+#include "pages.h"
+
+namespace launcher {
+
+using namespace ui;
+
+namespace {
+
+std::string Utf8Of(const std::filesystem::path& path) {
+  const std::u8string text = path.u8string();
+  return std::string(text.begin(), text.end());
+}
+
+std::filesystem::path PathOf(const std::string& utf8) {
+  return std::filesystem::path(std::u8string(utf8.begin(), utf8.end()));
+}
+
+std::string Format(const char* format, const std::string& a) {
+  char text[1024];
+  std::snprintf(text, sizeof(text), format, a.c_str());
+  return text;
+}
+
+std::string Format(const char* format, int a, int b = 0) {
+  char text[256];
+  std::snprintf(text, sizeof(text), format, a, b);
+  return text;
+}
+
+// A path cut in its middle to fit `width` ("D:\Songs\…\RB3-Blitz Conversions").
+std::string FitPath(const Type& type, const std::string& text, float width) {
+  if (MeasureText(type, text).x <= width) return text;
+  // By UTF-8 characters: their first bytes.
+  std::vector<size_t> starts;
+  for (size_t i = 0; i < text.size(); ++i) {
+    if ((static_cast<unsigned char>(text[i]) & 0xC0) != 0x80) starts.push_back(i);
+  }
+  size_t front = starts.size() / 2, back = starts.size() - front;
+  while (front + back > 2) {
+    if (front > back) --front; else --back;
+    std::string candidate = text.substr(0, front < starts.size() ? starts[front] : text.size()) + "\xE2\x80\xA6" +
+                            text.substr(starts[starts.size() - back]);
+    if (MeasureText(type, candidate).x <= width) return candidate;
+  }
+  return "\xE2\x80\xA6";
+}
+
+}  // namespace
+
+void App::BrowseConvertFolder() {
+  // As BrowseDlc: the dialog answers on a thread of its own, PollConvert takes what was chosen on the UI thread.
+  auto* holder = new std::shared_ptr<PathsDialog>(convert_dialog_);
+  SDL_ShowOpenFolderDialog(
+      [](void* userdata, const char* const* folders, int) {
+        auto* result = static_cast<std::shared_ptr<PathsDialog>*>(userdata);
+        if (folders) {
+          std::lock_guard lock((*result)->mutex);
+          for (const char* const* f = folders; *f; ++f) (*result)->paths.emplace_back(*f);
+        }
+        delete result;
+      },
+      holder, window_, nullptr, true);
+}
+
+void App::BrowseConvertFiles() {
+#ifdef GAME_PS4_TITLE_ID
+  // Rock Band 3 packages have no extension of their own (often _rb3con at the end of the name): all files.
+  static const SDL_DialogFileFilter kFilters[] = {{"Clone Hero song or Rock Band 3 package", "*"}};
+#else
+  static const SDL_DialogFileFilter kFilters[] = {{"Clone Hero song (.sng, song.ini)", "sng;ini"}};
+#endif
+  auto* holder = new std::shared_ptr<PathsDialog>(convert_dialog_);
+  SDL_ShowOpenFileDialog(
+      [](void* userdata, const char* const* files, int) {
+        auto* result = static_cast<std::shared_ptr<PathsDialog>*>(userdata);
+        if (files) {
+          std::lock_guard lock((*result)->mutex);
+          for (const char* const* f = files; *f; ++f) (*result)->paths.emplace_back(*f);
+        }
+        delete result;
+      },
+      holder, window_, kFilters, 1, nullptr, true);
+}
+
+void App::AddConvertPaths(std::vector<std::string> paths) {
+  if (paths.empty()) return;
+  if (conversion_.Get().state == Conversion::State::kRunning) {
+    convert_notice_ = t_.convert_busy;
+    convert_notice_error_ = true;
+    return;
+  }
+  // Songs of a conversion that ended make way for the new ones.
+  if (conversion_.Get().state != Conversion::State::kIdle) {
+    conversion_.Reset();
+    convert_list_.clear();
+  }
+  convert_pending_.insert(convert_pending_.end(), paths.begin(), paths.end());
+  if (convert_scan_.valid()) return;  // taken when the search under way ends
+  std::vector<std::string> searched;
+  searched.swap(convert_pending_);
+  convert_searched_ = searched.size() == 1 ? Utf8Of(PathOf(searched[0]).filename()) : std::string();
+  for (const std::string& p : searched) Log("convert: looking for songs in %s", p.c_str());
+  convert_notice_.clear();
+  convert_scan_ = std::async(std::launch::async, [searched] {
+    std::vector<ConvertSource> found;
+    for (const std::string& p : searched) {
+      std::vector<ConvertSource> some = FindConvertSources(PathOf(p));
+      found.insert(found.end(), std::make_move_iterator(some.begin()), std::make_move_iterator(some.end()));
+    }
+    return found;
+  });
+}
+
+void App::PollConvert() {
+  if (!game::kHasConvert) return;
+  {
+    std::vector<std::string> chosen;
+    {
+      std::lock_guard lock(convert_dialog_->mutex);
+      chosen.swap(convert_dialog_->paths);
+    }
+    if (!chosen.empty()) AddConvertPaths(std::move(chosen));
+  }
+  if (convert_scan_.valid() && convert_scan_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+    std::vector<ConvertSource> found = convert_scan_.get();
+    int added = 0;
+    for (ConvertSource& source : found) {
+      const bool listed = std::any_of(convert_list_.begin(), convert_list_.end(),
+                                      [&](const ConvertSource& s) { return s.path == source.path; });
+      if (listed) continue;
+      convert_list_.push_back(std::move(source));
+      ++added;
+    }
+    Log("convert: %d songs found, %d new in the list", int(found.size()), added);
+    if (found.empty()) {
+      convert_notice_ = Format(t_.convert_none_found, convert_searched_.empty() ? std::string("\xE2\x80\xA6")
+                                                                                 : convert_searched_);
+      convert_notice_error_ = true;
+    } else {
+      convert_notice_ = added == 1 ? std::string(t_.convert_added_one) : Format(t_.convert_added, added);
+      convert_notice_error_ = false;
+    }
+    if (!convert_pending_.empty()) {
+      std::vector<std::string> more;
+      more.swap(convert_pending_);
+      AddConvertPaths(std::move(more));
+    }
+  }
+  // A conversion ended: the DLC page reads the folder again (its new packages are on in the game's list).
+  const Conversion::State state = conversion_.Get().state;
+  if (state != convert_state_seen_) {
+    if (convert_state_seen_ == Conversion::State::kRunning && state != Conversion::State::kRunning) {
+      ReadDlcLibrary();
+    }
+    convert_state_seen_ = state;
+  }
+}
+
+void App::StartConversion() {
+  if (convert_list_.empty() || conversion_.Get().state == Conversion::State::kRunning) return;
+  const std::filesystem::path onyx = OnyxProgram(exe_dir_);
+  if (onyx.empty() || !dlc_library_ || dlc_library_->folder.empty()) return;
+  const std::filesystem::path output = ConversionsFolder(dlc_library_->folder);
+  const std::filesystem::path work = GameUserDataFolder(exe_dir_) / "Convert";
+  convert_notice_.clear();
+  if (conversion_.Start(onyx, work, output, convert_list_)) {
+    convert_state_seen_ = Conversion::State::kRunning;
+  }
+}
+
+void App::ConvertPage(const ImRect& rect) {
+  ImGuiContext& g = *GImGui;
+  convert_focus_kind_ = 0;
+  const float page_left = rect.Min.x;
+  const float page_top = rect.Min.y;
+  constexpr Type kTitle{Font::kDisplaySemiBold, 44, 0.015f};
+  constexpr Type kIntro{Font::kRegular, 16};
+  constexpr Type kHeading{Font::kDisplayMedium, 26, 0.015f};
+  constexpr Type kText{Font::kRegular, 15};
+  constexpr Type kSmall{Font::kRegular, 14};
+  constexpr Type kPath{Font::kSemiBold, 16};
+  constexpr Type kName{Font::kSemiBold, 16};
+  DrawLabel(kTitle, ImVec2(page_left + Px(56.0f), page_top + Px(20.0f)), col::kText, Title(t_.nav_convert),
+            Px(44.0f * 1.1f));
+  DrawLabel(kIntro, ImVec2(page_left + Px(56.0f), page_top + Px(74.0f)), col::kTextMuted, t_.convert_subtitle);
+  const float columns_top = page_top + Px(124.0f);
+  const float foot = rect.Max.y - Px(28.0f);
+  FillRect(ImRect(ImVec2(page_left + Px(432.0f), columns_top + Px(4.0f)),
+                  ImVec2(page_left + Px(432.0f) + Snap(Px(1.0f)), foot - Px(10.0f))),
+           col::kHairline);
+
+  const Conversion::Progress progress = conversion_.Get();
+  const bool running = progress.state == Conversion::State::kRunning;
+  const bool ended = progress.state == Conversion::State::kDone || progress.state == Conversion::State::kCancelled;
+  const bool scanning = convert_scan_.valid();
+  const std::filesystem::path onyx = OnyxProgram(exe_dir_);
+  const bool has_folder = dlc_library_ && !dlc_library_->folder.empty();
+  const bool folder_ready = has_folder && dlc_library_->available;
+  std::vector<std::array<ImGuiID, 2>> ids;
+  ImGuiID first = 0;
+
+  // --- The left column: what the tab does, where the packages go (or what is missing), the buttons. ---
+  {
+    const float x = page_left + Px(56.0f);
+    const float width = Px(340.0f);
+    float y = columns_top;
+    DrawLabel(kHeading, ImVec2(x, y), col::kText, t_.convert_heading);
+    y += LineHeight(kHeading) + Px(12.0f);
+    y += DrawParagraph(kText, ImVec2(x, y), width, 1.5f, col::kTextMuted, t_.convert_text) + Px(20.0f);
+
+    // Where they go: <DLC folder>\RB3-Blitz Conversions between two hairlines; or why nothing can be converted yet.
+    FillRect(ImRect(ImVec2(x, y), ImVec2(x + width, y + Snap(Px(1.0f)))), col::kHairline);
+    y += Px(14.0f);
+    const bool ok = folder_ready && !onyx.empty();
+    DrawIcon(ok ? Icon::kFolder : Icon::kAlert, ImVec2(x, y + Px(2.0f)), 22.0f, ok ? col::kTextMuted : col::kGlyphY,
+             1.9f);
+    const float tx = x + Px(22.0f) + Px(12.0f);
+    const float tw = width - (tx - x);
+    if (!has_folder || !folder_ready) {
+      y += DrawParagraph(kSmall, ImVec2(tx, y), tw, 1.45f, col::kTextSoft,
+                         !has_folder ? t_.convert_no_dlc_folder : t_.dlc_library_unavailable);
+    } else if (onyx.empty()) {
+      y += DrawParagraph(kSmall, ImVec2(tx, y), tw, 1.45f, col::kTextSoft, t_.convert_no_onyx);
+    } else {
+      DrawLabel(kSmall, ImVec2(tx, y), col::kTextDim, t_.convert_output);
+      DrawLabel(kPath, ImVec2(tx, y + LineHeight(kSmall)), col::kText,
+                FitPath(kPath, Utf8Of(ConversionsFolder(dlc_library_->folder)), tw));
+      y += LineHeight(kSmall) + LineHeight(kPath);
+    }
+    y += Px(14.0f);
+    FillRect(ImRect(ImVec2(x, y), ImVec2(x + width, y + Snap(Px(1.0f)))), col::kHairline);
+    y += Px(22.0f);
+
+    // The buttons: Convert (the main one, once there are songs), then the two ways to add some; Stop while it runs.
+    const int waiting = int(convert_list_.size());
+    ButtonSpec main_spec{ButtonKind::kPrimary, Type{Font::kSemiBold, 15}, 44, 18, 10, Icon::kArrowRight, 16, 2.2f};
+    main_spec.icon_after = true;
+    if (running) {
+      ButtonSpec stop{ButtonKind::kDanger, Type{Font::kSemiBold, 15}, 44, 18, 10, Icon::kNone};
+      if (Button("##convert_stop", ImVec2(x, y), stop, t_.convert_stop)) {
+        Log("convert: stopped by the player");
+        conversion_.Cancel();
+      }
+      first = ImGui::GetItemID();
+      ids.push_back({first, first});
+      y += Px(44.0f) + Px(12.0f);
+    } else {
+      const bool can = ok && waiting > 0 && !scanning && !ended;
+      const std::string label = waiting == 1 ? std::string(t_.convert_start_one) : Format(t_.convert_start, waiting);
+      if (Button("##convert_start", ImVec2(x, y), main_spec, label, can)) StartConversion();
+      if (can) {
+        first = ImGui::GetItemID();
+        ids.push_back({first, first});
+      }
+      y += Px(44.0f) + Px(12.0f);
+    }
+    ButtonSpec add_spec{ButtonKind::kGhost, Type{Font::kSemiBold, 15}, 40, 16, 10, Icon::kPlus, 16, 2.2f};
+    const float add_folder_width = ButtonWidth(add_spec, t_.convert_add_folder);
+    if (Button("##convert_folder", ImVec2(x, y), add_spec, t_.convert_add_folder, !running)) BrowseConvertFolder();
+    const ImGuiID folder_id = ImGui::GetItemID();
+    if (Button("##convert_files", ImVec2(x + add_folder_width + Px(10.0f), y), add_spec, t_.convert_add_files,
+               !running)) {
+      BrowseConvertFiles();
+    }
+    const ImGuiID files_id = ImGui::GetItemID();
+    if (!running) {
+      ids.push_back({folder_id, files_id});
+      if (!first) first = folder_id;
+    }
+    y += Px(40.0f) + Px(16.0f);
+
+    // What happened last (songs added, none found, a conversion's result), then the links.
+    std::string notice = convert_notice_;
+    ImU32 notice_color = convert_notice_error_ ? col::kError : col::kSuccess;
+    if (scanning) {
+      notice = t_.convert_searching;
+      notice_color = col::kTextMuted;
+    } else if (ended) {
+      int made = 0, failed = 0;
+      for (const Conversion::Song& song : progress.songs) {
+        made += song.state == Conversion::SongState::kDone;
+        failed += song.state == Conversion::SongState::kFailed;
+      }
+      notice = Format(t_.convert_summary, made, int(progress.songs.size()));
+      notice_color = failed ? col::kGlyphY : col::kSuccess;
+    }
+    if (!notice.empty()) {
+      y += DrawParagraph(kSmall, ImVec2(x, y), width, 1.45f, notice_color, notice) + Px(12.0f);
+    }
+    const float link_size = 15.0f;
+    if (folder_ready) {
+      if (Link("##convert_open", ImVec2(x, y), t_.convert_open_folder, link_size)) {
+        std::filesystem::path folder = ConversionsFolder(dlc_library_->folder);
+        std::error_code ec;
+        std::filesystem::create_directories(folder, ec);
+        OpenFolder(folder);
+      }
+      ids.push_back({ImGui::GetItemID(), ImGui::GetItemID()});
+      y += LineHeight(Type{Font::kSemiBold, link_size}) + Px(10.0f);
+    }
+    if (!running && (!convert_list_.empty() || ended)) {
+      if (Link("##convert_clear", ImVec2(x, y), t_.convert_clear, link_size)) {
+        conversion_.Reset();
+        convert_list_.clear();
+        convert_notice_.clear();
+      }
+      ids.push_back({ImGui::GetItemID(), ImGui::GetItemID()});
+    }
+  }
+
+  // --- The right column: the songs. While a conversion runs (or after it), its songs and their states; before, the
+  // list being made, each removable. ---
+  const float list_left = page_left + Px(472.0f);
+  const float list_right = rect.Max.x - Px(56.0f);
+  const float width = list_right - list_left;
+  ImRect area(ImVec2(list_left, columns_top), ImVec2(list_right + Px(16.0f), foot));
+  const bool show_progress = progress.state != Conversion::State::kIdle;
+  const size_t count = show_progress ? progress.songs.size() : convert_list_.size();
+  size_t removed = SIZE_MAX;
+  if (count == 0) {
+    constexpr Type kEmptyTitle{Font::kSemiBold, 17};
+    ImRect space(area.Min, ImVec2(list_right, area.Max.y));
+    float cy = space.GetCenter().y - (LineHeight(kEmptyTitle) + Px(4.0f) + LineHeight(kSmall)) * 0.5f;
+    DrawLabel(kEmptyTitle, ImVec2(space.GetCenter().x - MeasureText(kEmptyTitle, t_.convert_empty_title).x * 0.5f, cy),
+              col::kTextSoft, t_.convert_empty_title);
+    DrawLabel(kSmall, ImVec2(space.GetCenter().x - MeasureText(kSmall, t_.convert_empty_text).x * 0.5f,
+                             cy + LineHeight(kEmptyTitle) + Px(4.0f)),
+              col::kTextDim, t_.convert_empty_text);
+  } else {
+    BeginScroll("##convert_songs", area);
+    ImVec2 origin = ImGui::GetCursorScreenPos();
+    float row_y = origin.y;
+    for (size_t i = 0; i < count; ++i) {
+      const ConvertSource& source = show_progress ? progress.songs[i].source : convert_list_[i];
+      const Conversion::Song* song = show_progress ? &progress.songs[i] : nullptr;
+      const bool current = running && song &&
+                           (song->state == Conversion::SongState::kImporting ||
+                            song->state == Conversion::SongState::kBuilding);
+      const float height = Px(64.0f);
+      ImRect row(ImVec2(origin.x, row_y), ImVec2(origin.x + width, row_y + height));
+      ImGui::PushID(int(i));
+      ImGui::SetNextItemAllowOverlap();
+      ItemState state = Item("##song", row);
+      ids.push_back({ImGui::GetItemID(), ImGui::GetItemID()});
+      if (state.focused) {
+        FocusRow(row, 12.0f);
+        convert_focus_kind_ = show_progress ? 2 : 1;
+        // Kept in view while a controller goes down the list.
+        if (current) ImGui::SetScrollHereY(0.5f);
+      } else {
+        if (state.hovered) FillRect(row, Fade(col::kFocus, 0.03f), 12.0f);
+        FillRect(ImRect(ImVec2(row.Min.x, row.Max.y - Snap(Px(1.0f))), row.Max), col::kHairline);
+      }
+      const float center_y = row.Min.y + Px(32.0f);
+      float text_right = row.Max.x - Px(16.0f);
+      // Before a conversion: Remove (X on the row, or a click).
+      if (!show_progress) {
+        ButtonSpec spec{ButtonKind::kDanger, Type{Font::kSemiBold, 14}, 34, 14, 10, Icon::kTrash, 16, 2.0f};
+        const float remove_width = ButtonWidth(spec, t_.convert_remove);
+        ImGui::PushItemFlag(ImGuiItemFlags_NoNav, true);
+        const bool pressed =
+            Button("##remove", ImVec2(text_right - remove_width, center_y - Px(17.0f)), spec, t_.convert_remove);
+        ImGui::PopItemFlag();
+        if (pressed || (state.focused && ButtonPressed(PadButton::kX))) removed = i;
+        text_right -= remove_width + Px(14.0f);
+      }
+      // Its icon: a spinning arc while it is converted, a check when done, an alert when it failed.
+      const float icon_x = row.Min.x + Px(16.0f);
+      if (current) {
+        ImDrawList* draw = ImGui::GetWindowDrawList();
+        ImVec2 c(icon_x + Px(11.0f), center_y);
+        float start = float(ImGui::GetTime()) * 5.0f;
+        draw->PathArcTo(c, Px(8.0f), start, start + 4.7f, 32);
+        draw->PathStroke(col::kAccent, ImDrawFlags_None, Px(2.2f));
+      } else {
+        Icon icon = source.sng || source.con ? Icon::kPackage : Icon::kFolder;
+        ImU32 color = col::kTextMuted;
+        if (song && song->state == Conversion::SongState::kDone) {
+          icon = Icon::kCheck;
+          color = col::kSuccess;
+        } else if (song && song->state == Conversion::SongState::kFailed) {
+          icon = Icon::kAlert;
+          color = col::kError;
+        }
+        DrawIcon(icon, ImVec2(icon_x, center_y - Px(11.0f)), 22.0f, color, 1.9f);
+      }
+      const float text_x = icon_x + Px(22.0f) + Px(14.0f);
+      const float text_width = std::max(Px(40.0f), text_right - text_x);
+      const float text_y = center_y - (LineHeight(kName) + LineHeight(kSmall)) * 0.5f;
+      DrawLabel(kName, ImVec2(text_x, text_y), col::kText, Ellipsize(kName, source.Label(), text_width));
+      // Its second line: what it is and where (before), or what is being done to it.
+      std::string line = std::string(source.con   ? t_.convert_kind_con
+                                     : source.sng ? t_.convert_kind_sng
+                                                  : t_.convert_kind_folder) +
+                         " \xC2\xB7 " +
+                         Utf8Of(source.path);
+      ImU32 color = col::kTextDim;
+      if (song) {
+        switch (song->state) {
+          case Conversion::SongState::kWaiting:
+            line = t_.convert_waiting;
+            break;
+          case Conversion::SongState::kImporting:
+            line = t_.convert_importing;
+            color = col::kTextMuted;
+            break;
+          case Conversion::SongState::kBuilding:
+            line = t_.convert_building;
+            color = col::kTextMuted;
+            break;
+          case Conversion::SongState::kDone:
+            line = Format(t_.convert_done, song->output);
+            color = col::kSuccess;
+            break;
+          case Conversion::SongState::kFailed:
+            line = Format(t_.convert_failed, song->error);
+            color = col::kError;
+            break;
+          case Conversion::SongState::kSkipped:
+            line = t_.convert_skipped;
+            break;
+        }
+      }
+      DrawLabel(kSmall, ImVec2(text_x, text_y + LineHeight(kName)), color,
+                song ? Ellipsize(kSmall, line, text_width) : FitPath(kSmall, line, text_width));
+      ImGui::PopID();
+      row_y = row.Max.y;
+    }
+    ImGui::SetCursorScreenPos(origin);
+    ImGui::Dummy(ImVec2(width, row_y - origin.y));
+    EndScroll();
+  }
+  if (removed != SIZE_MAX && removed < convert_list_.size()) {
+    Log("convert: %s removed from the list", convert_list_[removed].Label().c_str());
+    convert_list_.erase(convert_list_.begin() + ptrdiff_t(removed));
+  }
+
+  ColumnNav(ids);
+  page_focus_ = first;
+  (void)g;
+}
+
+}  // namespace launcher

@@ -1,0 +1,241 @@
+From e194e49a42995e4824a4bbff317cd9d49d3a8ad3 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 5 Dec 2026 15:26:25 -0500
+Subject: [PATCH 1/2] Install PlayStation 4 games from their packages or a dump
+
+For a game whose profile defines GAME_PS4_TITLE_ID (src/project.h), the first
+run takes a PlayStation 4 package (.pkg, "\x7FCNT") or a dump's eboot.bin, checks
+the title ID (the package's content ID, or the dump's sce_sys\param.sfo), and has
+the game executable install it, as it does Xbox Live Arcade packages
+(RunPackage: --extract_game_package). With a package, the executable takes the
+game's other packages in its folder too: the game, its updates, its add-ons.
+
+- The install page's texts and file dialog speak of PlayStation 4 packages and
+  eboot.bin; the executable's PS4 errors (notfake, damaged, nobase...) have
+  their own messages.
+- A failed install also removes the .part files of addcont\, where the add-ons
+  go beside the game.
+
+Nothing changes for a game without GAME_PS4_TITLE_ID.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Jnri5zWEn2N7sPHcLwG3Bc
+---
+ install.cpp      | 78 ++++++++++++++++++++++++++++++++++++++++++++++++
+ page_install.cpp |  4 +++
+ texts.cpp        | 38 ++++++++++++++++++++++-
+ 3 files changed, 119 insertions(+), 1 deletion(-)
+
+diff --git a/install.cpp b/install.cpp
+index 076a0ba..30749e1 100755
+--- a/install.cpp
++++ b/install.cpp
+@@ -20,6 +20,7 @@
+ #include <string>
+ #include <cwctype>
+ #include <fstream>
++#include <iterator>
+ #include <memory>
+ #include <string_view>
+ #include <vector>
+@@ -116,6 +117,48 @@ bool ReadPackageHeader(const std::filesystem::path& path, PackageHeader& header)
+   return true;
+ }
+ 
++#ifdef GAME_PS4_TITLE_ID
++// A PlayStation 4 game (the profile's GAME_PS4_TITLE_ID): its package (.pkg, "\x7F" "CNT") says which game in its
++// content ID (UP8802-CUSA02084_00-ROCKBAND4PS40000) at 0x40, the title ID at 7; a dump is its eboot.bin with
++// sce_sys\param.sfo beside it. The game executable installs either (RunPackage): with a package, the game's other
++// packages in its folder (the game, its updates, its add-ons).
++bool ReadPs4Package(const std::filesystem::path& path, std::string& title_id) {
++  std::ifstream file(path, std::ios::binary);
++  char data[0x80];
++  if (!file.read(data, sizeof(data)) || std::memcmp(data, "\x7F" "CNT", 4) != 0) return false;
++  title_id.assign(data + 0x40 + 7, 9);
++  return true;
++}
++
++bool IsPs4Executable(const std::filesystem::path& path) {
++  std::wstring name = path.filename().wstring();
++  std::transform(name.begin(), name.end(), name.begin(), [](wchar_t c) { return wchar_t(std::towlower(c)); });
++  return name == L"eboot.bin";
++}
++
++// TITLE_ID from a dump's sce_sys\param.sfo (a PSF: keys and values in two tables); empty if there is none.
++std::string Ps4DumpTitleId(const std::filesystem::path& eboot) {
++  std::ifstream file(eboot.parent_path() / "sce_sys" / "param.sfo", std::ios::binary);
++  std::vector<char> sfo((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
++  auto le = [&](size_t at, size_t size) {
++    uint32_t value = 0;
++    for (size_t i = 0; i < size && at + i < sfo.size(); ++i) value |= uint32_t(uint8_t(sfo[at + i])) << (8 * i);
++    return value;
++  };
++  if (sfo.size() < 20 || std::memcmp(sfo.data(), "\0PSF", 4) != 0) return {};
++  const uint32_t keys = le(8, 4), values = le(12, 4), count = le(16, 4);
++  for (uint32_t i = 0; i < count && 20 + i * 16 + 16 <= sfo.size(); ++i) {
++    const size_t entry = 20 + i * 16;
++    const size_t key = keys + le(entry, 2);
++    const size_t value = values + le(entry + 12, 4);
++    if (key < sfo.size() && value + 9 <= sfo.size() && std::strcmp(sfo.data() + key, "TITLE_ID") == 0) {
++      return std::string(sfo.data() + value, 9);
++    }
++  }
++  return {};
++}
++#endif
++
+ void RemovePartFiles(const std::filesystem::path& folder) {
+   std::error_code ec;
+   for (auto it = std::filesystem::recursive_directory_iterator(folder, ec);
+@@ -127,6 +170,10 @@ void RemovePartFiles(const std::filesystem::path& folder) {
+ }  // namespace
+ 
+ bool IsPackageFile(const std::filesystem::path& path) {
++#ifdef GAME_PS4_TITLE_ID
++  std::string title_id;
++  if (ReadPs4Package(path, title_id) || IsPs4Executable(path)) return true;
++#endif
+   PackageHeader header;
+   return ReadPackageHeader(path, header);
+ }
+@@ -193,6 +240,19 @@ IsoCheck CheckIso(const std::filesystem::path& path) {
+   check.path = path;
+   std::error_code ec;
+   check.file_size = std::filesystem::file_size(path, ec);
++#ifdef GAME_PS4_TITLE_ID
++  // A PlayStation 4 package or dump: the right game by its title ID; the executable checks the rest (fake package,
++  // version, the game's own package beside an update) and says what is wrong (RunPackage).
++  if (std::string title_id; ReadPs4Package(path, title_id) || IsPs4Executable(path)) {
++    if (title_id.empty()) title_id = Ps4DumpTitleId(path);
++    check.package = true;
++    check.image.total_bytes = game::kInstalledBytes;
++    check.result = title_id.empty() ? IsoCheck::Result::kNoExecutable
++                   : title_id != GAME_PS4_TITLE_ID ? IsoCheck::Result::kOtherGame
++                                                   : IsoCheck::Result::kValid;
++    return check;
++  }
++#endif
+   // An Xbox Live Arcade package: its header says which game; the executable extracts it (RunPackage).
+   if (PackageHeader header; ReadPackageHeader(path, header)) {
+     check.package = true;
+@@ -419,15 +479,33 @@ void Extraction::RunPackage(const std::filesystem::path& package, const std::fil
+   }
+   if (!done || exit_code != 0) {
+     RemovePartFiles(destination);
++#ifdef GAME_PS4_TITLE_ID
++    RemovePartFiles(destination.parent_path() / "addcont");  // the add-ons, beside the game
++#endif
+     std::lock_guard lock(mutex_);
+     progress_.state = State::kFailed;
+     progress_.error_path = error_detail.empty() ? Utf8(package.wstring()) : error_detail;
++#ifdef GAME_PS4_TITLE_ID
++    progress_.error =
++        error_kind == "othergame"      ? "This package is another game's."
++        : error_kind == "notpackage"   ? "This is not a PlayStation 4 package."
++        : error_kind == "notfake"      ? "This is a retail package. Make a fake package (fPKG) of your copy first."
++        : error_kind == "damaged"      ? "The package is damaged or incomplete."
++        : error_kind == "unsupported"  ? "The package uses a format the installer cannot read."
++        : error_kind == "nobase"       ? "The game's own package is not in the same folder as the update."
++        : error_kind == "otherversion" ? "This is another version of the game. Install its update too."
++        : error_kind == "noexecutable" ? "The folder has no eboot.bin."
++        : error_kind == "write"        ? "A file could not be written (is the disk full?)."
++        : error_kind == "open"         ? "The package could not be read (damaged or incomplete?)."
++                                       : "The game executable could not install the package.";
++#else
+     progress_.error = error_kind == "othergame"      ? "This package is another game's."
+                       : error_kind == "notpackage"   ? "This is not the game's Xbox Live Arcade package."
+                       : error_kind == "noexecutable" ? "The package has no default.xex."
+                       : error_kind == "write"        ? "A file could not be written (is the disk full?)."
+                       : error_kind == "open"         ? "The package could not be read (damaged or incomplete?)."
+                                                      : "The game executable could not extract the package.";
++#endif
+     return;
+   }
+   std::lock_guard lock(mutex_);
+diff --git a/page_install.cpp b/page_install.cpp
+index c8134d5..6766a01 100755
+--- a/page_install.cpp
++++ b/page_install.cpp
+@@ -58,7 +58,11 @@ void App::BrowseIso() {
+   // Rock Band Blitz's RBBRecomp patch: the game is an Xbox Live Arcade package, not a disc (its file name has no
+   // extension): any file, checked as a package (CheckIso).
+   static SDL_DialogFileFilter filters[1];
++#ifdef GAME_PS4_TITLE_ID
++  filters[0] = {t_.iso_filter, "pkg;bin"};
++#else
+   filters[0] = {t_.iso_filter, "*"};
++#endif
+   // The dialog answers on a thread of its own, maybe after this App is gone: the callback holds the result
+   // through a shared pointer of its own, and PollInstall takes the path on the UI thread.
+   auto* holder = new std::shared_ptr<DialogResult>(dialog_);
+diff --git a/texts.cpp b/texts.cpp
+index 99d1adb..f790eee 100755
+--- a/texts.cpp
++++ b/texts.cpp
+@@ -2,6 +2,8 @@
+ 
+ #include "texts.h"
+ 
++#include "game.h"
++
+ #include <cstddef>
+ #include <string>
+ 
+@@ -4490,11 +4492,45 @@ const char* LauncherLanguageName(uint32_t id) {
+   return "English";
+ }
+ 
++#ifdef GAME_PS4_TITLE_ID
++// A PlayStation 4 game (the profile's GAME_PS4_TITLE_ID): the first run asks for its packages or a dump, not an Xbox
++// 360 file. These texts are the PS4 profile's own, in English whatever the language.
++Texts ForPs4(Texts t) {
++  t.need_iso = "Your PlayStation 4 packages";
++  t.need_iso_hint = "Your copy of %s: its fake packages (fPKG: the game, its update, its add-ons), or a dump.";
++  t.choose_title = "Choose your package";
++  t.choose_text =
++      "Select one of the PlayStation 4 packages (.pkg) of %s: the others in its folder are installed with it (the "
++      "game, its updates, its add-ons). A dump works too: choose its eboot.bin. We check that it is the right game "
++      "first.";
++  t.drop_here = "Drag a package or eboot.bin here";
++  t.iso_detail = "%s · PlayStation 4 · %s";
++  t.iso_verified = "Verified: %s · PlayStation 4";
++  t.iso_filter = "PlayStation 4 package or eboot.bin";
++  t.wrong_game_text = "The file is not %s for PlayStation 4.";
++  t.wrong_version_text = "It is %s, but another version or region: this port needs the %s version.";
++  t.unreadable_text = "It is not a PlayStation 4 package, or it is damaged.";
++  t.detected_no_xex = "No param.sfo beside eboot.bin";
++  t.detected_none = "None (not the game's PlayStation 4 package)";
++  t.extracting_text = "This takes 10 to 30 minutes for the whole game. Do not close the launcher.";
++  return t;
++}
++#endif
++
+ const Texts& TextsFor(uint32_t language) {
++#ifdef GAME_PS4_TITLE_ID
++  static const Texts kEnglishPs4 = ForPs4(kEnglish);
++  static const Texts kGermanComplete = ForPs4(Complete(kGerman));
++  static const Texts kFrenchComplete = ForPs4(Complete(kFrench));
++  static const Texts kSpanishComplete = ForPs4(Complete(kSpanish));
++  static const Texts kItalianComplete = ForPs4(Complete(kItalian));
++#else
++  static const Texts& kEnglishPs4 = kEnglish;
+   static const Texts kGermanComplete = Complete(kGerman);
+   static const Texts kFrenchComplete = Complete(kFrench);
+   static const Texts kSpanishComplete = Complete(kSpanish);
+   static const Texts kItalianComplete = Complete(kItalian);
++#endif
+   switch (language) {
+     case 3:
+       return kGermanComplete;
+@@ -4505,7 +4541,7 @@ const Texts& TextsFor(uint32_t language) {
+     case 6:
+       return kItalianComplete;
+     default:
+-      return kEnglish;
++      return kEnglishPs4;
+   }
+ }
+ 
+-- 
+2.43.0
+

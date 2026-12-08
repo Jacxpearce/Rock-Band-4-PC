@@ -1,0 +1,40 @@
+From c9ba2f012efee4e902490b5ebc0d5fd34ceb3e5e Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Mon, 7 Dec 2026 16:18:07 -0500
+Subject: [PATCH] rb4native: the quit prompt opens on the main menu (no layout
+ pending reads -1)
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Jnri5zWEn2N7sPHcLwG3Bc
+---
+ src/rb4native/host/quit_prompt.cpp | 7 ++++---
+ 1 file changed, 4 insertions(+), 3 deletions(-)
+
+diff --git a/src/rb4native/host/quit_prompt.cpp b/src/rb4native/host/quit_prompt.cpp
+index 73c4c4d9..fcc939d4 100644
+--- a/src/rb4native/host/quit_prompt.cpp
++++ b/src/rb4native/host/quit_prompt.cpp
+@@ -3,8 +3,8 @@
+ // Cross (A, the green fret) quits, Circle again closes it. While it is open the game sees no
+ // buttons, and the button that closed it stays hidden from the game until it is let go.
+ //
+-// The main menu is the meta game's layout 4 (kLayoutMainMenu): theRBMetaState's current and
+-// pending layouts (RBMetaState::Goto, 0xBB5D40, in Rock Band 4 2.21's eboot.bin). The object is
++// The main menu is the meta game's layout 4 (kLayoutMainMenu): theRBMetaState's current layout,
++// with no other one pending (RBMetaState::Goto, 0xBB5D40, in Rock Band 4 2.21's eboot.bin). The object is
+ // checked by its vtable first, so another version of the game just never shows the prompt.
+ 
+ #include <atomic>
+@@ -59,7 +59,8 @@ bool OnMainMenu() {
+     std::memcpy(&current, state + 0x18, 4);
+     std::memcpy(&pending, state + 0x1C, 4);
+     Log("quit prompt: Circle on layout %d (pending %d)", current, pending);
+-    return current == kLayoutMainMenu && pending == kLayoutMainMenu;
++    // The pending layout is -1 once a layout is shown (it holds the next one while going there).
++    return current == kLayoutMainMenu && (pending == -1 || pending == kLayoutMainMenu);
+ }
+ 
+ void Quit() {
+-- 
+2.43.0
+

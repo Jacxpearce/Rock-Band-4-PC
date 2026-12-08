@@ -1,0 +1,76 @@
+From 2a782b3ce94a5c1623465c71c95fe3a3de055273 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 5 Dec 2026 17:02:57 -0500
+Subject: [PATCH 2/2] Show a PlayStation 4 game only the settings its emulator
+ reads
+
+Found testing Rock Band 4's launcher: for a game with GAME_PS4_TITLE_ID, the
+tabs and categories that configure the Xbox recompilation are hidden, since the
+emulator reads none of them: Achievements, Mods (its debug keys), Controls (the
+emulator has its own key map and reads the controllers itself), and Settings'
+Graphics and Audio. Display, Game and Updates stay.
+
+The Play page's tagline, the first run's welcome and the settings' controls
+note speak of the PlayStation 4 game instead of the Xbox 360 one.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Jnri5zWEn2N7sPHcLwG3Bc
+---
+ page_settings.cpp | 5 +++++
+ shell.cpp         | 6 ++++++
+ texts.cpp         | 6 ++++++
+ 3 files changed, 17 insertions(+)
+
+diff --git a/page_settings.cpp b/page_settings.cpp
+index c6e1e63..6f275d4 100755
+--- a/page_settings.cpp
++++ b/page_settings.cpp
+@@ -1446,6 +1446,11 @@ void App::SettingsPage(const ImRect& rect) {
+     const int last = mods_tab ? kCategoryPacks : controls_tab ? kCategoryGlyphs : kCategoryUpdates;
+     for (int c = first; c <= last; ++c) {
+       if ((c == kCategoryEffects && !has_effects) || (c == kCategoryOnline && !game::kHasOnline)) continue;
++#ifdef GAME_PS4_TITLE_ID
++      // A PlayStation 4 game runs in an emulator that reads the Display options only: Graphics (the Xbox
++      // recompilation's renderer) and Audio do not apply to it.
++      if (c == kCategoryGraphics || c == kCategoryAudio) continue;
++#endif
+       if (mods_tab && c != kCategoryTools && !ModsSectionHasRows(c - kCategoryHighway)) continue;
+       categories.push_back({PageOf(c), category_labels[c]});
+     }
+diff --git a/shell.cpp b/shell.cpp
+index 447d3b2..da7c48a 100755
+--- a/shell.cpp
++++ b/shell.cpp
+@@ -32,6 +32,12 @@ constexpr Page kTabs[] = {Page::kPlay,        Page::kDlc,      Page::kConvert, P
+                           Page::kModsHighway, Page::kControls, Page::kDisplay};
+ 
+ bool HasPage(Page page) {
++#ifdef GAME_PS4_TITLE_ID
++  // A PlayStation 4 game runs in an emulator: no Xbox achievements to read, and no Mods tab (its only row, the debug
++  // keys, is the Xbox recompilation's).
++  // Nor a Controls tab: the emulator has its own key map (user\input_config) and reads the controllers itself.
++  if (page == Page::kAchievements || page == Page::kModsHighway || page == Page::kControls) return false;
++#endif
+   return (page != Page::kDlc || game::kHasDlcPage) && (page != Page::kConvert || game::kHasConvert);
+ }
+ 
+diff --git a/texts.cpp b/texts.cpp
+index f790eee..e3d1945 100755
+--- a/texts.cpp
++++ b/texts.cpp
+@@ -4496,6 +4496,12 @@ const char* LauncherLanguageName(uint32_t id) {
+ // A PlayStation 4 game (the profile's GAME_PS4_TITLE_ID): the first run asks for its packages or a dump, not an Xbox
+ // 360 file. These texts are the PS4 profile's own, in English whatever the language.
+ Texts ForPs4(Texts t) {
++  t.tagline = "PC port of the PlayStation 4 game";
++  t.welcome_text =
++      "Before you play, the game has to be installed. The launcher installs it from your PlayStation 4 packages; "
++      "you only need to do it once.";
++  t.settings_controls_note =
++      "Keyboard: Enter Options, N Cross, B Circle, arrows (user\\input_config\\default.ini). Controllers work as they are.";
+   t.need_iso = "Your PlayStation 4 packages";
+   t.need_iso_hint = "Your copy of %s: its fake packages (fPKG: the game, its update, its add-ons), or a dump.";
+   t.choose_title = "Choose your package";
+-- 
+2.43.0
+

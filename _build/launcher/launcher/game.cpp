@@ -1,0 +1,68 @@
+// Rock Band 4's own texts for the launcher (game.h). The first run's screens and the controls pages are the
+// launcher's own.
+
+#include "game.h"
+#include "settings.h"
+
+namespace launcher::game {
+
+const GameTexts& GameTextsFor(uint32_t) {
+  static const GameTexts kEnglish{
+      .welcome_title = nullptr,
+      .welcome_text = nullptr,
+      .toggles = {},
+      .choices = {"Player 1's instrument", "What the game sees player 1's controller as.",
+                  "Player 2's instrument", "What the game sees player 2's controller as.",
+                  "Player 3's instrument", "What the game sees player 3's controller as.",
+                  "Player 4's instrument", "What the game sees player 4's controller as.",
+                  "Button glyphs", "The buttons the launcher shows. The game keeps its own."},
+      .choice_help = {
+          "Guitar: a guitar the PC sees as a controller (an Xbox 360 guitar, or a CRKD in PC mode), its frets on "
+          "the face buttons, whammy and tilt read as the game expects. Drums: a drum kit read the same way.",
+          nullptr, nullptr, nullptr,
+          "Automatic shows the buttons of the controller you are using (keys while you use the keyboard). Xbox 360 "
+          "is the launcher's own drawn buttons. The others always show that controller's buttons."},
+      .choice_values = {{{"Controller", "Guitar", "Drums"},
+                         {"Controller", "Guitar", "Drums"},
+                         {"Controller", "Guitar", "Drums"},
+                         {"Controller", "Guitar", "Drums"},
+                         {"Automatic", "Xbox 360", "Xbox Series", "PlayStation 5", "Steam Deck", "Nintendo Switch"}}},
+      .extracting_title = "Installing the game",
+      .extracting_text =
+          "RB4Recomp.exe installs the game, its update and its add-ons from your packages. This takes 10 to 30 "
+          "minutes. Do not close the launcher.",
+  };
+  return kEnglish;
+}
+
+// Each Xbox-style control's use in Rock Band 4: a PlayStation 4 button in the menus, and a fret when the player
+// plays a guitar (src/input/instruments.cpp).
+const std::vector<GameControlGroup>& GameControlsFor(uint32_t) {
+  static const std::vector<GameControlGroup> kControls = {
+      {"Frets and menus",
+       {
+           {int(Bind::kA), "", 0x2ECC40, 0xFFFFFF, "Green fret · Cross (select)"},
+           {int(Bind::kB), "", 0xE8343A, 0xFFFFFF, "Red fret · Circle (back)"},
+           {int(Bind::kY), "", 0xF2C318, 0x000000, "Yellow fret · Triangle"},
+           {int(Bind::kX), "", 0x2F7CF6, 0xFFFFFF, "Blue fret · Square"},
+           {int(Bind::kLeftShoulder), "", 0xF5821F, 0xFFFFFF, "Orange fret · L1"},
+           {int(Bind::kRightShoulder), "R1", 0x3A3F4B, 0xFFFFFF, "R1"},
+       }},
+      {"Strum and whammy",
+       {
+           {int(Bind::kDpadUp), "\xE2\x86\x91", 0x3A3F4B, 0xFFFFFF, "Strum up · Up", "D-pad up"},
+           {int(Bind::kDpadDown), "\xE2\x86\x93", 0x3A3F4B, 0xFFFFFF, "Strum down · Down", "D-pad down"},
+           {int(Bind::kLeftTrigger), "L2", 0x3A3F4B, 0xFFFFFF, "L2 · Whammy (a guitar seen as a controller)"},
+           {int(Bind::kRightTrigger), "R2", 0x3A3F4B, 0xFFFFFF, "R2 · Whammy (a controller playing guitar)"},
+           {int(Bind::kLStickPress), "L3", 0x3A3F4B, 0xFFFFFF, "Solo frets (with the frets) · L3"},
+       }},
+      {"System",
+       {
+           {int(Bind::kStart), "", 0x3A3F4B, 0xFFFFFF, "Options (pause)"},
+           {int(Bind::kBack), "", 0x3A3F4B, 0xFFFFFF, "Touchpad"},
+       }},
+  };
+  return kControls;
+}
+
+}  // namespace launcher::game

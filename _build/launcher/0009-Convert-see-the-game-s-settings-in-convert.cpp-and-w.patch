@@ -1,0 +1,34 @@
+From ab9f7176c2c51d896f183eb1a3fc992fd4b59eac Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sun, 6 Dec 2026 05:02:33 -0500
+Subject: [PATCH] Convert: see the game's settings in convert.cpp and wherever
+ convert.h is
+
+convert.h includes game.h, so that GAME_PS4_TITLE_ID (src\project.h)
+reaches convert.cpp: without it the PlayStation 4 launcher looked for
+Onyx ("ForgeTool is missing") and named the folder RB3-Blitz
+Conversions where convert.h came before game.h.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Jnri5zWEn2N7sPHcLwG3Bc
+---
+ convert.h | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/convert.h b/convert.h
+index 689dcdf..c62758a 100755
+--- a/convert.h
++++ b/convert.h
+@@ -20,6 +20,9 @@
+ #include <thread>
+ #include <vector>
+ 
++// The game: GAME_PS4_TITLE_ID (src\project.h) chooses ForgeTool over Onyx, here and in convert.cpp.
++#include "game.h"
++
+ namespace launcher {
+ 
+ // A song to convert: a Clone Hero song folder (its song.ini) or a .sng file, with what its metadata names.
+-- 
+2.43.0
+

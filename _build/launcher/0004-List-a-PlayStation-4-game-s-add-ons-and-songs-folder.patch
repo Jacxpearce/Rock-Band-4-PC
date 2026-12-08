@@ -1,0 +1,239 @@
+From 828a1ef41586c5d77e83c0255208df63d312084f Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sun, 6 Dec 2026 03:12:19 -0500
+Subject: [PATCH 4/4] List a PlayStation 4 game's add-ons and songs folder on the
+ DLC page
+
+For a game with GAME_PS4_TITLE_ID, the DLC page (kFolder) works with PlayStation 4 add-ons: folders
+with sce_sys\param.sfo (an add-on package installed, or a custom song), named by their TITLE, and
+the game's own when they are add-ons (CATEGORY ac) of its title ID; those of another game come
+turned off.
+
+- The player's folder (the songs folder) is searched three levels deep for add-on folders,
+  nothing inside one is looked at, and those turned on are written to rb4_addons.txt beside the
+  game, which reads them where they are.
+- The installed ones are the game's addcont\<title ID> (turned off: addcont\Disabled add-ons).
+- The page's texts speak of add-ons and custom songs instead of Xbox 360 packages.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Jnri5zWEn2N7sPHcLwG3Bc
+---
+ dlc.cpp   | 129 ++++++++++++++++++++++++++++++++++++++++++++++++++++++
+ texts.cpp |  23 ++++++++++
+ 2 files changed, 152 insertions(+)
+
+diff --git a/dlc.cpp b/dlc.cpp
+index 9680585..fadf786 100755
+--- a/dlc.cpp
++++ b/dlc.cpp
+@@ -459,6 +459,52 @@ bool FitsByNames(const std::vector<std::wstring>& root_files, const std::wstring
+   return has(own + hex + L".pak.xen");
+ }
+ 
++#ifdef GAME_PS4_TITLE_ID
++// A PlayStation 4 add-on folder (what the game's executable installs from an add-on package, and what custom song
++// tools make): sce_sys\param.sfo, a PSF of keys and values. Its strings by key (UTF-8); empty if there is none.
++std::map<std::string, std::string> ReadParamSfo(const std::filesystem::path& folder) {
++  std::map<std::string, std::string> values;
++  std::ifstream file(folder / "sce_sys" / "param.sfo", std::ios::binary);
++  std::vector<char> sfo((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
++  auto u32 = [&sfo](size_t at) {
++    uint32_t v = 0;
++    for (size_t i = 0; i < 4 && at + i < sfo.size(); ++i) v |= uint32_t(uint8_t(sfo[at + i])) << (8 * i);
++    return v;
++  };
++  auto u16 = [&sfo](size_t at) {
++    return at + 1 < sfo.size() ? uint16_t(uint8_t(sfo[at]) | (uint8_t(sfo[at + 1]) << 8)) : uint16_t(0);
++  };
++  if (sfo.size() < 20 || std::memcmp(sfo.data(), "\0PSF", 4) != 0) return values;
++  uint32_t keys = u32(8), data = u32(12), count = u32(16);
++  for (uint32_t i = 0; i < count && 20 + i * 16 + 16 <= sfo.size(); ++i) {
++    size_t entry = 20 + size_t(i) * 16;
++    size_t key = keys + u16(entry);
++    uint16_t format = u16(entry + 2);
++    uint32_t length = u32(entry + 4);
++    size_t value = data + u32(entry + 12);
++    if (format != 0x0204 || key >= sfo.size() || value + length > sfo.size()) continue;  // strings only
++    std::string name(sfo.data() + key, strnlen(sfo.data() + key, sfo.size() - key));
++    std::string text(sfo.data() + value, length);
++    while (!text.empty() && text.back() == '\0') text.pop_back();
++    values[name] = text;
++  }
++  return values;
++}
++
++// The game's own add-on: an add-on (CATEGORY "ac") whose content ID names the game (UP8802-CUSA02084_00-...).
++bool IsGameAddon(const std::map<std::string, std::string>& sfo) {
++  auto category = sfo.find("CATEGORY");
++  auto content = sfo.find("CONTENT_ID");
++  return category != sfo.end() && category->second.rfind("ac", 0) == 0 && content != sfo.end() &&
++         content->second.find(std::string("-") + GAME_PS4_TITLE_ID + "_") != std::string::npos;
++}
++
++std::string AddonName(const std::map<std::string, std::string>& sfo, const std::string& folder) {
++  auto title = sfo.find("TITLE");
++  return title != sfo.end() && !title->second.empty() ? title->second : folder;
++}
++#endif
++
+ // The DLC folder and the player's choices (dlc_library.txt): "folder=", then "on=" / "off=" lines, paths in the
+ // folder, UTF-8.
+ struct LibrarySettings {
+@@ -504,6 +550,25 @@ void WriteLibrarySettings(const std::filesystem::path& exe_dir, const LibrarySet
+ }
+ 
+ // The game's list: the folder's packages turned on, by their full paths. No folder: no list.
++#ifdef GAME_PS4_TITLE_ID
++// A PlayStation 4 game: the add-on folders turned on, read where they are by the game's executable (its rb4_addons.txt
++// beside it), after the add-ons installed with the game.
++std::filesystem::path Ps4AddonListPath(const std::filesystem::path& exe_dir) { return exe_dir / L"rb4_addons.txt"; }
++
++void WriteContentPackages(const std::filesystem::path& exe_dir, const DlcLibrary& library) {
++  std::error_code ec;
++  if (library.folder.empty()) {
++    std::filesystem::remove(Ps4AddonListPath(exe_dir), ec);
++    return;
++  }
++  std::ofstream file(Ps4AddonListPath(exe_dir), std::ios::binary | std::ios::trunc);
++  file << "# Written by the launcher's DLC page: the add-ons of " << Utf8(library.folder.wstring())
++       << " turned on, read where they are.\r\n";
++  for (const LibraryDlc& package : library.packages) {
++    if (package.on) file << Utf8(package.path.wstring()) << "\r\n";
++  }
++}
++#else
+ void WriteContentPackages(const std::filesystem::path& exe_dir, const DlcLibrary& library) {
+   std::error_code ec;
+   if (library.folder.empty()) {
+@@ -519,6 +584,7 @@ void WriteContentPackages(const std::filesystem::path& exe_dir, const DlcLibrary
+     if (package.on && package.copy_folder.empty()) file << Utf8(package.path.wstring()) << "\r\n";
+   }
+ }
++#endif
+ 
+ std::string Lower(std::string text) {
+   std::transform(text.begin(), text.end(), text.begin(), [](char c) { return char(std::tolower(uint8_t(c))); });
+@@ -679,16 +745,48 @@ std::filesystem::path GameUserDataFolder(const std::filesystem::path& exe_dir) {
+ }
+ 
+ std::filesystem::path DlcFolder(const std::filesystem::path& exe_dir) {
++#ifdef GAME_PS4_TITLE_ID
++  // A PlayStation 4 game: the add-ons installed with it (addcont\<title ID>, read by its executable).
++  return exe_dir / L"addcont" / GAME_PS4_TITLE_ID;
++#endif
+   wchar_t title[16];
+   std::swprintf(title, std::size(title), L"%08X", game::kTitleId);
+   return GameUserDataFolder(exe_dir) / L"0000000000000000" / title / L"00000002";
+ }
+ 
+ std::filesystem::path DisabledDlcFolder(const std::filesystem::path& exe_dir) {
++#ifdef GAME_PS4_TITLE_ID
++  return DlcFolder(exe_dir).parent_path() / L"Disabled add-ons";
++#endif
+   return DlcFolder(exe_dir).parent_path() / L"Disabled DLC";
+ }
+ 
+ std::vector<InstalledDlc> ListInstalledDlc(const std::filesystem::path& exe_dir) {
++#ifdef GAME_PS4_TITLE_ID
++  // A PlayStation 4 game: its add-on folders, named by their param.sfo; one not of this game stays off.
++  {
++    std::vector<InstalledDlc> list;
++    for (bool folder_on : {true, false}) {
++      std::error_code ec;
++      for (const auto& entry :
++           std::filesystem::directory_iterator(folder_on ? DlcFolder(exe_dir) : DisabledDlcFolder(exe_dir), ec)) {
++        std::error_code dir_ec;
++        if (!entry.is_directory(dir_ec)) continue;
++        auto sfo = ReadParamSfo(entry.path());
++        InstalledDlc dlc;
++        dlc.folder = Utf8(entry.path().filename().wstring());
++        dlc.display_name = AddonName(sfo, dlc.folder);
++        dlc.on = folder_on;
++        dlc.fits = IsGameAddon(sfo);
++        dlc.bytes = FolderBytes(entry.path());
++        list.push_back(std::move(dlc));
++      }
++    }
++    std::sort(list.begin(), list.end(),
++              [](const InstalledDlc& a, const InstalledDlc& b) { return a.display_name < b.display_name; });
++    return list;
++  }
++#endif
+   std::vector<InstalledDlc> result;
+   std::vector<std::filesystem::path> paths;
+   std::vector<std::wstring> names;
+@@ -809,6 +907,37 @@ DlcLibrary ScanDlcLibrary(const std::filesystem::path& exe_dir) {
+   if (!library.available) {
+     return library;  // its drive not connected: the game's list stays (the game passes missing files by)
+   }
++#ifdef GAME_PS4_TITLE_ID
++  // A PlayStation 4 game: the add-on folders in the folder (it may be one, an addcont\<title ID> folder of them, or
++  // folders of those), each a folder with sce_sys\param.sfo; nothing inside one is looked at.
++  {
++    int ps4_entries = 0;
++    for (auto it = std::filesystem::recursive_directory_iterator(
++             library.folder, std::filesystem::directory_options::skip_permission_denied, ec);
++         !ec && it != std::filesystem::recursive_directory_iterator() && ps4_entries < 200000; it.increment(ec)) {
++      ++ps4_entries;
++      std::error_code dir_ec;
++      if (!it->is_directory(dir_ec)) continue;
++      if (it.depth() >= 3) it.disable_recursion_pending();
++      if (!std::filesystem::is_regular_file(it->path() / "sce_sys" / "param.sfo", dir_ec)) continue;
++      it.disable_recursion_pending();
++      auto sfo = ReadParamSfo(it->path());
++      LibraryDlc addon;
++      addon.path = it->path();
++      addon.relative = Utf8(it->path().lexically_relative(library.folder).wstring());
++      addon.display_name = AddonName(sfo, Utf8(it->path().filename().wstring()));
++      addon.title_name = "Rock Band 4";
++      addon.bytes = FolderBytes(it->path());
++      addon.fits = IsGameAddon(sfo);
++      addon.on = addon.fits ? !settings.off.count(addon.relative) : settings.on.count(addon.relative) != 0;
++      library.packages.push_back(std::move(addon));
++    }
++    std::sort(library.packages.begin(), library.packages.end(),
++              [](const LibraryDlc& a, const LibraryDlc& b) { return a.display_name < b.display_name; });
++    WriteContentPackages(exe_dir, library);
++    return library;
++  }
++#endif
+   int entries = 0;
+   std::vector<uint64_t> content_sizes;
+   for (auto it = std::filesystem::recursive_directory_iterator(
+diff --git a/texts.cpp b/texts.cpp
+index e3d1945..70999bc 100755
+--- a/texts.cpp
++++ b/texts.cpp
+@@ -4519,6 +4519,29 @@ Texts ForPs4(Texts t) {
+   t.detected_no_xex = "No param.sfo beside eboot.bin";
+   t.detected_none = "None (not the game's PlayStation 4 package)";
+   t.extracting_text = "This takes 10 to 30 minutes for the whole game. Do not close the launcher.";
++  // The DLC page: add-on folders (custom songs among them), read where they are.
++  t.dlc_subtitle = "PlayStation 4 add-ons for the game: extra songs, your custom songs and more.";
++  t.dlc_library_title = "Your songs folder";
++  t.dlc_library_text =
++      "Choose the folder where you keep the game's add-ons: your custom songs, or an addcont folder of them (each "
++      "add-on a folder with sce_sys\\param.sfo). The launcher looks in it and its subfolders, and the game reads "
++      "them from there: nothing is copied or moved. Add-ons of another game come turned off. You can also drop the "
++      "folder on this window.";
++  t.dlc_folder_short =
++      "Choose the folder where you keep the game's add-ons and custom songs. The launcher looks through it and its "
++      "subfolders, and the game reads them there: nothing is copied or moved.";
++  t.dlc_open_folder = "Open the songs folder";
++  t.dlc_list_title = "Your add-ons";
++  t.dlc_group_installed = "Installed with the game";
++  t.dlc_in_folder = "in your songs folder";
++  t.dlc_searching_short = "Searching for add-ons…";
++  t.dlc_none_found_short = "No add-ons found";
++  t.dlc_count_one = "1 add-on";
++  t.dlc_count = "%d add-ons";
++  t.dlc_empty_title = "No songs folder yet";
++  t.dlc_empty_text = "Choose the folder with your custom songs to start.";
++  t.dlc_library_found = "%d add-ons, %d for this game";
++  t.dlc_foreign_unused = "Not an add-on of this game: it adds nothing here.";
+   return t;
+ }
+ #endif
+-- 
+2.43.0
+

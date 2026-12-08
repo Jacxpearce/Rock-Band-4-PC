@@ -1,0 +1,3600 @@
+From 7add3c9b3ba3a0c6b6ab654896c6b6ed1be8537d Mon Sep 17 00:00:00 2001
+From: RB4 Recomp <rb4@localhost>
+Date: Mon, 7 Dec 2026 08:12:22 -0500
+Subject: [PATCH] rb4: RB4Native.exe, the game's code on the native runtime
+ with shadPS4's renderer
+
+A second executable from the same build. The native runtime (src/rb4native,
+from NativeRuntime) reads the game's modules, links them at 0x40000000 and
+maps them before shadPS4's memory manager reserves the address space. The
+emulator then sets up as usual (settings, mounts, trophies, window, its
+libraries), but instead of its linker the runtime binds the game's imports:
+its own threads, synchronisation, time, files (through shadPS4's mount
+points) and module start; shadPS4's memory and event queues from libkernel;
+and every other library from shadPS4 (graphics, video out, audio, pad, save
+data, trophies, user service...). The game's main thread is the runtime's.
+
+The objects are built once (shadps4_objs) for both executables.
+build_all.bat copies RB4Native.exe next to RB4Recomp.exe. The game's code
+comes from RB4NATIVE_CODE, the game folder, or the developer copy.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Jnri5zWEn2N7sPHcLwG3Bc
+---
+ CMakeLists.txt                      |  52 +-
+ src/emulator.cpp                    |  22 +-
+ src/main.cpp                        |  10 +
+ src/rb4/native_hooks.cpp            |  13 +
+ src/rb4/native_hooks.h              |  32 ++
+ src/rb4native/host/errors.h         |  46 ++
+ src/rb4native/host/game.h           |  32 ++
+ src/rb4native/host/imports.cpp      | 210 +++++++
+ src/rb4native/host/imports.h        |  41 ++
+ src/rb4native/host/lib_files.cpp    | 461 +++++++++++++++
+ src/rb4native/host/lib_kernel.cpp   | 129 +++++
+ src/rb4native/host/lib_pthread.cpp  | 836 ++++++++++++++++++++++++++++
+ src/rb4native/host/lib_services.cpp | 285 ++++++++++
+ src/rb4native/host/lib_time.cpp     | 155 ++++++
+ src/rb4native/host/log.cpp          |  32 ++
+ src/rb4native/host/log.h            |  13 +
+ src/rb4native/host/runtime.cpp      | 341 ++++++++++++
+ src/rb4native/host/runtime.h        |  17 +
+ src/rb4native/host/sysv.h           |  24 +
+ src/rb4native/loader/linker.cpp     | 148 +++++
+ src/rb4native/loader/linker.h       |  50 ++
+ src/rb4native/loader/ps4_module.cpp | 288 ++++++++++
+ src/rb4native/loader/ps4_module.h   |  79 +++
+ 23 files changed, 3310 insertions(+), 6 deletions(-)
+ create mode 100644 src/rb4/native_hooks.cpp
+ create mode 100644 src/rb4/native_hooks.h
+ create mode 100644 src/rb4native/host/errors.h
+ create mode 100644 src/rb4native/host/game.h
+ create mode 100644 src/rb4native/host/imports.cpp
+ create mode 100644 src/rb4native/host/imports.h
+ create mode 100644 src/rb4native/host/lib_files.cpp
+ create mode 100644 src/rb4native/host/lib_kernel.cpp
+ create mode 100644 src/rb4native/host/lib_pthread.cpp
+ create mode 100644 src/rb4native/host/lib_services.cpp
+ create mode 100644 src/rb4native/host/lib_time.cpp
+ create mode 100644 src/rb4native/host/log.cpp
+ create mode 100644 src/rb4native/host/log.h
+ create mode 100644 src/rb4native/host/runtime.cpp
+ create mode 100644 src/rb4native/host/runtime.h
+ create mode 100644 src/rb4native/host/sysv.h
+ create mode 100644 src/rb4native/loader/linker.cpp
+ create mode 100644 src/rb4native/loader/linker.h
+ create mode 100644 src/rb4native/loader/ps4_module.cpp
+ create mode 100644 src/rb4native/loader/ps4_module.h
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 74197367..c42f3f31 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -1166,7 +1166,9 @@ endif()
+ 
+ if(NOT ENABLE_TESTS)
+ 
+-add_executable(shadps4
++# Everything but main(): compiled once, for shadps4 (RB4Recomp.exe) and for RB4Native.exe (the
++# game's code on Rock Band 4's own runtime, with shadPS4's renderer and libraries; src/rb4native).
++set(SHADPS4_OBJECT_SOURCES
+     ${AUDIO_CORE}
+     ${IMGUI}
+     ${INPUT}
+@@ -1176,7 +1178,6 @@ add_executable(shadps4
+     ${VIDEO_CORE}
+     ${EMULATOR}
+     ${SHADNET}
+-    src/main.cpp
+     src/emulator.cpp
+     src/emulator.h
+     src/rb4/embedded_game.cpp
+@@ -1206,9 +1207,13 @@ add_executable(shadps4
+     src/rb4/profiler.h
+     src/rb4/replacements/lookups.cpp
+     src/rb4/replacements/math.cpp
++    src/rb4/native_hooks.cpp
++    src/rb4/native_hooks.h
+     src/sdl_window.h
+     src/sdl_window.cpp
+ )
++add_library(shadps4_objs OBJECT ${SHADPS4_OBJECT_SOURCES})
++add_executable(shadps4 src/main.cpp $<TARGET_OBJECTS:shadps4_objs>)
+ 
+ create_target_directory_groups(shadps4)
+ 
+@@ -1389,3 +1394,46 @@ else()
+     enable_testing()
+     add_subdirectory(tests)
+ endif()
++
++# The objects are compiled with what the executable is given; RB4Native.exe gets the same, plus
++# its own sources and RB4_NATIVE (main.cpp starts the game on the native runtime).
++set(RB4NATIVE_SOURCES
++    src/rb4native/loader/ps4_module.cpp
++    src/rb4native/loader/ps4_module.h
++    src/rb4native/loader/linker.cpp
++    src/rb4native/loader/linker.h
++    src/rb4native/host/errors.h
++    src/rb4native/host/game.h
++    src/rb4native/host/imports.cpp
++    src/rb4native/host/imports.h
++    src/rb4native/host/lib_files.cpp
++    src/rb4native/host/lib_kernel.cpp
++    src/rb4native/host/lib_pthread.cpp
++    src/rb4native/host/lib_services.cpp
++    src/rb4native/host/lib_time.cpp
++    src/rb4native/host/log.cpp
++    src/rb4native/host/log.h
++    src/rb4native/host/runtime.cpp
++    src/rb4native/host/runtime.h
++    src/rb4native/host/sysv.h
++)
++add_executable(RB4Native src/main.cpp ${RB4NATIVE_SOURCES} $<TARGET_OBJECTS:shadps4_objs>)
++target_compile_definitions(RB4Native PRIVATE RB4_NATIVE=1 RB4NATIVE_WITH_SHADPS4=1)
++foreach(target shadps4_objs RB4Native)
++    foreach(property INCLUDE_DIRECTORIES COMPILE_DEFINITIONS COMPILE_OPTIONS)
++        get_target_property(value shadps4 ${property})
++        if(value)
++            set_property(TARGET ${target} APPEND PROPERTY ${property} ${value})
++        endif()
++    endforeach()
++    get_target_property(libraries shadps4 LINK_LIBRARIES)
++    target_link_libraries(${target} PRIVATE ${libraries})
++    add_dependencies(${target} host_shaders ImGui_Resources)
++endforeach()
++get_target_property(link_options shadps4 LINK_OPTIONS)
++if(link_options)
++    set_property(TARGET RB4Native APPEND PROPERTY LINK_OPTIONS ${link_options})
++endif()
++if(WIN32)
++    target_sources(RB4Native PRIVATE src/dist/shadps4.rc)
++endif()
+diff --git a/src/emulator.cpp b/src/emulator.cpp
+index afb551fd..456aef28 100644
+--- a/src/emulator.cpp
++++ b/src/emulator.cpp
+@@ -42,6 +42,7 @@
+ #include "core/memory.h"
+ #include "core/user_settings.h"
+ #include "emulator.h"
++#include "rb4/native_hooks.h"
+ #include "common/key_manager.h"
+ #include "rb4/trophy_list.h"
+ #include "rb4/game_image.h"
+@@ -592,6 +593,13 @@ void Emulator::Run(std::filesystem::path file, std::vector<std::string> args,
+     // Create stdin/stdout/stderr
+     Common::Singleton<FileSys::HandleTable>::Instance()->CreateStdHandles();
+ 
++    // RB4Native.exe: the game's code, linked by the native runtime, at its address before the
++    // memory manager takes the rest of the address space.
++    const bool native = Rb4::Native::Get().enabled;
++    if (native) {
++        Rb4::Native::Get().prepare_image(game_folder);
++    }
++
+     // Initialize components
+     memory = Core::Memory::Instance();
+     controllers = Common::Singleton<Input::GameControllers>::Instance();
+@@ -692,14 +700,16 @@ void Emulator::Run(std::filesystem::path file, std::vector<std::string> args,
+     // Initialize kernel and library facilities.
+     Libraries::InitHLELibs(&linker->GetHLESymbols());
+ 
+-    // Load the module with the linker.
+-    if (linker->LoadModule(guest_eboot_path) == -1) {
++    // Load the module with the linker (RB4Native.exe: the native runtime did).
++    if (native) {
++        // nothing to load here
++    } else if (linker->LoadModule(guest_eboot_path) == -1) {
+         LOG_CRITICAL(Loader, "Failed to load game's eboot.bin: {}", guest_eboot_path);
+         std::quick_exit(0);
+     }
+ 
+     // Rock Band 4's functions replaced with C++ (src/rb4/replacements), before the game runs.
+-    if (MemoryPatcher::g_eboot_address != 0) {
++    if (!native && MemoryPatcher::g_eboot_address != 0) {
+         Rb4::Hooks::InstallAll(MemoryPatcher::g_eboot_address, mnt->GetHostPath(guest_eboot_path));
+         if (!Rb4::GameImage::Building()) {
+             // The game's image is under 32 MB.
+@@ -735,7 +745,11 @@ void Emulator::Run(std::filesystem::path file, std::vector<std::string> args,
+         });
+     }
+ 
+-    linker->Execute(args);
++    if (native) {
++        Rb4::Native::Get().run_game(linker->GetHLESymbols(), args);
++    } else {
++        linker->Execute(args);
++    }
+ 
+     window->InitTimers();
+     while (window->IsOpen()) {
+diff --git a/src/main.cpp b/src/main.cpp
+index 0f082068..1093d587 100644
+--- a/src/main.cpp
++++ b/src/main.cpp
+@@ -29,6 +29,10 @@
+ #include <windows.h>
+ #endif
+ 
++#ifdef RB4_NATIVE
++#include "rb4native/host/runtime.h"
++#endif
++
+ int main(int argc, char* argv[]) {
+ #ifdef _WIN32
+     SetConsoleOutputCP(CP_UTF8);
+@@ -41,12 +45,18 @@ int main(int argc, char* argv[]) {
+ 
+     // Rock Band 4's code: built for this PC (--build_game_code, the installer's last step), or
+     // taken from RB4Game.dll, loaded before anything else reserves memory (game_image.h).
++#ifdef RB4_NATIVE
++    // RB4Native.exe: the native runtime links the game's code itself (src/rb4native).
++    const std::optional<std::filesystem::path> build_folder;
++    Rb4Native::InstallHooks();
++#else
+     const std::optional<std::filesystem::path> build_folder = Rb4::BuildRequest(argc, argv);
+     if (build_folder) {
+         Rb4::GameImage::BeginBuild();
+     } else {
+         Rb4::GameImage::LoadEarly();
+     }
++#endif
+ 
+     // The game restarting itself (Emulator::Restart): wait for the previous process to end.
+     std::optional<int> restart_after;
+diff --git a/src/rb4/native_hooks.cpp b/src/rb4/native_hooks.cpp
+new file mode 100644
+index 00000000..06228927
+--- /dev/null
++++ b/src/rb4/native_hooks.cpp
+@@ -0,0 +1,13 @@
++// SPDX-FileCopyrightText: Copyright 2026 RB4Recomp
++// SPDX-License-Identifier: GPL-2.0-or-later
++
++#include "rb4/native_hooks.h"
++
++namespace Rb4::Native {
++
++Hooks& Get() {
++    static Hooks hooks;
++    return hooks;
++}
++
++} // namespace Rb4::Native
+diff --git a/src/rb4/native_hooks.h b/src/rb4/native_hooks.h
+new file mode 100644
+index 00000000..b7f2e397
+--- /dev/null
++++ b/src/rb4/native_hooks.h
+@@ -0,0 +1,32 @@
++// SPDX-FileCopyrightText: Copyright 2026 RB4Recomp
++// SPDX-License-Identifier: GPL-2.0-or-later
++
++// RB4Native.exe: the game's code on Rock Band 4's own runtime (src/rb4native), with shadPS4's
++// renderer and libraries. Emulator::Run calls these where RB4Recomp.exe loads the game with
++// shadPS4's linker; RB4Native's main() sets them (they stay null in RB4Recomp.exe).
++
++#pragma once
++
++#include <filesystem>
++#include <string>
++#include <vector>
++
++namespace Core::Loader {
++class SymbolsResolver;
++}
++
++namespace Rb4::Native {
++
++struct Hooks {
++    bool enabled = false;
++    // Before shadPS4 reserves the PS4's address space: link the game and map it at its address.
++    void (*prepare_image)(const std::filesystem::path& game_folder) = nullptr;
++    // Instead of the linker's LoadModule and Execute: bind the game's imports (the runtime's own
++    // functions, then shadPS4's libraries in `hle`) and start it.
++    void (*run_game)(Core::Loader::SymbolsResolver& hle, const std::vector<std::string>& args) =
++        nullptr;
++};
++
++Hooks& Get();
++
++} // namespace Rb4::Native
+diff --git a/src/rb4native/host/errors.h b/src/rb4native/host/errors.h
+new file mode 100644
+index 00000000..2e4fb72d
+--- /dev/null
++++ b/src/rb4native/host/errors.h
+@@ -0,0 +1,46 @@
++// PS4 error values: POSIX functions return FreeBSD errno numbers, sce* functions return
++// 0x80020000 + the errno number (SCE_KERNEL_ERROR_*).
++
++#pragma once
++
++#include "sysv.h"
++
++namespace rb4 {
++
++enum Errno : s32 {
++    kEPERM = 1,
++    kENOENT = 2,
++    kESRCH = 3,
++    kEINTR = 4,
++    kEIO = 5,
++    kEBADF = 9,
++    kEDEADLK = 11,
++    kENOMEM = 12,
++    kEACCES = 13,
++    kEFAULT = 14,
++    kEBUSY = 16,
++    kEEXIST = 17,
++    kENOTDIR = 20,
++    kEISDIR = 21,
++    kEINVAL = 22,
++    kEMFILE = 24,
++    kENOSPC = 28,
++    kESPIPE = 29,
++    kERANGE = 34,
++    kEAGAIN = 35,
++    kENOSYS = 78,
++    kETIMEDOUT = 60,
++    kENOTEMPTY = 66,
++};
++
++constexpr s32 SceError(s32 posix_errno) {
++    return posix_errno == 0 ? 0 : s32(0x80020000u + u32(posix_errno));
++}
++
++/// The calling thread's errno as the game reads it (__error()).
++s32* ErrnoLocation();
++inline void SetErrno(s32 value) {
++    *ErrnoLocation() = value;
++}
++
++}  // namespace rb4
+diff --git a/src/rb4native/host/game.h b/src/rb4native/host/game.h
+new file mode 100644
+index 00000000..1e6cf4e7
+--- /dev/null
++++ b/src/rb4native/host/game.h
+@@ -0,0 +1,32 @@
++// The game as the runtime loaded it: its modules, where they are, their TLS templates.
++
++#pragma once
++
++#include <string>
++#include <vector>
++
++#include "sysv.h"
++
++namespace rb4 {
++
++struct LoadedModule {
++    std::string name;
++    std::string path;
++    u64 base = 0;
++    u64 size = 0;
++    u64 entry = 0;  // absolute
++    bool is_executable = false;
++    bool started = false;
++    // TLS: index (1-based, 0 = none), initialised bytes and total size.
++    u32 tls_index = 0;
++    std::vector<u8> tls_image;
++    u64 tls_size = 0;
++    u64 tls_align = 16;
++    u64 proc_param = 0;  // absolute (executable)
++};
++
++std::vector<LoadedModule>& Modules();
++/// The module an address is in, or null.
++const LoadedModule* ModuleAt(u64 address);
++
++}  // namespace rb4
+diff --git a/src/rb4native/host/imports.cpp b/src/rb4native/host/imports.cpp
+new file mode 100644
+index 00000000..6b7a2dbc
+--- /dev/null
++++ b/src/rb4native/host/imports.cpp
+@@ -0,0 +1,210 @@
++#include "imports.h"
++
++#include <cstring>
++#include <atomic>
++#include <map>
++#include <mutex>
++#include <vector>
++
++#include <windows.h>
++
++#include "log.h"
++
++namespace rb4 {
++namespace {
++
++struct Implementation {
++    void* address;
++    std::string name;
++};
++std::map<std::pair<std::string, std::string>, Implementation>& Registry() {
++    static std::map<std::pair<std::string, std::string>, Implementation> registry;
++    return registry;
++}
++
++struct StubInfo {
++    std::string library;
++    std::string nid;
++    bool called = false;
++};
++std::vector<StubInfo> g_stubs;
++std::mutex g_stub_mutex;
++
++// The last calls into the runtime, for when the game stops or hangs: (thread id, import index).
++struct TraceEntry {
++    std::atomic<u32> thread{0};
++    std::atomic<u32> index{0};
++};
++constexpr size_t kTrace = 4096;
++TraceEntry g_trace[kTrace];
++std::atomic<u64> g_trace_next{0};
++std::vector<std::string> g_import_names;  // by import index
++
++SYSV void TraceCall(u64 index) {
++    TraceEntry& e = g_trace[g_trace_next.fetch_add(1) % kTrace];
++    e.thread.store(GetCurrentThreadId(), std::memory_order_relaxed);
++    e.index.store(u32(index), std::memory_order_relaxed);
++}
++
++// The stubs' code, in one executable block.
++u8* g_code = nullptr;
++size_t g_code_used = 0;
++constexpr size_t kCodeSize = 1 << 20;
++
++// Called by a stub with its index (System V: in rdi). Logs the first call; returns 0.
++SYSV u64 StubCalled(u64 index) {
++    TraceCall(0x80000000u | index);
++    std::lock_guard lock(g_stub_mutex);
++    if (index < g_stubs.size() && !g_stubs[index].called) {
++        g_stubs[index].called = true;
++        Log("not implemented: %s %s (returns 0)", g_stubs[index].library.c_str(),
++            g_stubs[index].nid.c_str());
++    }
++    return 0;
++}
++
++// A stub keeps the six argument registers, calls StubCalled(index) with the stack aligned, and
++// returns its value:
++//   push rdi; push rsi; push rdx; push rcx; push r8; push r9
++//   mov rdi, index; mov rax, StubCalled; sub rsp, 8; call rax; add rsp, 8
++//   pop r9; pop r8; pop rcx; pop rdx; pop rsi; pop rdi; ret
++// An implementation's entry: records the call (TraceCall), then jumps to the implementation with
++// the registers as they came (r11 carries the address: rax holds the vector-register count of a
++// variadic call).
++u64 MakeTraced(u64 index, u64 target);
++
++u64 MakeStub(u64 index) {
++    if (!g_code) {
++        g_code = static_cast<u8*>(
++            VirtualAlloc(nullptr, kCodeSize, MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READWRITE));
++    }
++    u8* p = g_code + g_code_used;
++    const u8 head[] = {0x57, 0x56, 0x52, 0x51, 0x41, 0x50, 0x41, 0x51};
++    std::memcpy(p, head, sizeof(head));
++    p += sizeof(head);
++    *p++ = 0x48; *p++ = 0xBF;  // mov rdi, imm64
++    std::memcpy(p, &index, 8);
++    p += 8;
++    const u64 target = reinterpret_cast<u64>(&StubCalled);
++    *p++ = 0x48; *p++ = 0xB8;  // mov rax, imm64
++    std::memcpy(p, &target, 8);
++    p += 8;
++    const u8 tail[] = {0x48, 0x83, 0xEC, 0x08,  // sub rsp, 8
++                       0xFF, 0xD0,              // call rax
++                       0x48, 0x83, 0xC4, 0x08,  // add rsp, 8
++                       0x41, 0x59, 0x41, 0x58, 0x59, 0x5A, 0x5E, 0x5F,  // pops
++                       0xC3};
++    std::memcpy(p, tail, sizeof(tail));
++    p += sizeof(tail);
++    const u64 address = reinterpret_cast<u64>(g_code + g_code_used);
++    g_code_used = ((p - g_code) + 15) & ~size_t(15);
++    return address;
++}
++
++u64 MakeTraced(u64 index, u64 target) {
++    if (!g_code) {
++        g_code = static_cast<u8*>(
++            VirtualAlloc(nullptr, kCodeSize, MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READWRITE));
++    }
++    u8* p = g_code + g_code_used;
++    const u8 head[] = {0x50, 0x57, 0x56, 0x52, 0x51, 0x41, 0x50, 0x41, 0x51};  // push rax, args
++    std::memcpy(p, head, sizeof(head));
++    p += sizeof(head);
++    *p++ = 0x48; *p++ = 0xBF;  // mov rdi, index
++    std::memcpy(p, &index, 8);
++    p += 8;
++    const u64 trace = reinterpret_cast<u64>(&TraceCall);
++    *p++ = 0x48; *p++ = 0xB8;  // mov rax, TraceCall
++    std::memcpy(p, &trace, 8);
++    p += 8;
++    // 7 pushes: rsp is 16-aligned here (entry rsp = 8 mod 16, + 56).
++    const u8 mid[] = {0xFF, 0xD0,  // call rax
++                      0x41, 0x59, 0x41, 0x58, 0x59, 0x5A, 0x5E, 0x5F, 0x58};  // pops, pop rax
++    std::memcpy(p, mid, sizeof(mid));
++    p += sizeof(mid);
++    *p++ = 0x49; *p++ = 0xBB;  // mov r11, target
++    std::memcpy(p, &target, 8);
++    p += 8;
++    *p++ = 0x41; *p++ = 0xFF; *p++ = 0xE3;  // jmp r11
++    const u64 address = reinterpret_cast<u64>(g_code + g_code_used);
++    g_code_used = ((p - g_code) + 15) & ~size_t(15);
++    return address;
++}
++
++}  // namespace
++
++void RegisterImport(const char* library, const char* nid, const char* name, void* address) {
++    Registry()[{library, nid}] = {address, name};
++}
++
++u64 ResolveImport(const std::string& library, const std::string& nid, int symbol_type) {
++    auto it = Registry().find({library, nid});
++    if (it != Registry().end()) {
++        if (symbol_type == 1) return reinterpret_cast<u64>(it->second.address);  // a variable
++        static std::map<std::pair<std::string, std::string>, u64> traced;
++        auto& thunk = traced[{library, nid}];
++        if (!thunk) {
++            g_import_names.push_back(it->second.name);
++            thunk = MakeTraced(g_import_names.size() - 1,
++                               reinterpret_cast<u64>(it->second.address));
++        }
++        return thunk;
++    }
++    if (symbol_type == 1) {
++        // A variable no implementation provides: a zeroed block of its own.
++        static std::map<std::pair<std::string, std::string>, u64> blocks;
++        auto& block = blocks[{library, nid}];
++        if (!block) {
++            block = reinterpret_cast<u64>(
++                VirtualAlloc(nullptr, 4096, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
++            Log("variable not implemented: %s %s (zeroed)", library.c_str(), nid.c_str());
++        }
++        return block;
++    }
++    // One stub per function, shared by all its slots.
++    static std::map<std::pair<std::string, std::string>, u64> stubs;
++    auto& stub = stubs[{library, nid}];
++    if (!stub) {
++        g_stubs.push_back({library, nid});
++        stub = MakeStub(g_stubs.size() - 1);
++    }
++    return stub;
++}
++
++bool IsRegistered(const std::string& library, const std::string& nid) {
++    return Registry().count({library, nid}) != 0;
++}
++
++u64 TraceThunk(const std::string& name, u64 target) {
++    g_import_names.push_back(name);
++    return MakeTraced(g_import_names.size() - 1, target);
++}
++
++size_t StubCount() {
++    return g_stubs.size();
++}
++
++void LogRecentCalls(u32 thread, size_t count) {
++    const u64 end = g_trace_next.load();
++    std::vector<std::string> lines;
++    for (u64 i = end; i > 0 && end - i < kTrace && lines.size() < count; --i) {
++        const TraceEntry& e = g_trace[(i - 1) % kTrace];
++        if (thread && e.thread.load() != thread) continue;
++        const u32 index = e.index.load();
++        std::string name;
++        if (index & 0x80000000u) {
++            const u32 stub = index & 0x7FFFFFFF;
++            name = stub < g_stubs.size() ? g_stubs[stub].library + " " + g_stubs[stub].nid +
++                                               " (not implemented)"
++                                         : "?";
++        } else {
++            name = index < g_import_names.size() ? g_import_names[index] : "?";
++        }
++        lines.push_back(name);
++    }
++    Log("  the last %zu calls into the runtime%s, newest first:", lines.size(),
++        thread ? " from this thread" : "");
++    for (const auto& line : lines) Log("    %s", line.c_str());
++}
++
++}  // namespace rb4
+diff --git a/src/rb4native/host/imports.h b/src/rb4native/host/imports.h
+new file mode 100644
+index 00000000..ee3e6fc4
+--- /dev/null
++++ b/src/rb4native/host/imports.h
+@@ -0,0 +1,41 @@
++// The PS4 system functions the runtime implements, by library and NID, and what the game gets for
++// the others: a small piece of code per function that logs its first call and returns 0, so the
++// log shows, in order, what the game needs next.
++
++#pragma once
++
++#include <string>
++
++#include "sysv.h"
++
++namespace rb4 {
++
++/// Registers an implementation (a SYSV function, or a variable for a data import).
++void RegisterImport(const char* library, const char* nid, const char* name, void* address);
++
++/// What a slot of the game gets: the implementation, or else a logging stub (functions) or a
++/// zeroed block (variables). `symbol_type` is the ELF symbol type (1 object, 2 function).
++u64 ResolveImport(const std::string& library, const std::string& nid, int symbol_type);
++
++/// Whether the runtime implements (library, nid).
++bool IsRegistered(const std::string& library, const std::string& nid);
++
++/// A function of someone else's (shadPS4's libraries), entered through a thunk that records its
++/// calls under `name` (LogRecentCalls).
++u64 TraceThunk(const std::string& name, u64 target);
++
++/// How many imports were stubs, for the log.
++size_t StubCount();
++
++/// Logs the last calls into the runtime (of one thread, or all with 0), newest first.
++void LogRecentCalls(u32 thread, size_t count);
++
++/// Registers everything in src/host/lib_*.cpp; call once before linking.
++void RegisterAllImports();
++
++}  // namespace rb4
++
++/// In a lib_*.cpp: REGISTER(libkernel, "vNe1w4diLCs", __tls_get_addr) with a SYSV function of
++/// that name in scope.
++#define RB4_REGISTER(library, nid, function) \
++    ::rb4::RegisterImport(#library, nid, #function, reinterpret_cast<void*>(&function))
+diff --git a/src/rb4native/host/lib_files.cpp b/src/rb4native/host/lib_files.cpp
+new file mode 100644
+index 00000000..93624ff2
+--- /dev/null
++++ b/src/rb4native/host/lib_files.cpp
+@@ -0,0 +1,461 @@
++// Files: the PS4's paths (/app0 the game's files, /download0, /temp0, /data...) on folders of
++// this PC, and the file functions of libkernel (sceKernelOpen...) and POSIX (open, read...).
++
++#include <atomic>
++#include <cstring>
++#include <filesystem>
++#include <map>
++#include <memory>
++#include <mutex>
++#include <string>
++#include <vector>
++
++#include <windows.h>
++
++#ifdef RB4NATIVE_WITH_SHADPS4
++#include "common/singleton.h"
++#include "core/file_sys/fs.h"
++#endif
++#include "errors.h"
++#include "imports.h"
++#include "log.h"
++
++namespace fs = std::filesystem;
++
++namespace rb4 {
++
++// Set by main: the folder /app0 is (the installed game), and where the writable ones live.
++fs::path g_app0;
++fs::path g_data_root;
++
++namespace {
++
++constexpr s32 O_WRONLY = 1, O_RDWR = 2, O_ACCMODE = 3, O_APPEND = 8, O_CREAT = 0x200,
++              O_TRUNC = 0x400, O_EXCL = 0x800, O_DIRECTORY = 0x20000;
++
++struct File {
++    HANDLE handle = INVALID_HANDLE_VALUE;
++    s64 position = 0;
++    bool append = false;
++    bool directory = false;
++    std::string guest_path;
++    fs::path host_path;
++    std::vector<u8> listing;  // a directory's entries as dirent records
++    size_t listing_position = 0;
++};
++
++std::mutex g_mutex;
++std::map<s32, std::shared_ptr<File>> g_files;
++s32 g_next_fd = 3;  // 0-2 are the standard streams
++
++// The host path of a guest path, or empty if the runtime does not know that place.
++#ifdef RB4NATIVE_WITH_SHADPS4
++// With shadPS4's libraries: its mount points (/app0, /download0, /temp, /data, the save data
++// and add-on folders they mount), so files and those libraries agree.
++fs::path HostPath(const std::string& guest) {
++    auto* mnt = Common::Singleton<Core::FileSys::MntPoints>::Instance();
++    return mnt->GetHostPath(guest);
++}
++#else
++fs::path HostPath(const std::string& guest) {
++    std::string path = guest;
++    for (char& c : path) {
++        if (c == '\\') c = '/';
++    }
++    auto under = [&](const char* prefix) -> const char* {
++        const size_t n = std::strlen(prefix);
++        if (path.compare(0, n, prefix) == 0 && (path.size() == n || path[n] == '/')) {
++            return path.c_str() + n;
++        }
++        return nullptr;
++    };
++    auto join = [](const fs::path& root, const char* rest) {
++        while (*rest == '/') ++rest;
++        return root / fs::u8path(rest);
++    };
++    if (const char* rest = under("/app0")) return join(g_app0, rest);
++    if (const char* rest = under("/hostapp")) return join(g_app0, rest);
++    for (const char* mount : {"/download0", "/temp0", "/temp", "/data", "/savedata0", "/addcont"}) {
++        if (const char* rest = under(mount)) return join(g_data_root / (mount + 1), rest);
++    }
++    return {};
++}
++#endif
++
++std::shared_ptr<File> Get(s32 fd) {
++    std::lock_guard lock(g_mutex);
++    auto it = g_files.find(fd);
++    return it == g_files.end() ? nullptr : it->second;
++}
++
++s32 ErrnoFromWin32(DWORD error) {
++    switch (error) {
++    case ERROR_FILE_NOT_FOUND:
++    case ERROR_PATH_NOT_FOUND:
++        return kENOENT;
++    case ERROR_ACCESS_DENIED:
++        return kEACCES;
++    case ERROR_FILE_EXISTS:
++    case ERROR_ALREADY_EXISTS:
++        return kEEXIST;
++    case ERROR_DIR_NOT_EMPTY:
++        return kENOTEMPTY;
++    case ERROR_DISK_FULL:
++        return kENOSPC;
++    default:
++        return kEIO;
++    }
++}
++
++// FreeBSD's dirent: fileno, record length, type, name length, name (records 4-byte aligned).
++void AppendDirent(std::vector<u8>& out, const std::string& name, bool directory, u32 fileno) {
++    const u16 length = u16((8 + name.size() + 1 + 3) & ~size_t(3));
++    const size_t at = out.size();
++    out.resize(at + length, 0);
++    std::memcpy(&out[at], &fileno, 4);
++    std::memcpy(&out[at + 4], &length, 2);
++    out[at + 6] = directory ? 4 : 8;  // DT_DIR, DT_REG
++    out[at + 7] = u8(name.size());
++    std::memcpy(&out[at + 8], name.data(), name.size());
++}
++
++// Opens a file or directory; a file descriptor or a negative errno.
++s32 Open(const char* guest_path, s32 flags, s32 mode) {
++    (void)mode;
++    const std::string guest = guest_path ? guest_path : "";
++    const fs::path host = HostPath(guest);
++    if (host.empty()) {
++        Log("open %s: a place the runtime does not know", guest.c_str());
++        return -kENOENT;
++    }
++    auto file = std::make_shared<File>();
++    file->guest_path = guest;
++    file->host_path = host;
++    std::error_code ec;
++    if (fs::is_directory(host, ec)) {
++        file->directory = true;
++        AppendDirent(file->listing, ".", true, 1);
++        AppendDirent(file->listing, "..", true, 2);
++        u32 fileno = 3;
++        for (const auto& entry : fs::directory_iterator(host, ec)) {
++            const std::u8string name = entry.path().filename().u8string();
++            AppendDirent(file->listing, std::string(name.begin(), name.end()), entry.is_directory(),
++                         fileno++);
++        }
++    } else {
++        if (flags & O_DIRECTORY) return -kENOTDIR;
++        const s32 access = flags & O_ACCMODE;
++        const DWORD desired = access == O_WRONLY ? GENERIC_WRITE
++                              : access == O_RDWR ? GENERIC_READ | GENERIC_WRITE
++                                                 : GENERIC_READ;
++        DWORD disposition = OPEN_EXISTING;
++        if (flags & O_CREAT) {
++            disposition = (flags & O_EXCL) ? CREATE_NEW : (flags & O_TRUNC) ? CREATE_ALWAYS : OPEN_ALWAYS;
++            fs::create_directories(host.parent_path(), ec);
++        } else if (flags & O_TRUNC) {
++            disposition = TRUNCATE_EXISTING;
++        }
++        file->handle = CreateFileW(host.c_str(), desired,
++                                   FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
++                                   disposition, FILE_ATTRIBUTE_NORMAL, nullptr);
++        if (file->handle == INVALID_HANDLE_VALUE) return -ErrnoFromWin32(GetLastError());
++        file->append = flags & O_APPEND;
++    }
++    std::lock_guard lock(g_mutex);
++    const s32 fd = g_next_fd++;
++    g_files[fd] = file;
++    return fd;
++}
++
++s32 Close(s32 fd) {
++    std::shared_ptr<File> file;
++    {
++        std::lock_guard lock(g_mutex);
++        auto it = g_files.find(fd);
++        if (it == g_files.end()) return -kEBADF;
++        file = it->second;
++        g_files.erase(it);
++    }
++    if (file->handle != INVALID_HANDLE_VALUE) CloseHandle(file->handle);
++    return 0;
++}
++
++// Reads at `offset` (or the file's position when offset < 0, which then moves).
++s64 Read(s32 fd, void* buffer, u64 size, s64 offset) {
++    if (fd >= 0 && fd <= 2) return 0;
++    auto file = Get(fd);
++    if (!file) return -kEBADF;
++    if (file->directory) return -kEISDIR;
++    const s64 at = offset < 0 ? file->position : offset;
++    OVERLAPPED overlapped{};
++    overlapped.Offset = DWORD(at);
++    overlapped.OffsetHigh = DWORD(u64(at) >> 32);
++    DWORD done = 0;
++    if (!ReadFile(file->handle, buffer, DWORD(size), &done, &overlapped) &&
++        GetLastError() != ERROR_HANDLE_EOF) {
++        return -ErrnoFromWin32(GetLastError());
++    }
++    if (offset < 0) file->position = at + done;
++    return done;
++}
++
++s64 Write(s32 fd, const void* buffer, u64 size, s64 offset) {
++    if (fd == 1 || fd == 2) {
++        std::string text(static_cast<const char*>(buffer), size);
++        while (!text.empty() && (text.back() == '\n' || text.back() == '\r')) text.pop_back();
++        Log("game: %s", text.c_str());
++        return s64(size);
++    }
++    auto file = Get(fd);
++    if (!file) return -kEBADF;
++    s64 at = offset < 0 ? file->position : offset;
++    if (file->append && offset < 0) {
++        LARGE_INTEGER length;
++        GetFileSizeEx(file->handle, &length);
++        at = length.QuadPart;
++    }
++    OVERLAPPED overlapped{};
++    overlapped.Offset = DWORD(at);
++    overlapped.OffsetHigh = DWORD(u64(at) >> 32);
++    DWORD done = 0;
++    if (!WriteFile(file->handle, buffer, DWORD(size), &done, &overlapped)) {
++        return -ErrnoFromWin32(GetLastError());
++    }
++    if (offset < 0) file->position = at + done;
++    return done;
++}
++
++s64 Seek(s32 fd, s64 offset, s32 whence) {
++    auto file = Get(fd);
++    if (!file) return -kEBADF;
++    s64 base = 0;
++    if (whence == 1) {
++        base = file->position;
++    } else if (whence == 2) {
++        LARGE_INTEGER length{};
++        if (file->handle != INVALID_HANDLE_VALUE) GetFileSizeEx(file->handle, &length);
++        base = length.QuadPart;
++    } else if (whence != 0) {
++        return -kEINVAL;
++    }
++    if (base + offset < 0) return -kEINVAL;
++    file->position = base + offset;
++    return file->position;
++}
++
++struct Timespec {
++    s64 sec;
++    s64 nsec;
++};
++struct Stat {
++    u32 dev;
++    u32 ino;
++    u16 mode;
++    u16 nlink;
++    u32 uid;
++    u32 gid;
++    u32 rdev;
++    Timespec atime;
++    Timespec mtime;
++    Timespec ctime;
++    s64 size;
++    s64 blocks;
++    u32 blksize;
++    u32 flags;
++    u32 gen;
++    s32 lspare;
++    Timespec birthtime;
++};
++static_assert(sizeof(Stat) == 120);
++
++s32 StatPath(const fs::path& host, Stat* out) {
++    std::memset(out, 0, sizeof(*out));
++    WIN32_FILE_ATTRIBUTE_DATA data{};
++    if (!GetFileAttributesExW(host.c_str(), GetFileExInfoStandard, &data)) {
++        return -ErrnoFromWin32(GetLastError());
++    }
++    const bool directory = data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY;
++    out->mode = directory ? 0040777 : 0100666;
++    out->nlink = 1;
++    out->size = directory ? 0 : s64(u64(data.nFileSizeHigh) << 32 | data.nFileSizeLow);
++    out->blksize = 0x10000;
++    out->blocks = (out->size + 511) / 512;
++    auto convert = [](const FILETIME& ft) {
++        const u64 t = (u64(ft.dwHighDateTime) << 32 | ft.dwLowDateTime) - 116444736000000000ULL;
++        return Timespec{s64(t / 10000000), s64(t % 10000000) * 100};
++    };
++    out->atime = convert(data.ftLastAccessTime);
++    out->mtime = convert(data.ftLastWriteTime);
++    out->ctime = out->mtime;
++    out->birthtime = convert(data.ftCreationTime);
++    return 0;
++}
++
++// ---- sceKernel* (SCE errors) ---------------------------------------------------------------
++
++s32 Sce(s64 result) {
++    return result < 0 ? SceError(s32(-result)) : s32(result);
++}
++
++SYSV s32 sceKernelOpen(const char* path, s32 flags, s32 mode) {
++    const s32 fd = Open(path, flags, mode);
++    if (fd < 0) Log("sceKernelOpen(%s): errno %d", path, -fd);
++    return Sce(fd);
++}
++SYSV s32 sceKernelClose(s32 fd) {
++    return Sce(Close(fd));
++}
++SYSV s64 sceKernelRead(s32 fd, void* buffer, u64 size) {
++    const s64 r = Read(fd, buffer, size, -1);
++    return r < 0 ? SceError(s32(-r)) : r;
++}
++SYSV s64 sceKernelPread(s32 fd, void* buffer, u64 size, s64 offset) {
++    const s64 r = Read(fd, buffer, size, offset);
++    return r < 0 ? SceError(s32(-r)) : r;
++}
++SYSV s64 sceKernelWrite(s32 fd, const void* buffer, u64 size) {
++    const s64 r = Write(fd, buffer, size, -1);
++    return r < 0 ? SceError(s32(-r)) : r;
++}
++SYSV s64 sceKernelPwrite(s32 fd, const void* buffer, u64 size, s64 offset) {
++    const s64 r = Write(fd, buffer, size, offset);
++    return r < 0 ? SceError(s32(-r)) : r;
++}
++SYSV s64 sceKernelLseek(s32 fd, s64 offset, s32 whence) {
++    const s64 r = Seek(fd, offset, whence);
++    return r < 0 ? SceError(s32(-r)) : r;
++}
++SYSV s32 sceKernelStat(const char* path, Stat* out) {
++    const fs::path host = HostPath(path ? path : "");
++    if (host.empty()) return SceError(kENOENT);
++    return Sce(StatPath(host, out));
++}
++SYSV s32 sceKernelFstat(s32 fd, Stat* out) {
++    auto file = Get(fd);
++    if (!file) return SceError(kEBADF);
++    return Sce(StatPath(file->host_path, out));
++}
++SYSV s32 sceKernelFsync(s32 fd) {
++    auto file = Get(fd);
++    if (!file) return SceError(kEBADF);
++    if (file->handle != INVALID_HANDLE_VALUE) FlushFileBuffers(file->handle);
++    return 0;
++}
++s32 TruncateHandle(HANDLE handle, s64 length) {
++    LARGE_INTEGER at;
++    at.QuadPart = length;
++    if (!SetFilePointerEx(handle, at, nullptr, FILE_BEGIN) || !SetEndOfFile(handle)) {
++        return -ErrnoFromWin32(GetLastError());
++    }
++    return 0;
++}
++SYSV s32 sceKernelFtruncate(s32 fd, s64 length) {
++    auto file = Get(fd);
++    if (!file || file->handle == INVALID_HANDLE_VALUE) return SceError(kEBADF);
++    return Sce(TruncateHandle(file->handle, length));
++}
++SYSV s32 sceKernelTruncate(const char* path, s64 length) {
++    const fs::path host = HostPath(path ? path : "");
++    HANDLE handle = CreateFileW(host.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
++                                nullptr, OPEN_EXISTING, 0, nullptr);
++    if (handle == INVALID_HANDLE_VALUE) return SceError(ErrnoFromWin32(GetLastError()));
++    const s32 result = TruncateHandle(handle, length);
++    CloseHandle(handle);
++    return Sce(result);
++}
++SYSV s32 sceKernelMkdir(const char* path, s32 mode) {
++    (void)mode;
++    const fs::path host = HostPath(path ? path : "");
++    if (host.empty()) return SceError(kENOENT);
++    std::error_code ec;
++    if (fs::exists(host, ec)) return SceError(kEEXIST);
++    return fs::create_directories(host, ec) ? 0 : SceError(kEIO);
++}
++SYSV s32 sceKernelRmdir(const char* path) {
++    const fs::path host = HostPath(path ? path : "");
++    return RemoveDirectoryW(host.c_str()) ? 0 : SceError(ErrnoFromWin32(GetLastError()));
++}
++SYSV s32 sceKernelUnlink(const char* path) {
++    const fs::path host = HostPath(path ? path : "");
++    return DeleteFileW(host.c_str()) ? 0 : SceError(ErrnoFromWin32(GetLastError()));
++}
++SYSV s32 sceKernelRename(const char* from, const char* to) {
++    const fs::path a = HostPath(from ? from : ""), b = HostPath(to ? to : "");
++    return MoveFileExW(a.c_str(), b.c_str(), MOVEFILE_REPLACE_EXISTING)
++               ? 0
++               : SceError(ErrnoFromWin32(GetLastError()));
++}
++// sceKernelGetdirentries(fd, buffer, size, base out): the next whole records that fit.
++SYSV s32 sceKernelGetdirentries(s32 fd, u8* buffer, s32 size, s64* base) {
++    auto file = Get(fd);
++    if (!file || !file->directory) return SceError(kEBADF);
++    if (base) *base = s64(file->listing_position);
++    size_t written = 0;
++    while (file->listing_position < file->listing.size()) {
++        u16 length = 0;
++        std::memcpy(&length, &file->listing[file->listing_position + 4], 2);
++        if (written + length > size_t(size)) break;
++        std::memcpy(buffer + written, &file->listing[file->listing_position], length);
++        written += length;
++        file->listing_position += length;
++    }
++    return s32(written);
++}
++
++// ---- POSIX (-1 and errno) ------------------------------------------------------------------
++
++template <typename T>
++T Posix(T result) {
++    if (result < 0) {
++        SetErrno(s32(-result));
++        return T(-1);
++    }
++    return result;
++}
++SYSV s32 posix_open(const char* path, s32 flags, s32 mode) {
++    return Posix(Open(path, flags, mode));
++}
++SYSV s32 posix_close(s32 fd) {
++    return Posix(Close(fd));
++}
++SYSV s64 posix_read(s32 fd, void* buffer, u64 size) {
++    return Posix(Read(fd, buffer, size, -1));
++}
++SYSV s64 posix_write(s32 fd, const void* buffer, u64 size) {
++    return Posix(Write(fd, buffer, size, -1));
++}
++SYSV s32 fcntl(s32 fd, s32 command, s64 argument) {
++    (void)argument;
++    if (!Get(fd) && fd > 2) return Posix<s32>(-kEBADF);
++    return command == 3 ? 2 : 0;  // F_GETFL: O_RDWR
++}
++
++}  // namespace
++
++void RegisterFiles() {
++    RB4_REGISTER(libkernel, "1G3lF1Gg1k8", sceKernelOpen);
++    RB4_REGISTER(libkernel, "UK2Tl2DWUns", sceKernelClose);
++    RB4_REGISTER(libkernel, "Cg4srZ6TKbU", sceKernelRead);
++    RB4_REGISTER(libkernel, "+r3rMFwItV4", sceKernelPread);
++    RB4_REGISTER(libkernel, "4wSze92BhLI", sceKernelWrite);
++    RB4_REGISTER(libkernel, "nKWi-N2HBV4", sceKernelPwrite);
++    RB4_REGISTER(libkernel, "oib76F-12fk", sceKernelLseek);
++    RB4_REGISTER(libkernel, "eV9wAD2riIA", sceKernelStat);
++    RB4_REGISTER(libkernel, "kBwCPsYX-m4", sceKernelFstat);
++    RB4_REGISTER(libkernel, "fTx66l5iWIA", sceKernelFsync);
++    RB4_REGISTER(libkernel, "VW3TVZiM4-E", sceKernelFtruncate);
++    RB4_REGISTER(libkernel, "WlyEA-sLDf0", sceKernelTruncate);
++    RB4_REGISTER(libkernel, "1-LFLmRFxxM", sceKernelMkdir);
++    RB4_REGISTER(libkernel, "naInUjYt3so", sceKernelRmdir);
++    RB4_REGISTER(libkernel, "AUXVxWeJU-A", sceKernelUnlink);
++    RB4_REGISTER(libkernel, "52NcYU9+lEo", sceKernelRename);
++    RB4_REGISTER(libkernel, "taRWhTJFTgE", sceKernelGetdirentries);
++    RegisterImport("libScePosix", "wuCroIGjt2g", "open", reinterpret_cast<void*>(&posix_open));
++    RegisterImport("libScePosix", "bY-PO6JhzhQ", "close", reinterpret_cast<void*>(&posix_close));
++    RegisterImport("libScePosix", "AqBioC2vF3I", "read", reinterpret_cast<void*>(&posix_read));
++    RegisterImport("libkernel", "DRuBt2pvICk", "_read", reinterpret_cast<void*>(&posix_read));
++    RegisterImport("libkernel", "FxVZqBAA7ks", "_write", reinterpret_cast<void*>(&posix_write));
++    RB4_REGISTER(libScePosix, "8nY19bKoiZk", fcntl);
++}
++
++}  // namespace rb4
+diff --git a/src/rb4native/host/lib_kernel.cpp b/src/rb4native/host/lib_kernel.cpp
+new file mode 100644
+index 00000000..0a7b3684
+--- /dev/null
++++ b/src/rb4native/host/lib_kernel.cpp
+@@ -0,0 +1,129 @@
++// libkernel: the first functions the game needs to start. Each is written from what the PS4 API
++// is documented or observed to do.
++
++#include <cstdlib>
++#include <cstring>
++#include <vector>
++
++#include <windows.h>
++
++#include "game.h"
++#include "imports.h"
++#include "log.h"
++
++namespace rb4 {
++namespace {
++
++// ---- TLS: the standard x86-64 dynamic model. The game asks for (module, offset) and gets the
++// address of that offset in this thread's copy of the module's TLS block.
++
++struct TlsIndex {
++    u64 module;
++    u64 offset;
++};
++
++thread_local std::vector<u8*> t_blocks;
++
++SYSV void* __tls_get_addr(const TlsIndex* index) {
++    const u64 module = index->module;
++    if (t_blocks.size() <= module) t_blocks.resize(module + 1, nullptr);
++    if (!t_blocks[module]) {
++        for (const LoadedModule& m : Modules()) {
++            if (m.tls_index == module) {
++                u8* block = static_cast<u8*>(_aligned_malloc(m.tls_size ? m.tls_size : 16,
++                                                             m.tls_align < 16 ? 16 : m.tls_align));
++                std::memset(block, 0, m.tls_size);
++                std::memcpy(block, m.tls_image.data(), m.tls_image.size());
++                t_blocks[module] = block;
++            }
++        }
++        if (!t_blocks[module]) {
++            Log("__tls_get_addr: no module with TLS index %llu", (unsigned long long)module);
++            return nullptr;
++        }
++    }
++    return t_blocks[module] + index->offset;
++}
++
++// ---- Process and modules
++
++SYSV s32 sceKernelIsNeoMode() {
++    return 0;  // a standard PS4, not a Pro
++}
++
++SYSV void* sceKernelGetProcParam() {
++    for (const LoadedModule& m : Modules()) {
++        if (m.is_executable) return reinterpret_cast<void*>(m.proc_param);
++    }
++    return nullptr;
++}
++
++u64 g_stack_chk_guard = 0x2B992DDFA23249D6ULL;
++
++SYSV void __stack_chk_fail() {
++    Log("__stack_chk_fail: the game found its stack overwritten");
++    std::abort();
++}
++
++// int sceKernelLoadStartModule(const char* path, size_t args, const void* argp, u32 flags,
++//                              const void* option, int* result): the runtime linked every module
++// already; this runs the module's start function the first time and returns its id.
++SYSV s32 sceKernelLoadStartModule(const char* path, u64 args, const void* argp, u32 flags,
++                                  const void* option, s32* result) {
++    (void)flags;
++    (void)option;
++    const std::string wanted = path ? path : "";
++    const std::string file = wanted.substr(wanted.find_last_of('/') + 1);
++    auto& modules = Modules();
++    for (size_t i = 0; i < modules.size(); ++i) {
++        LoadedModule& m = modules[i];
++        const std::string own = m.path.substr(m.path.find_last_of("/\\") + 1);
++        if (_stricmp(own.c_str(), file.c_str()) == 0) {
++            s32 status = 0;
++            if (!m.started && m.entry) {
++                m.started = true;
++                // A .prx's start: (args, argp, then) runs its constructors, then `then(args, argp)` if given,
++        // else its own module_start.
++        using Start = SYSV s32 (*)(u64, const void*, void*);
++                status = reinterpret_cast<Start>(m.entry)(args, argp, nullptr);
++            }
++            Log("sceKernelLoadStartModule(%s): module %zu, start returned %d", wanted.c_str(), i,
++                status);
++            if (result) *result = status;
++            return s32(i + 1);
++        }
++    }
++    Log("sceKernelLoadStartModule(%s): not one of the game's modules", wanted.c_str());
++    return s32(0x80020002);  // SCE_KERNEL_ERROR_ENOENT
++}
++
++// sceLibcHeapGetTraceInfo(info): libc's heap asks where to keep its trace data. libc reads two
++// pointers back (at +0x10 and +0x18) and writes through them, so they point at storage of the
++// runtime's; the flags (at +0xC) stay 0: no heap tracing.
++struct HeapTraceInfo {
++    u64 size;
++    u32 flags0;
++    u32 flags1;
++    u64* data0;
++    u64* data1;
++};
++u64 g_heap_trace[2][64] = {};
++SYSV s32 sceLibcHeapGetTraceInfo(HeapTraceInfo* info) {
++    info->data0 = g_heap_trace[0];
++    info->data1 = g_heap_trace[1];
++    return 0;
++}
++
++}  // namespace
++
++void RegisterKernel() {
++    RB4_REGISTER(libSceLibcInternalExt, "NWtTN10cJzE", sceLibcHeapGetTraceInfo);
++    RB4_REGISTER(libkernel, "vNe1w4diLCs", __tls_get_addr);
++    RB4_REGISTER(libkernel, "WslcK1FQcGI", sceKernelIsNeoMode);
++    RB4_REGISTER(libkernel, "959qrazPIrg", sceKernelGetProcParam);
++    RB4_REGISTER(libkernel, "Ou3iL1abvng", __stack_chk_fail);
++    RB4_REGISTER(libkernel, "wzvqT4UqKX8", sceKernelLoadStartModule);
++    RegisterImport("libkernel", "f7uOxY9mM1U", "__stack_chk_guard", &g_stack_chk_guard);
++}
++
++}  // namespace rb4
+diff --git a/src/rb4native/host/lib_pthread.cpp b/src/rb4native/host/lib_pthread.cpp
+new file mode 100644
+index 00000000..727ff8ba
+--- /dev/null
++++ b/src/rb4native/host/lib_pthread.cpp
+@@ -0,0 +1,836 @@
++// Threads and their synchronisation: libkernel's scePthread* and libScePosix's pthread_* / sem_*,
++// on Windows threads, mutexes and condition variables. A PS4 handle (ScePthreadMutex, ScePthread,
++// ...) is a pointer the game keeps; here it points at the runtime's own object. A null handle
++// (the static initializers) is created on first use.
++
++#include <array>
++#include <atomic>
++#include <chrono>
++#include <condition_variable>
++#include <cstdlib>
++#include <cstring>
++#include <mutex>
++#include <string>
++
++#include <windows.h>
++
++#include "errors.h"
++#include "imports.h"
++#include "log.h"
++
++namespace rb4 {
++namespace {
++
++constexpr int kMutexErrorcheck = 1, kMutexRecursive = 2, kMutexNormal = 3, kMutexAdaptive = 4;
++constexpr size_t kKeys = 256;
++
++// ---- Threads ---------------------------------------------------------------------------------
++
++struct ThreadAttr {
++    u64 stack_size = 0x100000;
++    void* stack_address = nullptr;
++    s32 detach_state = 0;  // PTHREAD_CREATE_JOINABLE 0, DETACHED 1
++    s32 priority = 700;    // SCE_KERNEL_PRIO_FIFO_DEFAULT
++    s32 policy = 1;
++    s32 inherit = 0;
++    u64 affinity = 0x7F;
++};
++
++using ThreadEntry = SYSV void* (*)(void*);
++using KeyDestructor = SYSV void (*)(void*);
++
++struct Thread {
++    HANDLE handle = nullptr;
++    DWORD id = 0;
++    ThreadEntry entry = nullptr;
++    void* argument = nullptr;
++    void* result = nullptr;
++    std::string name;
++    ThreadAttr attr;
++    std::atomic<bool> detached{false};
++    std::array<void*, kKeys> specific{};
++};
++
++struct Key {
++    std::atomic<bool> used{false};
++    std::atomic<KeyDestructor> destructor{nullptr};
++};
++std::array<Key, kKeys> g_keys;
++
++thread_local Thread* t_self = nullptr;
++SYSV void (*g_thread_dtors)() = nullptr;  // libc's, set by _sceKernelSetThreadDtors
++
++Thread* Self() {
++    if (!t_self) {
++        // A thread the runtime did not start (the main thread): its object on first use.
++        t_self = new Thread;
++        t_self->id = GetCurrentThreadId();
++        DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(),
++                        &t_self->handle, 0, FALSE, DUPLICATE_SAME_ACCESS);
++        t_self->name = "main";
++    }
++    return t_self;
++}
++
++void RunKeyDestructors(Thread* self) {
++    for (int round = 0; round < 4; ++round) {
++        bool any = false;
++        for (size_t k = 0; k < kKeys; ++k) {
++            void* value = self->specific[k];
++            const KeyDestructor dtor = g_keys[k].destructor.load();
++            if (value && dtor && g_keys[k].used) {
++                self->specific[k] = nullptr;
++                dtor(value);
++                any = true;
++            }
++        }
++        if (!any) break;
++    }
++}
++
++void FinishThread(Thread* self, void* result) {
++    self->result = result;
++    if (g_thread_dtors) g_thread_dtors();
++    RunKeyDestructors(self);
++}
++
++DWORD WINAPI ThreadStart(void* parameter) {
++    Thread* self = static_cast<Thread*>(parameter);
++    t_self = self;
++    void* result = self->entry(self->argument);
++    FinishThread(self, result);
++    return 0;
++}
++
++SYSV s32 scePthreadAttrInit(ThreadAttr** attr) {
++    *attr = new ThreadAttr;
++    return 0;
++}
++SYSV s32 scePthreadAttrDestroy(ThreadAttr** attr) {
++    delete *attr;
++    *attr = nullptr;
++    return 0;
++}
++SYSV s32 scePthreadAttrSetstacksize(ThreadAttr** attr, u64 size) {
++    (*attr)->stack_size = size;
++    return 0;
++}
++SYSV s32 scePthreadAttrGetstack(ThreadAttr** attr, void** address, u64* size) {
++    *address = (*attr)->stack_address;
++    *size = (*attr)->stack_size;
++    return 0;
++}
++SYSV s32 scePthreadAttrSetdetachstate(ThreadAttr** attr, s32 state) {
++    (*attr)->detach_state = state;
++    return 0;
++}
++SYSV s32 scePthreadAttrGetdetachstate(ThreadAttr** attr, s32* state) {
++    *state = (*attr)->detach_state;
++    return 0;
++}
++SYSV s32 scePthreadAttrSetschedparam(ThreadAttr** attr, const s32* param) {
++    if (param) (*attr)->priority = *param;
++    return 0;
++}
++SYSV s32 scePthreadAttrSetschedpolicy(ThreadAttr** attr, s32 policy) {
++    (*attr)->policy = policy;
++    return 0;
++}
++SYSV s32 scePthreadAttrSetinheritsched(ThreadAttr** attr, s32 inherit) {
++    (*attr)->inherit = inherit;
++    return 0;
++}
++SYSV s32 scePthreadAttrSetaffinity(ThreadAttr** attr, u64 mask) {
++    (*attr)->affinity = mask;
++    return 0;
++}
++SYSV s32 scePthreadAttrGetaffinity(ThreadAttr** attr, u64* mask) {
++    *mask = (*attr)->affinity;
++    return 0;
++}
++// scePthreadAttrGet(thread, attr): a thread's attributes into an initialised attribute object.
++SYSV s32 scePthreadAttrGet(Thread* thread, ThreadAttr** attr) {
++    **attr = thread->attr;
++    return 0;
++}
++
++SYSV s32 scePthreadCreate(Thread** out, ThreadAttr** attr, ThreadEntry entry, void* argument,
++                          const char* name) {
++    Thread* thread = new Thread;
++    if (attr && *attr) thread->attr = **attr;
++    thread->entry = entry;
++    thread->argument = argument;
++    thread->name = name ? name : "";
++    thread->detached = thread->attr.detach_state == 1;
++    // At least 1 MiB: Windows' own code (the runtime's functions) runs on the game's threads.
++    const u64 stack = thread->attr.stack_size < 0x100000 ? 0x100000 : thread->attr.stack_size;
++    thread->handle = CreateThread(nullptr, SIZE_T(stack), ThreadStart, thread,
++                                  STACK_SIZE_PARAM_IS_A_RESERVATION | CREATE_SUSPENDED,
++                                  &thread->id);
++    if (!thread->handle) {
++        delete thread;
++        return SceError(kEAGAIN);
++    }
++    if (!thread->name.empty()) {
++        std::wstring wide(thread->name.begin(), thread->name.end());
++        SetThreadDescription(thread->handle, wide.c_str());
++    }
++    *out = thread;
++    Log("thread \"%s\" created (%llu KiB stack)", thread->name.c_str(),
++        (unsigned long long)(stack / 1024));
++    ResumeThread(thread->handle);
++    return 0;
++}
++SYSV s32 pthread_create(Thread** out, ThreadAttr** attr, ThreadEntry entry, void* argument) {
++    const s32 result = scePthreadCreate(out, attr, entry, argument, nullptr);
++    return result ? kEAGAIN : 0;
++}
++
++SYSV Thread* scePthreadSelf() {
++    return Self();
++}
++SYSV s32 scePthreadEqual(Thread* a, Thread* b) {
++    return a == b;
++}
++SYSV s32 scePthreadJoin(Thread* thread, void** result) {
++    if (!thread) return SceError(kESRCH);
++    WaitForSingleObject(thread->handle, INFINITE);
++    if (result) *result = thread->result;
++    return 0;
++}
++SYSV s32 pthread_join(Thread* thread, void** result) {
++    return scePthreadJoin(thread, result) ? kESRCH : 0;
++}
++SYSV s32 scePthreadDetach(Thread* thread) {
++    thread->detached = true;
++    return 0;
++}
++SYSV void scePthreadExit(void* result) {
++    FinishThread(Self(), result);
++    ExitThread(0);
++}
++SYSV s32 scePthreadCancel(Thread* thread) {
++    Log("scePthreadCancel(\"%s\"): not supported, ignored", thread ? thread->name.c_str() : "?");
++    return 0;
++}
++SYSV s32 pthread_cancel(Thread* thread) {
++    return scePthreadCancel(thread);
++}
++SYSV s32 scePthreadYield() {
++    SwitchToThread();
++    return 0;
++}
++SYSV s32 sched_yield() {
++    SwitchToThread();
++    return 0;
++}
++SYSV s32 scePthreadGetname(Thread* thread, char* name) {
++    std::strncpy(name, thread->name.c_str(), 31);
++    name[31] = 0;
++    return 0;
++}
++SYSV s32 scePthreadRename(Thread* thread, const char* name) {
++    thread->name = name ? name : "";
++    return 0;
++}
++SYSV s32 scePthreadGetprio(Thread* thread, s32* priority) {
++    *priority = thread->attr.priority;
++    return 0;
++}
++SYSV s32 scePthreadSetprio(Thread* thread, s32 priority) {
++    thread->attr.priority = priority;
++    return 0;
++}
++SYSV s32 scePthreadGetschedparam(Thread* thread, s32* policy, s32* param) {
++    if (policy) *policy = thread->attr.policy;
++    if (param) *param = thread->attr.priority;
++    return 0;
++}
++SYSV s32 scePthreadSetschedparam(Thread* thread, s32 policy, const s32* param) {
++    thread->attr.policy = policy;
++    if (param) thread->attr.priority = *param;
++    return 0;
++}
++SYSV s32 pthread_setschedparam(Thread* thread, s32 policy, const s32* param) {
++    return scePthreadSetschedparam(thread, policy, param);
++}
++SYSV s32 scePthreadGetaffinity(Thread* thread, u64* mask) {
++    *mask = thread->attr.affinity;
++    return 0;
++}
++SYSV s32 scePthreadSetaffinity(Thread* thread, u64 mask) {
++    thread->attr.affinity = mask;
++    return 0;
++}
++
++// POSIX attributes share the scePthreadAttr objects; they return errno values.
++SYSV s32 pthread_attr_init(ThreadAttr** attr) {
++    return scePthreadAttrInit(attr);
++}
++SYSV s32 pthread_attr_setdetachstate(ThreadAttr** attr, s32 state) {
++    return scePthreadAttrSetdetachstate(attr, state);
++}
++SYSV s32 pthread_attr_setschedparam(ThreadAttr** attr, const s32* param) {
++    return scePthreadAttrSetschedparam(attr, param);
++}
++SYSV s32 pthread_attr_setstacksize(ThreadAttr** attr, u64 size) {
++    return scePthreadAttrSetstacksize(attr, size);
++}
++
++// ---- Thread-specific data ------------------------------------------------------------------
++
++SYSV s32 scePthreadKeyCreate(u32* key, KeyDestructor destructor) {
++    for (size_t k = 0; k < kKeys; ++k) {
++        bool expected = false;
++        if (g_keys[k].used.compare_exchange_strong(expected, true)) {
++            g_keys[k].destructor = destructor;
++            *key = u32(k);
++            return 0;
++        }
++    }
++    return SceError(kEAGAIN);
++}
++SYSV s32 scePthreadKeyDelete(u32 key) {
++    if (key >= kKeys) return SceError(kEINVAL);
++    g_keys[key].used = false;
++    g_keys[key].destructor = nullptr;
++    return 0;
++}
++SYSV void* scePthreadGetspecific(u32 key) {
++    return key < kKeys ? Self()->specific[key] : nullptr;
++}
++SYSV s32 scePthreadSetspecific(u32 key, void* value) {
++    if (key >= kKeys) return SceError(kEINVAL);
++    Self()->specific[key] = value;
++    return 0;
++}
++
++// ---- Once ------------------------------------------------------------------------------------
++
++struct Once {
++    std::atomic<s32> state;  // 0 not run, 2 running, 1 done (the FreeBSD values)
++    s32 padding;
++    void* mutex;
++};
++SYSV s32 scePthreadOnce(Once* once, SYSV void (*routine)()) {
++    if (once->state.load(std::memory_order_acquire) == 1) return 0;
++    s32 expected = 0;
++    if (once->state.compare_exchange_strong(expected, 2)) {
++        routine();
++        once->state.store(1, std::memory_order_release);
++        return 0;
++    }
++    while (once->state.load(std::memory_order_acquire) != 1) SwitchToThread();
++    return 0;
++}
++
++// ---- Mutexes -----------------------------------------------------------------------------------
++
++struct MutexAttr {
++    s32 type = kMutexErrorcheck;
++    s32 protocol = 0;
++    s32 pshared = 0;
++};
++
++struct Mutex {
++    s32 type = kMutexErrorcheck;
++    std::recursive_timed_mutex lock;
++    std::atomic<DWORD> owner{0};
++    s32 count = 0;
++    std::string name;
++};
++
++SYSV s32 scePthreadMutexattrInit(MutexAttr** attr) {
++    *attr = new MutexAttr;
++    return 0;
++}
++SYSV s32 scePthreadMutexattrDestroy(MutexAttr** attr) {
++    delete *attr;
++    *attr = nullptr;
++    return 0;
++}
++SYSV s32 scePthreadMutexattrSettype(MutexAttr** attr, s32 type) {
++    (*attr)->type = type;
++    return 0;
++}
++SYSV s32 scePthreadMutexattrSetprotocol(MutexAttr** attr, s32 protocol) {
++    (*attr)->protocol = protocol;
++    return 0;
++}
++SYSV s32 pthread_mutexattr_init(MutexAttr** attr) {
++    return scePthreadMutexattrInit(attr);
++}
++SYSV s32 pthread_mutexattr_destroy(MutexAttr** attr) {
++    return scePthreadMutexattrDestroy(attr);
++}
++SYSV s32 pthread_mutexattr_settype(MutexAttr** attr, s32 type) {
++    return scePthreadMutexattrSettype(attr, type);
++}
++SYSV s32 pthread_mutexattr_setpshared(MutexAttr** attr, s32 pshared) {
++    (*attr)->pshared = pshared;
++    return 0;
++}
++
++SYSV s32 scePthreadMutexInit(Mutex** out, MutexAttr** attr, const char* name) {
++    Mutex* m = new Mutex;
++    if (attr && *attr) m->type = (*attr)->type;
++    if (name) m->name = name;
++    *out = m;
++    return 0;
++}
++SYSV s32 pthread_mutex_init(Mutex** out, MutexAttr** attr) {
++    return scePthreadMutexInit(out, attr, nullptr);
++}
++
++// The mutex behind a handle; null (PTHREAD_MUTEX_INITIALIZER) or 1 (the adaptive initializer) is
++// replaced by a new mutex the first time it is used.
++Mutex* GetMutex(Mutex** handle) {
++    Mutex* m = *handle;
++    if (reinterpret_cast<u64>(m) > 1) return m;
++    Mutex* created = new Mutex;
++    created->type = m ? kMutexAdaptive : kMutexErrorcheck;
++    Mutex* expected = m;
++    if (std::atomic_ref<Mutex*>(*handle).compare_exchange_strong(expected, created)) {
++        return created;
++    }
++    delete created;
++    return expected;
++}
++
++// Locks: timeout_us < 0 waits as long as it takes; 0 with `try_only` does not wait.
++s32 LockMutex(Mutex* m, s64 timeout_us, bool try_only) {
++    const DWORD self = GetCurrentThreadId();
++    if (m->owner.load() == self) {
++        if (m->type == kMutexRecursive) {
++            ++m->count;
++            return 0;
++        }
++        return try_only ? kEBUSY : kEDEADLK;
++    }
++    if (try_only) {
++        if (!m->lock.try_lock()) return kEBUSY;
++    } else if (timeout_us >= 0) {
++        if (!m->lock.try_lock_for(std::chrono::microseconds(timeout_us))) return kETIMEDOUT;
++    } else {
++        m->lock.lock();
++    }
++    m->owner = self;
++    m->count = 1;
++    return 0;
++}
++// The underlying lock is held once while the mutex is owned; `count` counts a recursive
++// mutex's levels.
++s32 UnlockMutex(Mutex* m) {
++    if (m->owner.load() != GetCurrentThreadId()) return kEPERM;
++    if (--m->count == 0) {
++        m->owner = 0;
++        m->lock.unlock();
++    }
++    return 0;
++}
++
++const bool g_trace_mutex = std::getenv("RB4NATIVE_TRACE_MUTEX") != nullptr;
++
++SYSV s32 scePthreadMutexLock(Mutex** handle) {
++    Mutex* m = GetMutex(handle);
++    if (g_trace_mutex) {
++        Log("lock %p -> %p (%s, type %d, owner %lu, count %d)", (void*)handle, (void*)m,
++            m->name.c_str(), m->type, m->owner.load(), m->count);
++    }
++    return SceError(LockMutex(m, -1, false));
++}
++SYSV s32 scePthreadMutexTrylock(Mutex** handle) {
++    return SceError(LockMutex(GetMutex(handle), 0, true));
++}
++SYSV s32 scePthreadMutexTimedlock(Mutex** handle, u32 usec) {
++    return SceError(LockMutex(GetMutex(handle), usec, false));
++}
++SYSV s32 scePthreadMutexUnlock(Mutex** handle) {
++    Mutex* m = GetMutex(handle);
++    const s32 result = UnlockMutex(m);
++    if (g_trace_mutex) {
++        Log("unlock %p -> %p (%s): %d", (void*)handle, (void*)m, m->name.c_str(), result);
++    }
++    return SceError(result);
++}
++SYSV s32 scePthreadMutexDestroy(Mutex** handle) {
++    if (reinterpret_cast<u64>(*handle) > 1) delete *handle;
++    *handle = nullptr;
++    return 0;
++}
++SYSV s32 pthread_mutex_lock(Mutex** handle) {
++    return LockMutex(GetMutex(handle), -1, false);
++}
++SYSV s32 pthread_mutex_unlock(Mutex** handle) {
++    return UnlockMutex(GetMutex(handle));
++}
++SYSV s32 pthread_mutex_destroy(Mutex** handle) {
++    return scePthreadMutexDestroy(handle);
++}
++
++// ---- Condition variables -------------------------------------------------------------------
++
++struct Cond {
++    std::condition_variable_any cv;
++};
++
++// Waiting releases the mutex completely (a recursive one too) and takes it back as it was.
++struct MutexAdapter {
++    Mutex* m;
++    s32 saved = 0;
++    void unlock() {
++        saved = m->count;
++        m->count = 0;
++        m->owner = 0;
++        m->lock.unlock();
++    }
++    void lock() {
++        m->lock.lock();
++        m->owner = GetCurrentThreadId();
++        m->count = saved;
++    }
++};
++
++Cond* GetCond(Cond** handle) {
++    Cond* c = *handle;
++    if (c) return c;
++    Cond* created = new Cond;
++    Cond* expected = nullptr;
++    if (std::atomic_ref<Cond*>(*handle).compare_exchange_strong(expected, created)) return created;
++    delete created;
++    return expected;
++}
++
++s32 WaitCond(Cond* c, Mutex* m, s64 timeout_us) {
++    if (m->owner.load() != GetCurrentThreadId()) return kEPERM;
++    MutexAdapter adapter{m};
++    // condition_variable_any calls unlock() first, then lock() when it wakes.
++    struct Lock {
++        MutexAdapter& a;
++        void lock() { a.lock(); }
++        void unlock() { a.unlock(); }
++    } lock{adapter};
++    if (timeout_us < 0) {
++        c->cv.wait(lock);
++        return 0;
++    }
++    return c->cv.wait_for(lock, std::chrono::microseconds(timeout_us)) == std::cv_status::timeout
++               ? kETIMEDOUT
++               : 0;
++}
++
++SYSV s32 scePthreadCondattrInit(void** attr) {
++    *attr = nullptr;
++    return 0;
++}
++SYSV s32 scePthreadCondInit(Cond** out, void** attr, const char* name) {
++    (void)attr;
++    (void)name;
++    *out = new Cond;
++    return 0;
++}
++SYSV s32 scePthreadCondDestroy(Cond** handle) {
++    delete *handle;
++    *handle = nullptr;
++    return 0;
++}
++SYSV s32 scePthreadCondSignal(Cond** handle) {
++    GetCond(handle)->cv.notify_one();
++    return 0;
++}
++SYSV s32 scePthreadCondBroadcast(Cond** handle) {
++    GetCond(handle)->cv.notify_all();
++    return 0;
++}
++SYSV s32 scePthreadCondWait(Cond** handle, Mutex** mutex) {
++    return SceError(WaitCond(GetCond(handle), GetMutex(mutex), -1));
++}
++SYSV s32 scePthreadCondTimedwait(Cond** handle, Mutex** mutex, u32 usec) {
++    return SceError(WaitCond(GetCond(handle), GetMutex(mutex), usec));
++}
++
++struct Timespec {
++    s64 sec;
++    s64 nsec;
++};
++// POSIX timed waits take an absolute CLOCK_REALTIME time.
++s64 MicrosecondsUntil(const Timespec* at) {
++    FILETIME ft;
++    GetSystemTimePreciseAsFileTime(&ft);
++    const u64 now_100ns = (u64(ft.dwHighDateTime) << 32 | ft.dwLowDateTime) - 116444736000000000ULL;
++    const s64 now_us = s64(now_100ns / 10);
++    const s64 target_us = at->sec * 1000000 + at->nsec / 1000;
++    return target_us > now_us ? target_us - now_us : 0;
++}
++
++SYSV s32 pthread_condattr_init(void** attr) {
++    *attr = nullptr;
++    return 0;
++}
++SYSV s32 pthread_condattr_destroy(void** attr) {
++    *attr = nullptr;
++    return 0;
++}
++SYSV s32 pthread_cond_init(Cond** out, void** attr) {
++    return scePthreadCondInit(out, attr, nullptr);
++}
++SYSV s32 pthread_cond_destroy(Cond** handle) {
++    return scePthreadCondDestroy(handle);
++}
++SYSV s32 pthread_cond_signal(Cond** handle) {
++    return scePthreadCondSignal(handle);
++}
++SYSV s32 pthread_cond_broadcast(Cond** handle) {
++    return scePthreadCondBroadcast(handle);
++}
++SYSV s32 pthread_cond_wait(Cond** handle, Mutex** mutex) {
++    return WaitCond(GetCond(handle), GetMutex(mutex), -1);
++}
++SYSV s32 pthread_cond_timedwait(Cond** handle, Mutex** mutex, const Timespec* at) {
++    return WaitCond(GetCond(handle), GetMutex(mutex), MicrosecondsUntil(at));
++}
++
++// ---- Read/write locks ------------------------------------------------------------------------
++
++struct RwLock {
++    SRWLOCK lock = SRWLOCK_INIT;
++    std::atomic<DWORD> writer{0};
++};
++RwLock* GetRwLock(RwLock** handle) {
++    RwLock* r = *handle;
++    if (r) return r;
++    RwLock* created = new RwLock;
++    RwLock* expected = nullptr;
++    if (std::atomic_ref<RwLock*>(*handle).compare_exchange_strong(expected, created)) return created;
++    delete created;
++    return expected;
++}
++SYSV s32 scePthreadRwlockInit(RwLock** out, void** attr, const char* name) {
++    (void)attr;
++    (void)name;
++    *out = new RwLock;
++    return 0;
++}
++SYSV s32 scePthreadRwlockDestroy(RwLock** handle) {
++    delete *handle;
++    *handle = nullptr;
++    return 0;
++}
++SYSV s32 scePthreadRwlockRdlock(RwLock** handle) {
++    AcquireSRWLockShared(&GetRwLock(handle)->lock);
++    return 0;
++}
++SYSV s32 scePthreadRwlockTryrdlock(RwLock** handle) {
++    return TryAcquireSRWLockShared(&GetRwLock(handle)->lock) ? 0 : SceError(kEBUSY);
++}
++SYSV s32 scePthreadRwlockWrlock(RwLock** handle) {
++    RwLock* r = GetRwLock(handle);
++    AcquireSRWLockExclusive(&r->lock);
++    r->writer = GetCurrentThreadId();
++    return 0;
++}
++SYSV s32 scePthreadRwlockTrywrlock(RwLock** handle) {
++    RwLock* r = GetRwLock(handle);
++    if (!TryAcquireSRWLockExclusive(&r->lock)) return SceError(kEBUSY);
++    r->writer = GetCurrentThreadId();
++    return 0;
++}
++SYSV s32 scePthreadRwlockUnlock(RwLock** handle) {
++    RwLock* r = GetRwLock(handle);
++    if (r->writer.load() == GetCurrentThreadId()) {
++        r->writer = 0;
++        ReleaseSRWLockExclusive(&r->lock);
++    } else {
++        ReleaseSRWLockShared(&r->lock);
++    }
++    return 0;
++}
++
++// ---- Semaphores ------------------------------------------------------------------------------
++
++struct Semaphore {
++    HANDLE handle = nullptr;
++    std::string name;
++};
++
++// sceKernelCreateSema(SceKernelSema*, name, attr, initial count, maximum count, options)
++SYSV s32 sceKernelCreateSema(Semaphore** out, const char* name, u32 attr, s32 initial, s32 maximum,
++                             const void* options) {
++    (void)attr;
++    (void)options;
++    Semaphore* s = new Semaphore;
++    s->handle = CreateSemaphoreW(nullptr, initial, maximum, nullptr);
++    if (name) s->name = name;
++    *out = s;
++    return 0;
++}
++SYSV s32 sceKernelDeleteSema(Semaphore* s) {
++    if (!s) return SceError(kESRCH);
++    CloseHandle(s->handle);
++    delete s;
++    return 0;
++}
++SYSV s32 sceKernelSignalSema(Semaphore* s, s32 count) {
++    if (!s) return SceError(kESRCH);
++    return ReleaseSemaphore(s->handle, count, nullptr) ? 0 : SceError(kEINVAL);
++}
++// Waits for `need` counts; `timeout_us` (may be null) is the time left, updated on return.
++SYSV s32 sceKernelWaitSema(Semaphore* s, s32 need, u32* timeout_us) {
++    if (!s) return SceError(kESRCH);
++    const auto start = std::chrono::steady_clock::now();
++    for (s32 i = 0; i < need; ++i) {
++        DWORD wait = INFINITE;
++        if (timeout_us) {
++            const s64 spent = std::chrono::duration_cast<std::chrono::microseconds>(
++                                  std::chrono::steady_clock::now() - start)
++                                  .count();
++            const s64 left = s64(*timeout_us) - spent;
++            if (left <= 0) {
++                *timeout_us = 0;
++                return SceError(kETIMEDOUT);
++            }
++            wait = DWORD((left + 999) / 1000);
++        }
++        if (WaitForSingleObject(s->handle, wait) == WAIT_TIMEOUT) {
++            if (timeout_us) *timeout_us = 0;
++            return SceError(kETIMEDOUT);
++        }
++    }
++    return 0;
++}
++
++// POSIX unnamed semaphores: the game's sem_t holds the runtime's handle.
++SYSV s32 sem_init(HANDLE* sem, s32 pshared, u32 value) {
++    (void)pshared;
++    *sem = CreateSemaphoreW(nullptr, LONG(value), 0x7FFFFFFF, nullptr);
++    return *sem ? 0 : -1;
++}
++SYSV s32 sem_destroy(HANDLE* sem) {
++    CloseHandle(*sem);
++    *sem = nullptr;
++    return 0;
++}
++SYSV s32 sem_post(HANDLE* sem) {
++    return ReleaseSemaphore(*sem, 1, nullptr) ? 0 : -1;
++}
++SYSV s32 sem_wait(HANDLE* sem) {
++    return WaitForSingleObject(*sem, INFINITE) == WAIT_OBJECT_0 ? 0 : -1;
++}
++SYSV s32 sem_trywait(HANDLE* sem) {
++    if (WaitForSingleObject(*sem, 0) == WAIT_OBJECT_0) return 0;
++    SetErrno(kEAGAIN);
++    return -1;
++}
++SYSV s32 sem_timedwait(HANDLE* sem, const Timespec* at) {
++    const s64 us = MicrosecondsUntil(at);
++    if (WaitForSingleObject(*sem, DWORD((us + 999) / 1000)) == WAIT_OBJECT_0) return 0;
++    SetErrno(kETIMEDOUT);
++    return -1;
++}
++
++// ---- libc's hooks into the thread library ------------------------------------------------------
++
++SYSV s32 _sceKernelSetThreadDtors(SYSV void (*dtors)()) {
++    g_thread_dtors = dtors;
++    return 0;
++}
++
++}  // namespace
++
++void RegisterPthread() {
++    RB4_REGISTER(libkernel, "nsYoNRywwNg", scePthreadAttrInit);
++    RB4_REGISTER(libkernel, "62KCwEMmzcM", scePthreadAttrDestroy);
++    RB4_REGISTER(libkernel, "UTXzJbWhhTE", scePthreadAttrSetstacksize);
++    RB4_REGISTER(libkernel, "-quPa4SEJUw", scePthreadAttrGetstack);
++    RB4_REGISTER(libkernel, "-Wreprtu0Qs", scePthreadAttrSetdetachstate);
++    RB4_REGISTER(libkernel, "JaRMy+QcpeU", scePthreadAttrGetdetachstate);
++    RB4_REGISTER(libkernel, "DzES9hQF4f4", scePthreadAttrSetschedparam);
++    RB4_REGISTER(libkernel, "4+h9EzwKF4I", scePthreadAttrSetschedpolicy);
++    RB4_REGISTER(libkernel, "eXbUSpEaTsA", scePthreadAttrSetinheritsched);
++    RB4_REGISTER(libkernel, "3qxgM4ezETA", scePthreadAttrSetaffinity);
++    RB4_REGISTER(libkernel, "8+s5BzZjxSg", scePthreadAttrGetaffinity);
++    RB4_REGISTER(libkernel, "x1X76arYMxU", scePthreadAttrGet);
++    RB4_REGISTER(libkernel, "6UgtwV+0zb4", scePthreadCreate);
++    RB4_REGISTER(libScePosix, "OxhIB8LB-PQ", pthread_create);
++    RB4_REGISTER(libkernel, "aI+OeCz8xrQ", scePthreadSelf);
++    RB4_REGISTER(libkernel, "3PtV6p3QNX4", scePthreadEqual);
++    RB4_REGISTER(libkernel, "onNY9Byn-W8", scePthreadJoin);
++    RB4_REGISTER(libScePosix, "h9CcP3J0oVM", pthread_join);
++    RB4_REGISTER(libkernel, "4qGrR6eoP9Y", scePthreadDetach);
++    RB4_REGISTER(libkernel, "3kg7rT0NQIs", scePthreadExit);
++    RB4_REGISTER(libkernel, "qBDmpCyGssE", scePthreadCancel);
++    RB4_REGISTER(libScePosix, "0D4-FVvEikw", pthread_cancel);
++    RB4_REGISTER(libkernel, "T72hz6ffq08", scePthreadYield);
++    RB4_REGISTER(libkernel, "6XG4B33N09g", sched_yield);
++    RB4_REGISTER(libkernel, "How7B8Oet6k", scePthreadGetname);
++    RB4_REGISTER(libkernel, "GBUY7ywdULE", scePthreadRename);
++    RB4_REGISTER(libkernel, "1tKyG7RlMJo", scePthreadGetprio);
++    RB4_REGISTER(libkernel, "W0Hpm2X0uPE", scePthreadSetprio);
++    RB4_REGISTER(libkernel, "P41kTWUS3EI", scePthreadGetschedparam);
++    RB4_REGISTER(libkernel, "oIRFTjoILbg", scePthreadSetschedparam);
++    RB4_REGISTER(libScePosix, "Xs9hdiD7sAA", pthread_setschedparam);
++    RB4_REGISTER(libkernel, "rcrVFJsQWRY", scePthreadGetaffinity);
++    RB4_REGISTER(libkernel, "bt3CTBKmGyI", scePthreadSetaffinity);
++    RB4_REGISTER(libScePosix, "wtkt-teR1so", pthread_attr_init);
++    RB4_REGISTER(libScePosix, "E+tyo3lp5Lw", pthread_attr_setdetachstate);
++    RB4_REGISTER(libScePosix, "euKRgm0Vn2M", pthread_attr_setschedparam);
++    RB4_REGISTER(libScePosix, "2Q0z6rnBrTE", pthread_attr_setstacksize);
++    RB4_REGISTER(libkernel, "geDaqgH9lTg", scePthreadKeyCreate);
++    RB4_REGISTER(libkernel, "PrdHuuDekhY", scePthreadKeyDelete);
++    RB4_REGISTER(libkernel, "eoht7mQOCmo", scePthreadGetspecific);
++    RB4_REGISTER(libkernel, "+BzXYkqYeLE", scePthreadSetspecific);
++    RB4_REGISTER(libkernel, "14bOACANTBo", scePthreadOnce);
++    RB4_REGISTER(libkernel, "F8bUHwAG284", scePthreadMutexattrInit);
++    RB4_REGISTER(libkernel, "smWEktiyyG0", scePthreadMutexattrDestroy);
++    RB4_REGISTER(libkernel, "iMp8QpE+XO4", scePthreadMutexattrSettype);
++    RB4_REGISTER(libkernel, "1FGvU0i9saQ", scePthreadMutexattrSetprotocol);
++    RB4_REGISTER(libScePosix, "dQHWEsJtoE4", pthread_mutexattr_init);
++    RB4_REGISTER(libScePosix, "HF7lK46xzjY", pthread_mutexattr_destroy);
++    RB4_REGISTER(libScePosix, "mDmgMOGVUqg", pthread_mutexattr_settype);
++    RB4_REGISTER(libScePosix, "EXv3ztGqtDM", pthread_mutexattr_setpshared);
++    RB4_REGISTER(libkernel, "cmo1RIYva9o", scePthreadMutexInit);
++    RB4_REGISTER(libScePosix, "ttHNfU+qDBU", pthread_mutex_init);
++    RB4_REGISTER(libkernel, "9UK1vLZQft4", scePthreadMutexLock);
++    RB4_REGISTER(libkernel, "upoVrzMHFeE", scePthreadMutexTrylock);
++    RB4_REGISTER(libkernel, "IafI2PxcPnQ", scePthreadMutexTimedlock);
++    RB4_REGISTER(libkernel, "tn3VlD0hG60", scePthreadMutexUnlock);
++    RB4_REGISTER(libkernel, "2Of0f+3mhhE", scePthreadMutexDestroy);
++    RB4_REGISTER(libScePosix, "7H0iTOciTLo", pthread_mutex_lock);
++    RB4_REGISTER(libScePosix, "2Z+PpY6CaJg", pthread_mutex_unlock);
++    RB4_REGISTER(libScePosix, "ltCfaGr2JGE", pthread_mutex_destroy);
++    RB4_REGISTER(libkernel, "m5-2bsNfv7s", scePthreadCondattrInit);
++    RB4_REGISTER(libkernel, "2Tb92quprl0", scePthreadCondInit);
++    RB4_REGISTER(libkernel, "g+PZd2hiacg", scePthreadCondDestroy);
++    RB4_REGISTER(libkernel, "kDh-NfxgMtE", scePthreadCondSignal);
++    RB4_REGISTER(libkernel, "JGgj7Uvrl+A", scePthreadCondBroadcast);
++    RB4_REGISTER(libkernel, "WKAXJ4XBPQ4", scePthreadCondWait);
++    RB4_REGISTER(libkernel, "BmMjYxmew1w", scePthreadCondTimedwait);
++    RB4_REGISTER(libScePosix, "mKoTx03HRWA", pthread_condattr_init);
++    RB4_REGISTER(libScePosix, "dJcuQVn6-Iw", pthread_condattr_destroy);
++    RB4_REGISTER(libScePosix, "0TyVk4MSLt0", pthread_cond_init);
++    RB4_REGISTER(libScePosix, "RXXqi4CtF8w", pthread_cond_destroy);
++    RB4_REGISTER(libScePosix, "2MOy+rUfuhQ", pthread_cond_signal);
++    RB4_REGISTER(libScePosix, "mkx2fVhNMsg", pthread_cond_broadcast);
++    RB4_REGISTER(libScePosix, "Op8TBGY5KHg", pthread_cond_wait);
++    RB4_REGISTER(libScePosix, "27bAgiJmOh0", pthread_cond_timedwait);
++    RB4_REGISTER(libkernel, "6ULAa0fq4jA", scePthreadRwlockInit);
++    RB4_REGISTER(libkernel, "BB+kb08Tl9A", scePthreadRwlockDestroy);
++    RB4_REGISTER(libkernel, "Ox9i0c7L5w0", scePthreadRwlockRdlock);
++    RB4_REGISTER(libkernel, "XD3mDeybCnk", scePthreadRwlockTryrdlock);
++    RB4_REGISTER(libkernel, "mqdNorrB+gI", scePthreadRwlockWrlock);
++    RB4_REGISTER(libkernel, "bIHoZCTomsI", scePthreadRwlockTrywrlock);
++    RB4_REGISTER(libkernel, "+L98PIbGttk", scePthreadRwlockUnlock);
++    RB4_REGISTER(libkernel, "188x57JYp0g", sceKernelCreateSema);
++    RB4_REGISTER(libkernel, "R1Jvn8bSCW8", sceKernelDeleteSema);
++    RB4_REGISTER(libkernel, "4czppHBiriw", sceKernelSignalSema);
++    RB4_REGISTER(libkernel, "Zxa0VhQVTsk", sceKernelWaitSema);
++    RB4_REGISTER(libScePosix, "pDuPEf3m4fI", sem_init);
++    RB4_REGISTER(libScePosix, "cDW233RAwWo", sem_destroy);
++    RB4_REGISTER(libScePosix, "IKP8typ0QUk", sem_post);
++    RB4_REGISTER(libScePosix, "YCV5dGGBcCo", sem_wait);
++    RB4_REGISTER(libScePosix, "WBWzsRifCEA", sem_trywait);
++    RB4_REGISTER(libScePosix, "w5IHyvahg-o", sem_timedwait);
++    RB4_REGISTER(libkernel, "rNhWz+lvOMU", _sceKernelSetThreadDtors);
++}
++
++}  // namespace rb4
+diff --git a/src/rb4native/host/lib_services.cpp b/src/rb4native/host/lib_services.cpp
+new file mode 100644
+index 00000000..99bebb4c
+--- /dev/null
++++ b/src/rb4native/host/lib_services.cpp
+@@ -0,0 +1,285 @@
++// The system services a game asks about at startup: the user (one, signed in as "Player"), the
++// system settings, the PlayGo state (everything installed), the app's parameters, system modules
++// (always loaded), the clock, and the controller (none connected yet).
++
++#include <cstring>
++#include <ctime>
++
++#include <windows.h>
++
++#include "errors.h"
++#include "imports.h"
++#include "log.h"
++
++namespace rb4 {
++namespace {
++
++constexpr s32 kUser = 1;
++
++// ---- libSceUserService
++
++SYSV s32 sceUserServiceInitialize(const void* params) {
++    (void)params;
++    return 0;
++}
++SYSV s32 sceUserServiceGetInitialUser(s32* user) {
++    *user = kUser;
++    return 0;
++}
++SYSV s32 sceUserServiceGetLoginUserIdList(s32* list) {
++    list[0] = kUser;
++    list[1] = list[2] = list[3] = -1;  // SCE_USER_SERVICE_USER_ID_INVALID
++    return 0;
++}
++SYSV s32 sceUserServiceGetUserName(s32 user, char* name, u64 size) {
++    (void)user;
++    strncpy_s(name, size, "Player", _TRUNCATE);
++    return 0;
++}
++SYSV s32 sceUserServiceGetEvent(void* event) {
++    (void)event;
++    return s32(0x80960007);  // SCE_USER_SERVICE_ERROR_NO_EVENT
++}
++
++// ---- libSceSystemService
++
++// Parameter ids: 1 language, 2 date format, 3 time format, 4 time zone (minutes), 5 summer
++// time, 6 system name, 7 game parental level, 1000 the enter button (1 = cross).
++SYSV s32 sceSystemServiceParamGetInt(s32 id, s32* value) {
++    switch (id) {
++    case 1: *value = 1; break;  // English (United States)
++    case 1000: *value = 1; break;
++    default: *value = 0; break;
++    }
++    return 0;
++}
++struct SystemServiceStatus {
++    s32 event_count;
++    bool system_ui_overlaid;
++    bool in_background;
++    bool cpu_mode7_normal;
++    bool live_streaming;
++    bool out_of_vr_area;
++    u8 reserved[125];
++};
++SYSV s32 sceSystemServiceGetStatus(SystemServiceStatus* status) {
++    std::memset(status, 0, sizeof(*status));
++    status->cpu_mode7_normal = true;
++    return 0;
++}
++SYSV s32 sceSystemServiceHideSplashScreen() {
++    return 0;
++}
++SYSV s32 sceSystemServiceReceiveEvent(void* event) {
++    (void)event;
++    return s32(0x80A10003);  // SCE_SYSTEM_SERVICE_ERROR_NO_EVENT
++}
++
++// ---- libScePlayGo: the whole game is installed and on the fastest storage.
++
++SYSV s32 scePlayGoInitialize(const void* params) {
++    (void)params;
++    return 0;
++}
++SYSV s32 scePlayGoOpen(s32* handle, const void* params) {
++    (void)params;
++    *handle = 1;
++    return 0;
++}
++SYSV s32 scePlayGoClose(s32 handle) {
++    (void)handle;
++    return 0;
++}
++// scePlayGoGetChunkId(handle, ids out, capacity, count out): one chunk, id 0.
++SYSV s32 scePlayGoGetChunkId(s32 handle, u16* ids, u32 capacity, u32* count) {
++    (void)handle;
++    if (ids && capacity > 0) ids[0] = 0;
++    if (count) *count = 1;
++    return 0;
++}
++// scePlayGoGetLocus(handle, ids, count, loci out): 3 = SCE_PLAYGO_LOCUS_LOCAL_FAST.
++SYSV s32 scePlayGoGetLocus(s32 handle, const u16* ids, u32 count, s8* loci) {
++    (void)handle;
++    (void)ids;
++    for (u32 i = 0; i < count; ++i) loci[i] = 3;
++    return 0;
++}
++SYSV s32 scePlayGoGetToDoList(s32 handle, void* list, u32 capacity, u32* count) {
++    (void)handle;
++    (void)list;
++    (void)capacity;
++    *count = 0;
++    return 0;
++}
++
++// ---- libSceAppContent
++
++struct AppContentBootParam {
++    u8 reserved1[4];
++    u32 attr;
++    u8 reserved2[32];
++};
++SYSV s32 sceAppContentInitialize(const void* params, AppContentBootParam* boot) {
++    (void)params;
++    if (boot) std::memset(boot, 0, sizeof(*boot));
++    return 0;
++}
++SYSV s32 sceAppContentAppParamGetInt(s32 id, s32* value) {
++    (void)id;
++    *value = 0;
++    return 0;
++}
++SYSV s32 sceAppContentGetAddcontInfoList(u32 label, void* list, u32 capacity, u32* count) {
++    (void)label;
++    (void)list;
++    (void)capacity;
++    if (count) *count = 0;
++    return 0;
++}
++
++// ---- libSceSysmodule: every module counts as loaded.
++
++SYSV s32 sceSysmoduleLoadModule(u16 id) {
++    (void)id;
++    return 0;
++}
++SYSV s32 sceSysmoduleIsLoaded(u16 id) {
++    (void)id;
++    return 0;
++}
++
++// ---- libSceRtc
++
++struct RtcDateTime {
++    u16 year, month, day, hour, minute, second;
++    u32 microsecond;
++};
++SYSV s32 sceRtcGetCurrentClockLocalTime(RtcDateTime* out) {
++    SYSTEMTIME t;
++    GetLocalTime(&t);
++    out->year = t.wYear;
++    out->month = t.wMonth;
++    out->day = t.wDay;
++    out->hour = t.wHour;
++    out->minute = t.wMinute;
++    out->second = t.wSecond;
++    out->microsecond = u32(t.wMilliseconds) * 1000;
++    return 0;
++}
++
++// ---- libScePad: one controller slot, not connected yet (the input comes later).
++
++struct PadData {
++    u32 buttons;
++    u8 left_x, left_y, right_x, right_y;
++    u8 l2, r2;
++    u8 padding[2];
++    float orientation[4];
++    float acceleration[3];
++    float angular_velocity[3];
++    u8 touch[24];
++    bool connected;
++    u8 padding2[3];
++    u64 timestamp;
++    u8 extension[16];
++    u8 connected_count;
++    u8 reserved[2];
++    u8 device_unique_length;
++    u8 device_unique[12];
++};
++static_assert(sizeof(PadData) == 120);
++
++SYSV s32 scePadInit() {
++    return 0;
++}
++SYSV s32 scePadOpen(s32 user, s32 type, s32 index, const void* params) {
++    (void)user;
++    (void)type;
++    (void)params;
++    return index == 0 ? 1 : s32(0x80920004);  // SCE_PAD_ERROR_ALREADY_OPENED for the others
++}
++SYSV s32 scePadClose(s32 handle) {
++    (void)handle;
++    return 0;
++}
++SYSV s32 scePadReadState(s32 handle, PadData* data) {
++    (void)handle;
++    std::memset(data, 0, sizeof(*data));
++    data->left_x = data->left_y = data->right_x = data->right_y = 0x80;
++    data->orientation[3] = 1.0f;
++    LARGE_INTEGER now;
++    QueryPerformanceCounter(&now);
++    data->timestamp = u64(now.QuadPart);
++    return 0;
++}
++SYSV s32 scePadRead(s32 handle, PadData* data, s32 count) {
++    if (count < 1) return 0;
++    scePadReadState(handle, data);
++    return 1;
++}
++struct PadControllerInformation {
++    float pixel_density;
++    u16 resolution_x, resolution_y;
++    u8 dead_zone_left, dead_zone_right;
++    u8 connection_type;
++    u8 connected_count;
++    bool connected;
++    u8 padding[3];
++    s32 device_class;
++    u8 reserved[8];
++};
++SYSV s32 scePadGetControllerInformation(s32 handle, PadControllerInformation* info) {
++    (void)handle;
++    std::memset(info, 0, sizeof(*info));
++    info->pixel_density = 44.86f;
++    info->resolution_x = 1920;
++    info->resolution_y = 943;
++    info->dead_zone_left = info->dead_zone_right = 13;
++    return 0;
++}
++SYSV s32 scePadSetLightBar(s32 handle, const void* color) {
++    (void)handle;
++    (void)color;
++    return 0;
++}
++SYSV s32 scePadSetVibration(s32 handle, const void* vibration) {
++    (void)handle;
++    (void)vibration;
++    return 0;
++}
++
++}  // namespace
++
++void RegisterServices() {
++    RB4_REGISTER(libSceUserService, "j3YMu1MVNNo", sceUserServiceInitialize);
++    RB4_REGISTER(libSceUserService, "CdWp0oHWGr0", sceUserServiceGetInitialUser);
++    RB4_REGISTER(libSceUserService, "fPhymKNvK-A", sceUserServiceGetLoginUserIdList);
++    RB4_REGISTER(libSceUserService, "1xxcMiGu2fo", sceUserServiceGetUserName);
++    RB4_REGISTER(libSceUserService, "yH17Q6NWtVg", sceUserServiceGetEvent);
++    RB4_REGISTER(libSceSystemService, "fZo48un7LK4", sceSystemServiceParamGetInt);
++    RB4_REGISTER(libSceSystemService, "rPo6tV8D9bM", sceSystemServiceGetStatus);
++    RB4_REGISTER(libSceSystemService, "Vo5V8KAwCmk", sceSystemServiceHideSplashScreen);
++    RB4_REGISTER(libSceSystemService, "656LMQSrg6U", sceSystemServiceReceiveEvent);
++    RB4_REGISTER(libScePlayGo, "ts6GlZOKRrE", scePlayGoInitialize);
++    RB4_REGISTER(libScePlayGo, "M1Gma1ocrGE", scePlayGoOpen);
++    RB4_REGISTER(libScePlayGo, "Uco1I0dlDi8", scePlayGoClose);
++    RB4_REGISTER(libScePlayGo, "73fF1MFU8hA", scePlayGoGetChunkId);
++    RB4_REGISTER(libScePlayGo, "uWIYLFkkwqk", scePlayGoGetLocus);
++    RB4_REGISTER(libScePlayGo, "Nn7zKwnA5q0", scePlayGoGetToDoList);
++    RB4_REGISTER(libSceAppContent, "R9lA82OraNs", sceAppContentInitialize);
++    RB4_REGISTER(libSceAppContent, "99b82IKXpH4", sceAppContentAppParamGetInt);
++    RB4_REGISTER(libSceAppContent, "xnd8BJzAxmk", sceAppContentGetAddcontInfoList);
++    RB4_REGISTER(libSceSysmodule, "g8cM39EUZ6o", sceSysmoduleLoadModule);
++    RB4_REGISTER(libSceSysmodule, "fMP5NHUOaMk", sceSysmoduleIsLoaded);
++    RB4_REGISTER(libSceRtc, "ZPD1YOKI+Kw", sceRtcGetCurrentClockLocalTime);
++    RB4_REGISTER(libScePad, "hv1luiJrqQM", scePadInit);
++    RB4_REGISTER(libScePad, "xk0AcarP3V4", scePadOpen);
++    RB4_REGISTER(libScePad, "6ncge5+l5Qs", scePadClose);
++    RB4_REGISTER(libScePad, "YndgXqQVV7c", scePadReadState);
++    RB4_REGISTER(libScePad, "q1cHNfGycLI", scePadRead);
++    RB4_REGISTER(libScePad, "gjP9-KQzoUk", scePadGetControllerInformation);
++    RB4_REGISTER(libScePad, "RR4novUEENY", scePadSetLightBar);
++    RB4_REGISTER(libScePad, "yFVnOdGxvZY", scePadSetVibration);
++}
++
++}  // namespace rb4
+diff --git a/src/rb4native/host/lib_time.cpp b/src/rb4native/host/lib_time.cpp
+new file mode 100644
+index 00000000..e5a71f4f
+--- /dev/null
++++ b/src/rb4native/host/lib_time.cpp
+@@ -0,0 +1,155 @@
++// errno and time: __error, clocks, sleeping.
++
++#include <chrono>
++#include <thread>
++
++#include <intrin.h>
++
++#include <windows.h>
++
++#include "errors.h"
++#include "imports.h"
++
++namespace rb4 {
++
++thread_local s32 t_errno = 0;
++s32* ErrnoLocation() {
++    return &t_errno;
++}
++
++namespace {
++
++struct Timespec {
++    s64 sec;
++    s64 nsec;
++};
++struct Timeval {
++    s64 sec;
++    s64 usec;
++};
++
++u64 Counter() {
++    LARGE_INTEGER value;
++    QueryPerformanceCounter(&value);
++    return u64(value.QuadPart);
++}
++u64 CounterFrequency() {
++    static const u64 frequency = [] {
++        LARGE_INTEGER value;
++        QueryPerformanceFrequency(&value);
++        return u64(value.QuadPart);
++    }();
++    return frequency;
++}
++const u64 g_start = Counter();
++
++// Microseconds since 1970 (UTC).
++s64 NowMicroseconds() {
++    FILETIME ft;
++    GetSystemTimePreciseAsFileTime(&ft);
++    const u64 t = (u64(ft.dwHighDateTime) << 32 | ft.dwLowDateTime) - 116444736000000000ULL;
++    return s64(t / 10);
++}
++
++SYSV s32* __error() {
++    return ErrnoLocation();
++}
++
++// The process's time in microseconds, and its counter.
++SYSV u64 sceKernelGetProcessTime() {
++    return (Counter() - g_start) * 1000000 / CounterFrequency();
++}
++SYSV u64 sceKernelGetProcessTimeCounter() {
++    return Counter() - g_start;
++}
++SYSV u64 sceKernelGetProcessTimeCounterFrequency() {
++    return CounterFrequency();
++}
++SYSV u64 sceKernelGetTscFrequency() {
++    // The game reads rdtsc itself: measure this CPU's timestamp counter once.
++    static const u64 frequency = [] {
++        const u64 c0 = Counter();
++        const u64 t0 = __rdtsc();
++        Sleep(50);
++        const u64 c1 = Counter();
++        const u64 t1 = __rdtsc();
++        return (t1 - t0) * CounterFrequency() / (c1 - c0);
++    }();
++    return frequency;
++}
++
++// clock ids (FreeBSD): REALTIME 0, MONOTONIC 4, and others treated as MONOTONIC.
++s32 ClockGettime(s32 clock, Timespec* out) {
++    if (clock == 0) {
++        const s64 us = NowMicroseconds();
++        out->sec = us / 1000000;
++        out->nsec = (us % 1000000) * 1000;
++    } else {
++        const u64 c = Counter();
++        out->sec = s64(c / CounterFrequency());
++        out->nsec = s64((c % CounterFrequency()) * 1000000000 / CounterFrequency());
++    }
++    return 0;
++}
++SYSV s32 clock_gettime(s32 clock, Timespec* out) {
++    return ClockGettime(clock, out);
++}
++SYSV s32 sceKernelClockGettime(s32 clock, Timespec* out) {
++    return ClockGettime(clock, out);
++}
++SYSV s32 gettimeofday(Timeval* out, void* zone) {
++    (void)zone;
++    const s64 us = NowMicroseconds();
++    out->sec = us / 1000000;
++    out->usec = us % 1000000;
++    return 0;
++}
++SYSV s32 sceKernelGettimeofday(Timeval* out) {
++    return gettimeofday(out, nullptr);
++}
++
++void SleepMicroseconds(s64 us) {
++    if (us <= 0) {
++        SwitchToThread();
++        return;
++    }
++    std::this_thread::sleep_for(std::chrono::microseconds(us));
++}
++SYSV s32 sceKernelUsleep(u32 us) {
++    SleepMicroseconds(us);
++    return 0;
++}
++SYSV s32 usleep(u32 us) {
++    SleepMicroseconds(us);
++    return 0;
++}
++SYSV s32 nanosleep(const Timespec* time, Timespec* remaining) {
++    SleepMicroseconds(time->sec * 1000000 + time->nsec / 1000);
++    if (remaining) *remaining = {0, 0};
++    return 0;
++}
++
++}  // namespace
++
++void RegisterTime() {
++    RB4_REGISTER(libkernel, "9BcDykPmo1I", __error);
++    RB4_REGISTER(libkernel, "4J2sUJmuHZQ", sceKernelGetProcessTime);
++    RB4_REGISTER(libkernel, "fgxnMeTNUtY", sceKernelGetProcessTimeCounter);
++    RB4_REGISTER(libkernel, "BNowx2l588E", sceKernelGetProcessTimeCounterFrequency);
++    RB4_REGISTER(libkernel, "1j3S3n-tTW4", sceKernelGetTscFrequency);
++    RB4_REGISTER(libkernel, "lLMT9vJAck0", clock_gettime);
++    RegisterImport("libScePosix", "lLMT9vJAck0", "clock_gettime",
++                   reinterpret_cast<void*>(&clock_gettime));
++    RB4_REGISTER(libkernel, "QBi7HCK03hw", sceKernelClockGettime);
++    RB4_REGISTER(libkernel, "n88vx3C5nW8", gettimeofday);
++    RegisterImport("libScePosix", "n88vx3C5nW8", "gettimeofday",
++                   reinterpret_cast<void*>(&gettimeofday));
++    RB4_REGISTER(libkernel, "ejekcaNQNq0", sceKernelGettimeofday);
++    RB4_REGISTER(libkernel, "1jfXLRVzisc", sceKernelUsleep);
++    RB4_REGISTER(libScePosix, "QcteRwbsnV0", usleep);
++    RB4_REGISTER(libkernel, "yS8U2TGCe1A", nanosleep);
++    RegisterImport("libScePosix", "yS8U2TGCe1A", "nanosleep", reinterpret_cast<void*>(&nanosleep));
++    RegisterImport("libkernel", "NhpspxdjEKU", "_nanosleep", reinterpret_cast<void*>(&nanosleep));
++}
++
++}  // namespace rb4
+diff --git a/src/rb4native/host/log.cpp b/src/rb4native/host/log.cpp
+new file mode 100644
+index 00000000..8bb2dfe9
+--- /dev/null
++++ b/src/rb4native/host/log.cpp
+@@ -0,0 +1,32 @@
++#include "log.h"
++
++#include <chrono>
++#include <cstdio>
++#include <mutex>
++
++namespace rb4 {
++namespace {
++std::FILE* g_file = nullptr;
++std::mutex g_mutex;
++const auto g_start = std::chrono::steady_clock::now();
++}  // namespace
++
++void OpenLog(const char* path) {
++    g_file = std::fopen(path, "w");
++}
++
++void Log(const char* format, ...) {
++    char text[2048];
++    va_list args;
++    va_start(args, format);
++    std::vsnprintf(text, sizeof(text), format, args);
++    va_end(args);
++    const double seconds =
++        std::chrono::duration<double>(std::chrono::steady_clock::now() - g_start).count();
++    std::lock_guard lock(g_mutex);
++    std::FILE* out = g_file ? g_file : stderr;
++    std::fprintf(out, "[%9.3f] %s\n", seconds, text);
++    std::fflush(out);
++}
++
++}  // namespace rb4
+diff --git a/src/rb4native/host/log.h b/src/rb4native/host/log.h
+new file mode 100644
+index 00000000..2fcf8f81
+--- /dev/null
++++ b/src/rb4native/host/log.h
+@@ -0,0 +1,13 @@
++// RB4Native.log next to the executable: one line per event, flushed at once (the game may stop
++// at any moment while the runtime is young).
++
++#pragma once
++
++#include <cstdarg>
++
++namespace rb4 {
++
++void OpenLog(const char* path);
++void Log(const char* format, ...);
++
++}  // namespace rb4
+diff --git a/src/rb4native/host/runtime.cpp b/src/rb4native/host/runtime.cpp
+new file mode 100644
+index 00000000..263bb2be
+--- /dev/null
++++ b/src/rb4native/host/runtime.cpp
+@@ -0,0 +1,341 @@
++// SPDX-FileCopyrightText: Copyright 2026 RB4Recomp
++// SPDX-License-Identifier: GPL-2.0-or-later
++
++#include "rb4native/host/runtime.h"
++
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <filesystem>
++#include <map>
++#include <set>
++#include <string>
++
++#include <windows.h>
++
++#include "core/libraries/kernel/memory.h"
++#include "core/linker.h"
++#include "core/loader/symbols_resolver.h"
++#include "core/memory.h"
++#include "rb4/game_image.h"
++#include "rb4/native_hooks.h"
++#include "rb4native/host/game.h"
++#include "rb4native/host/imports.h"
++#include "rb4native/host/log.h"
++#include "rb4native/loader/linker.h"
++
++namespace fs = std::filesystem;
++
++namespace rb4 {
++
++void RegisterKernel();
++void RegisterPthread();
++void RegisterTime();
++void RegisterFiles();
++void RegisterServices();
++
++void RegisterAllImports() {
++    RegisterKernel();
++    RegisterPthread();
++    RegisterTime();
++    RegisterFiles();
++    RegisterServices();
++}
++
++std::vector<LoadedModule>& Modules() {
++    static std::vector<LoadedModule> modules;
++    return modules;
++}
++
++const LoadedModule* ModuleAt(u64 address) {
++    for (const LoadedModule& m : Modules()) {
++        if (address >= m.base && address < m.base + m.size) return &m;
++    }
++    return nullptr;
++}
++
++namespace {
++
++constexpr u64 kBase = 0x40000000ULL;
++LinkedImage g_image;
++bool g_prepared = false;
++
++// The libraries the native runtime provides itself; every other library is shadPS4's.
++bool OursFirst(const std::string& library) {
++    return library == "libkernel" || library == "libScePosix" ||
++           library.rfind("libSceLibcInternal", 0) == 0;
++}
++
++// libkernel functions taken from shadPS4 all the same: memory (its memory manager is what the
++// renderer reads) and event queues (the GPU's and the display's events go through them).
++const std::set<std::string> kShadKernel = {
++    "-YTW+qXc3CQ", // sceKernelInternalMemoryGetModuleSegmentInfo
++    "3k6kx-zOOSQ", // sceKernelMlock
++    "BPE9s9vQQXo", // mmap
++    "C0f7TJcbfac", // sceKernelAvailableDirectMemorySize
++    "D0OdFMjp46I", // sceKernelCreateEqueue
++    "L-Q3LEjIbgA", // sceKernelMapDirectMemory
++    "cQke9UuBQOk", // sceKernelMunmap
++    "fzyMKs9kim0", // sceKernelWaitEqueue
++    "jpFjmgAC5AE", // sceKernelDeleteEqueue
++    "k+AXqu2-eBc", // getpagesize
++    "mL8NDH86iQI", // sceKernelMapNamedFlexibleMemory
++    "pO96TwzOm5E", // sceKernelGetDirectMemorySize
++    "rTXw65xmLIA", // sceKernelAllocateDirectMemory
++    "rVjRvHJ0X6c", // sceKernelVirtualQuery
++};
++
++std::string Where(u64 address) {
++    char text[256];
++    if (const LoadedModule* m = ModuleAt(address)) {
++        std::snprintf(text, sizeof(text), "%s+%#llx", m->name.c_str(),
++                      (unsigned long long)(address - m->base));
++    } else {
++        std::snprintf(text, sizeof(text), "%#llx (outside the game)", (unsigned long long)address);
++    }
++    return text;
++}
++
++// Called after shadPS4's own handlers (it handles the faults of its GPU memory tracking): what
++// is left is a real fault, logged with where it happened.
++LONG CALLBACK OnException(EXCEPTION_POINTERS* info) {
++    const DWORD code = info->ExceptionRecord->ExceptionCode;
++    if (code != EXCEPTION_ACCESS_VIOLATION && code != EXCEPTION_ILLEGAL_INSTRUCTION &&
++        code != EXCEPTION_PRIV_INSTRUCTION && code != EXCEPTION_INT_DIVIDE_BY_ZERO &&
++        code != EXCEPTION_STACK_OVERFLOW) {
++        return EXCEPTION_CONTINUE_SEARCH;
++    }
++    const CONTEXT* c = info->ContextRecord;
++    Log("fault %#lx at %s", code, Where(c->Rip).c_str());
++    if (code == EXCEPTION_ACCESS_VIOLATION) {
++        Log("  %s address %#llx",
++            info->ExceptionRecord->ExceptionInformation[0] == 8   ? "executing"
++            : info->ExceptionRecord->ExceptionInformation[0] == 1 ? "writing"
++                                                                  : "reading",
++            (unsigned long long)info->ExceptionRecord->ExceptionInformation[1]);
++    }
++    Log("  rax %llx rbx %llx rcx %llx rdx %llx rsi %llx rdi %llx", c->Rax, c->Rbx, c->Rcx, c->Rdx,
++        c->Rsi, c->Rdi);
++    LogRecentCalls(GetCurrentThreadId(), 16);
++    return EXCEPTION_CONTINUE_SEARCH;
++}
++
++struct EntryParams {
++    s32 argc;
++    u32 padding;
++    const char* argv[3];
++};
++
++SYSV void GameExit() {
++    Log("the game called its exit function");
++    ExitProcess(0);
++}
++
++DWORD WINAPI GameThread(void*) {
++    for (LoadedModule& m : Modules()) {
++        if (m.is_executable || m.started) continue;
++        if (m.name != "libc" && m.name != "libSceFios2") continue;
++        m.started = true;
++        Log("starting %s", m.name.c_str());
++        using Start = SYSV s32 (*)(u64, const void*, void*);
++        const s32 status = reinterpret_cast<Start>(m.entry)(0, nullptr, nullptr);
++        Log("%s started: %d", m.name.c_str(), status);
++    }
++    for (LoadedModule& m : Modules()) {
++        if (!m.is_executable) continue;
++        static EntryParams params{1, 0, {"eboot.bin", nullptr, nullptr}};
++        Log("entering %s at %s", m.name.c_str(), Where(m.entry).c_str());
++        using Entry = SYSV void (*)(EntryParams*, SYSV void (*)());
++        reinterpret_cast<Entry>(m.entry)(&params, &GameExit);
++        Log("the game's entry point returned");
++    }
++    return 0;
++}
++
++// Where the game's modules are: RB4NATIVE_CODE, else the game folder itself (an eboot.bin
++// there), else the developer copy next to the build (..\_build\_dev_game_code_do_not_ship).
++fs::path CodeFolder(const fs::path& game_folder, const fs::path& exe_folder) {
++    if (const char* value = std::getenv("RB4NATIVE_CODE")) return fs::path(value);
++    std::error_code ec;
++    if (fs::exists(game_folder / "eboot.bin", ec)) return game_folder;
++    return exe_folder.parent_path() / "_build" / "_dev_game_code_do_not_ship";
++}
++
++void PrepareImage(const fs::path& game_folder) {
++    char exe[MAX_PATH] = {};
++    GetModuleFileNameA(nullptr, exe, MAX_PATH);
++    const fs::path exe_folder = fs::path(exe).parent_path();
++    const fs::path code = CodeFolder(game_folder, exe_folder);
++    Log("game files (/app0): %s", game_folder.string().c_str());
++    Log("game code: %s", code.string().c_str());
++
++    const char* order[] = {"eboot.bin",           "sce_module/libSceFios2.prx",
++                           "sce_module/libc.prx", "sce_module/libSceNpToolkit2.prx",
++                           "libfmod.prx",         "libfmodstudio.prx"};
++    std::vector<Module> read;
++    for (const char* relative : order) {
++        std::string error;
++        auto m = ReadModule((code / relative).string(), error);
++        if (!m) {
++            Log("%s", error.c_str());
++            MessageBoxA(nullptr, ("Rock Band 4's code could not be read: " + error).c_str(),
++                        "RB4Native", MB_ICONERROR);
++            ExitProcess(1);
++        }
++        read.push_back(std::move(*m));
++    }
++    g_image = Link(std::move(read), kBase);
++    Log("linked %zu modules: %#llx-%#llx, %zu relocations, %zu imports (%zu bound to the "
++        "game's libc)",
++        g_image.modules.size(), (unsigned long long)g_image.base, (unsigned long long)g_image.end,
++        g_image.relocations_applied, g_image.imports.size(), g_image.bound_to_libc);
++    void* memory = VirtualAlloc(reinterpret_cast<void*>(g_image.base), g_image.end - g_image.base,
++                                MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
++    if (memory != reinterpret_cast<void*>(g_image.base)) {
++        Log("cannot map the game at %#llx (error %lu)", (unsigned long long)g_image.base,
++            GetLastError());
++        ExitProcess(1);
++    }
++    std::memcpy(memory, g_image.memory.data(), g_image.memory.size());
++    g_prepared = true;
++}
++
++void RunGame(Core::Loader::SymbolsResolver& hle, const std::vector<std::string>& args) {
++    (void)args;
++    if (!g_prepared) {
++        Log("the game's code was not prepared");
++        ExitProcess(1);
++    }
++    AddVectoredExceptionHandler(0, OnException);
++
++    // shadPS4's memory manager learns about the game's code (as for RB4Game.dll), then its
++    // flexible memory size from the game's process parameters (as its linker does).
++    auto* memory = Core::Memory::Instance();
++    std::vector<Rb4::GameImage::Area> areas;
++    for (const PlacedModule& p : g_image.modules) {
++        for (const Segment& s : p.module.segments) {
++            Rb4::GameImage::Area area;
++            area.base = (p.base + s.vaddr) & ~u64(0x3FFF);
++            area.size = ((p.base + s.vaddr + s.memsz + 0x3FFF) & ~u64(0x3FFF)) - area.base;
++            u32 prot = 0;
++            if (s.flags & 4) prot |= u32(Core::MemoryProt::CpuRead);
++            if (s.flags & 2) prot |= u32(Core::MemoryProt::CpuWrite);
++            if (s.flags & 1) prot |= u32(Core::MemoryProt::CpuExec);
++            area.prot = prot;
++            area.name = p.module.name;
++            areas.push_back(area);
++        }
++    }
++    memory->AdoptPrebuiltAreas(areas);
++    u64 flexible = ORBIS_KERNEL_FLEXIBLE_MEMORY_SIZE;
++    for (const PlacedModule& p : g_image.modules) {
++        if (!p.module.is_executable || !p.module.proc_param) continue;
++        const auto* param =
++            reinterpret_cast<const Core::OrbisProcParam*>(p.base + p.module.proc_param);
++        if (param->size >= offsetof(Core::OrbisProcParam, mem_param) + sizeof(void*) &&
++            param->mem_param &&
++            param->mem_param->size >= offsetof(Core::OrbisKernelMemParam, flexible_memory_size) +
++                                          sizeof(u64*) &&
++            param->mem_param->flexible_memory_size) {
++            flexible = *param->mem_param->flexible_memory_size +
++                       ORBIS_KERNEL_FLEXIBLE_MEMORY_BASE;
++        }
++    }
++    memory->SetupMemoryRegions(flexible, true, true);
++    Log("flexible memory: %llu MiB", (unsigned long long)(flexible >> 20));
++
++    // shadPS4's libraries, by library and NID.
++    std::map<std::pair<std::string, std::string>, u64> shad;
++    for (const auto& record : hle.GetSymbols()) {
++        shad.emplace(std::make_pair(record.symbol.library, record.symbol.name),
++                     record.virtual_address);
++    }
++    RegisterAllImports();
++
++    size_t ours = 0, from_shad = 0, stubs = 0;
++    std::map<std::pair<std::string, std::string>, u64> shad_thunks;
++    for (const ImportSlot& slot : g_image.imports) {
++        if (slot.library == "<static tls>") continue;
++        u64 value = 0;
++        const bool ours_first = OursFirst(slot.library) && !kShadKernel.count(slot.nid);
++        auto it = shad.find({slot.library, slot.nid});
++        if (ours_first && IsRegistered(slot.library, slot.nid)) {
++            value = ResolveImport(slot.library, slot.nid, slot.symbol_type);
++            ++ours;
++        } else if (it != shad.end() && (!OursFirst(slot.library) || kShadKernel.count(slot.nid))) {
++            if (slot.symbol_type == 1) {
++                value = it->second;  // a variable
++            } else {
++                u64& thunk = shad_thunks[{slot.library, slot.nid}];
++                if (!thunk) thunk = TraceThunk("shadPS4 " + slot.library + " " + slot.nid, it->second);
++                value = thunk;
++            }
++            ++from_shad;
++        } else {
++            value = ResolveImport(slot.library, slot.nid, slot.symbol_type);
++            ++stubs;
++        }
++        if (slot.type == 1) value += slot.addend;
++        std::memcpy(reinterpret_cast<void*>(slot.address), &value, 8);
++    }
++    Log("imports: %zu slots to the native runtime, %zu to shadPS4's libraries, %zu to stubs or "
++        "the runtime's fallbacks (%zu functions stubbed)",
++        ours, from_shad, stubs, StubCount());
++
++    for (PlacedModule& p : g_image.modules) {
++        LoadedModule m;
++        m.name = p.module.name;
++        m.path = p.module.path;
++        m.base = p.base;
++        m.size = p.module.size;
++        m.entry = p.base + p.module.entry;
++        m.is_executable = p.module.is_executable;
++        m.tls_index = p.tls_index;
++        if (p.module.tls) {
++            m.tls_image = p.module.tls->image;
++            m.tls_size = p.module.tls->memsz;
++            m.tls_align = p.module.tls->align ? p.module.tls->align : 16;
++        }
++        m.proc_param = p.module.proc_param ? p.base + p.module.proc_param : 0;
++        for (const Segment& s : p.module.segments) {
++            if (s.type != 1) continue;  // RELRO stays writable
++            const bool x = s.flags & 1, w = s.flags & 2;
++            const DWORD protect = x ? (w ? PAGE_EXECUTE_READWRITE : PAGE_EXECUTE_READ)
++                                    : (w ? PAGE_READWRITE : PAGE_READONLY);
++            const u64 start = (p.base + s.vaddr) & ~u64(0xFFF);
++            const u64 end = (p.base + s.vaddr + s.memsz + 0xFFF) & ~u64(0xFFF);
++            DWORD old = 0;
++            VirtualProtect(reinterpret_cast<void*>(start), end - start, protect, &old);
++        }
++        Log("module %-20s at %#llx, %llu KiB", m.name.c_str(), (unsigned long long)m.base,
++            (unsigned long long)(m.size / 1024));
++        Modules().push_back(std::move(m));
++    }
++    FlushInstructionCache(GetCurrentProcess(), reinterpret_cast<void*>(g_image.base),
++                          g_image.end - g_image.base);
++    g_image.memory.clear();
++    g_image.memory.shrink_to_fit();
++
++    HANDLE thread = CreateThread(nullptr, 16 << 20, GameThread, nullptr,
++                                 STACK_SIZE_PARAM_IS_A_RESERVATION, nullptr);
++    SetThreadDescription(thread, L"Game:Main");
++    CloseHandle(thread);
++}
++
++} // namespace
++} // namespace rb4
++
++namespace Rb4Native {
++
++void InstallHooks() {
++    char exe[MAX_PATH] = {};
++    GetModuleFileNameA(nullptr, exe, MAX_PATH);
++    rb4::OpenLog((fs::path(exe).parent_path() / "RB4Native.log").string().c_str());
++    rb4::Log("RB4Native: Rock Band 4's code on the native runtime, with shadPS4's renderer");
++    auto& hooks = Rb4::Native::Get();
++    hooks.enabled = true;
++    hooks.prepare_image = &rb4::PrepareImage;
++    hooks.run_game = &rb4::RunGame;
++}
++
++} // namespace Rb4Native
+diff --git a/src/rb4native/host/runtime.h b/src/rb4native/host/runtime.h
+new file mode 100644
+index 00000000..a96dd0f2
+--- /dev/null
++++ b/src/rb4native/host/runtime.h
+@@ -0,0 +1,17 @@
++// SPDX-FileCopyrightText: Copyright 2026 RB4Recomp
++// SPDX-License-Identifier: GPL-2.0-or-later
++
++// RB4Native.exe: Rock Band 4's code linked and run by the native runtime (src/rb4native), with
++// shadPS4's renderer and its other libraries (graphics, video out, audio, pad, save data,
++// trophies...) taken from the same build. The native runtime keeps the operating system's part
++// (threads, synchronisation, time, files, modules, the C library binding); shadPS4's kernel
++// provides the memory and event queues the renderer works with.
++
++#pragma once
++
++namespace Rb4Native {
++
++/// Sets Rb4::Native's hooks (rb4/native_hooks.h) for Emulator::Run; called first in main().
++void InstallHooks();
++
++} // namespace Rb4Native
+diff --git a/src/rb4native/host/sysv.h b/src/rb4native/host/sysv.h
+new file mode 100644
+index 00000000..ddf4a3a0
+--- /dev/null
++++ b/src/rb4native/host/sysv.h
+@@ -0,0 +1,24 @@
++// The game's code follows the System V x86-64 calling convention (arguments in rdi, rsi, rdx, rcx,
++// r8, r9); Windows code follows Microsoft's. Every function the game calls into the runtime is
++// declared with SYSV, which clang-cl supports.
++
++#pragma once
++
++#include <cstdint>
++
++#if defined(__clang__) || defined(__GNUC__)
++#define SYSV __attribute__((sysv_abi))
++#else
++#error "The runtime needs clang-cl (or clang/gcc): MSVC cannot call System V functions."
++#endif
++
++namespace rb4 {
++using u8 = uint8_t;
++using u16 = uint16_t;
++using u32 = uint32_t;
++using u64 = uint64_t;
++using s8 = int8_t;
++using s16 = int16_t;
++using s32 = int32_t;
++using s64 = int64_t;
++}  // namespace rb4
+diff --git a/src/rb4native/loader/linker.cpp b/src/rb4native/loader/linker.cpp
+new file mode 100644
+index 00000000..51df485c
+--- /dev/null
++++ b/src/rb4native/loader/linker.cpp
+@@ -0,0 +1,148 @@
++#include "linker.h"
++
++#include <cstring>
++
++namespace rb4 {
++namespace {
++
++constexpr uint32_t R_NONE = 0, R_64 = 1, R_GLOB_DAT = 6, R_JUMP_SLOT = 7, R_RELATIVE = 8,
++                   R_DTPMOD64 = 16, R_DTPOFF64 = 17, R_TPOFF64 = 18;
++
++uint64_t AlignUp(uint64_t value, uint64_t alignment) {
++    return (value + alignment - 1) & ~(alignment - 1);
++}
++
++}  // namespace
++
++LinkedImage Link(std::vector<Module> modules, uint64_t base) {
++    LinkedImage image;
++    image.base = base;
++    uint64_t next = base;
++    uint32_t tls_count = 0;
++    for (Module& m : modules) {
++        PlacedModule placed;
++        placed.base = next;
++        if (m.tls) placed.tls_index = ++tls_count;
++        next = AlignUp(next + m.size, 0x10000);
++        placed.module = std::move(m);
++        image.modules.push_back(std::move(placed));
++    }
++    image.end = next;
++    image.memory.assign(image.end - image.base, 0);
++
++    for (const PlacedModule& p : image.modules) {
++        for (const Segment& s : p.module.segments) {
++            std::memcpy(image.memory.data() + (p.base + s.vaddr - image.base), s.data.data(),
++                        s.data.size());
++        }
++    }
++
++    // Every module's exports, by library and NID.
++    struct Export {
++        uint64_t address;
++        uint32_t tls_index;
++        uint64_t value;
++        uint8_t type;
++    };
++    std::map<std::pair<std::string, std::string>, Export> exports;
++    std::map<std::string, Export> libc_exports;  // the game's own libc.prx, by NID
++    for (const PlacedModule& p : image.modules) {
++        for (const Symbol& s : p.module.symbols) {
++            if (s.defined && s.bind != 0 && !s.nid.empty() && s.library != "?") {
++                exports.emplace(std::make_pair(s.library, s.nid),
++                                Export{p.base + s.value, p.tls_index, s.value, s.type});
++                if (s.library == "libc") {
++                    libc_exports.emplace(s.nid,
++                                         Export{p.base + s.value, p.tls_index, s.value, s.type});
++                }
++            }
++        }
++    }
++
++    auto write64 = [&](uint64_t address, uint64_t value) {
++        if (address < image.base || address + 8 > image.end) {
++            image.warnings.push_back("relocation outside the image");
++            return;
++        }
++        std::memcpy(image.memory.data() + (address - image.base), &value, 8);
++    };
++
++    for (const PlacedModule& p : image.modules) {
++        const Module& m = p.module;
++        for (const Relocation& r : m.relocations) {
++            const uint64_t where = p.base + r.offset;
++            const Symbol* symbol = r.symbol && r.symbol < m.symbols.size() ? &m.symbols[r.symbol]
++                                                                            : nullptr;
++            // The symbol's address: this module's own, another module's export, or an import.
++            bool resolved = false;
++            uint64_t s_address = 0, s_value = 0;
++            uint32_t s_tls = p.tls_index;
++            if (symbol && symbol->defined) {
++                resolved = true;
++                s_address = p.base + symbol->value;
++                s_value = symbol->value;
++            } else if (symbol) {
++                auto it = exports.find({symbol->library, symbol->nid});
++                if (it != exports.end()) {
++                    resolved = true;
++                    s_address = it->second.address;
++                    s_value = it->second.value;
++                    s_tls = it->second.tls_index;
++                }
++                // The system's copy of the C library (libSceLibcInternal): the game ships its own
++                // libc.prx, and a function of the same name (the same NID) there does the same.
++                if (!resolved && symbol->library.rfind("libSceLibcInternal", 0) == 0) {
++                    auto lc = libc_exports.find(symbol->nid);
++                    if (lc != libc_exports.end()) {
++                        resolved = true;
++                        s_address = lc->second.address;
++                        s_value = lc->second.value;
++                        s_tls = lc->second.tls_index;
++                        ++image.bound_to_libc;
++                    }
++                }
++            }
++            switch (r.type) {
++            case R_NONE:
++                break;
++            case R_RELATIVE:
++                write64(where, p.base + r.addend);
++                ++image.relocations_applied;
++                break;
++            case R_64:
++            case R_GLOB_DAT:
++            case R_JUMP_SLOT:
++                if (!symbol) {
++                    image.warnings.push_back("symbol relocation without a symbol");
++                } else if (resolved) {
++                    write64(where, s_address + (r.type == R_64 ? r.addend : 0));
++                    ++image.relocations_applied;
++                } else {
++                    image.imports.push_back({where, r.type, r.addend, symbol->library, symbol->nid,
++                                             m.name, symbol->bind == 2, symbol->type});
++                }
++                break;
++            case R_DTPMOD64:
++                write64(where, s_tls);
++                ++image.relocations_applied;
++                break;
++            case R_DTPOFF64:
++                write64(where, s_value + r.addend);
++                ++image.relocations_applied;
++                break;
++            case R_TPOFF64:
++                // Static TLS offsets depend on how the runtime lays out TLS blocks: left for it.
++                image.imports.push_back({where, r.type, r.addend, "<static tls>",
++                                         symbol ? symbol->nid : "", m.name, false, 6});
++                break;
++            default:
++                image.warnings.push_back("relocation type " + std::to_string(r.type) + " in " +
++                                         m.name);
++                break;
++            }
++        }
++    }
++    return image;
++}
++
++}  // namespace rb4
+diff --git a/src/rb4native/loader/linker.h b/src/rb4native/loader/linker.h
+new file mode 100644
+index 00000000..f7d9f891
+--- /dev/null
++++ b/src/rb4native/loader/linker.h
+@@ -0,0 +1,50 @@
++// Places the game's modules at fixed addresses and links them together: each module's
++// relocations are applied into one flat memory image, symbols one module exports are bound where
++// another imports them, and what no module exports is left as an import the runtime provides
++// (the PS4 system libraries: libkernel, libSceGnmDriver, ...).
++
++#pragma once
++
++#include <cstdint>
++#include <map>
++#include <string>
++#include <vector>
++
++#include "ps4_module.h"
++
++namespace rb4 {
++
++struct PlacedModule {
++    Module module;
++    uint64_t base = 0;
++    uint32_t tls_index = 0;  // 1-based; 0 without TLS
++};
++
++/// A place the runtime fills in: an imported symbol no module exports.
++struct ImportSlot {
++    uint64_t address = 0;  // absolute
++    uint32_t type = 0;     // R_X86_64_JUMP_SLOT, GLOB_DAT, 64
++    int64_t addend = 0;
++    std::string library;
++    std::string nid;
++    std::string from_module;
++    bool weak = false;
++    uint8_t symbol_type = 0;  // STT_OBJECT 1 (a variable), STT_FUNC 2, STT_NOTYPE 0
++};
++
++struct LinkedImage {
++    uint64_t base = 0;  // the first module's
++    uint64_t end = 0;
++    std::vector<uint8_t> memory;  // [base, end)
++    std::vector<PlacedModule> modules;
++    std::vector<ImportSlot> imports;
++    std::vector<std::string> warnings;
++    size_t relocations_applied = 0;
++    size_t bound_to_libc = 0;  // libSceLibcInternal imports bound to the game's libc.prx
++};
++
++/// Links `modules` (the executable first) from `base`, each module 64 KiB aligned after the
++/// previous one.
++LinkedImage Link(std::vector<Module> modules, uint64_t base);
++
++}  // namespace rb4
+diff --git a/src/rb4native/loader/ps4_module.cpp b/src/rb4native/loader/ps4_module.cpp
+new file mode 100644
+index 00000000..329c550f
+--- /dev/null
++++ b/src/rb4native/loader/ps4_module.cpp
+@@ -0,0 +1,288 @@
++#include "ps4_module.h"
++
++#include <cstring>
++#include <fstream>
++#include <algorithm>
++#include <map>
++
++namespace rb4 {
++namespace {
++
++constexpr uint32_t kSelfMagic = 0x1D3D154F;
++constexpr uint32_t PT_LOAD = 1, PT_DYNAMIC = 2, PT_TLS = 7;
++constexpr uint32_t PT_SCE_DYNLIBDATA = 0x61000000, PT_SCE_PROCPARAM = 0x61000001,
++                   PT_SCE_RELRO = 0x61000010;
++
++constexpr int64_t DT_NULL = 0, DT_INIT = 12, DT_FINI = 13, DT_INIT_ARRAY = 25,
++                  DT_INIT_ARRAYSZ = 27;
++constexpr int64_t DT_SCE_MODULE_INFO = 0x6100000D, DT_SCE_NEEDED_MODULE = 0x6100000F,
++                  DT_SCE_EXPORT_LIB = 0x61000013, DT_SCE_IMPORT_LIB = 0x61000015,
++                  DT_SCE_JMPREL = 0x61000029, DT_SCE_PLTRELSZ = 0x6100002D,
++                  DT_SCE_RELA = 0x6100002F, DT_SCE_RELASZ = 0x61000031,
++                  DT_SCE_STRTAB = 0x61000035, DT_SCE_STRSZ = 0x61000037,
++                  DT_SCE_SYMTAB = 0x61000039, DT_SCE_SYMTABSZ = 0x6100003F;
++
++constexpr char kAlphabet[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+-";
++
++template <typename T>
++bool Get(const std::vector<uint8_t>& bytes, uint64_t offset, T& out) {
++    if (offset + sizeof(T) > bytes.size()) return false;
++    std::memcpy(&out, bytes.data() + offset, sizeof(T));
++    return true;
++}
++
++struct ProgramHeader {
++    uint32_t type, flags;
++    uint64_t offset, vaddr, paddr, filesz, memsz, align;
++};
++
++}  // namespace
++
++uint32_t DecodeId(const std::string& text) {
++    uint32_t value = 0;
++    for (char c : text) {
++        const char* at = std::strchr(kAlphabet, c);
++        if (!at || !c) return 0xFFFFFFFF;
++        value = value * 64 + uint32_t(at - kAlphabet);
++    }
++    return value;
++}
++
++std::optional<Module> ReadModule(const std::string& path, std::string& error) {
++    std::ifstream file(path, std::ios::binary);
++    if (!file) {
++        error = "cannot open " + path;
++        return std::nullopt;
++    }
++    std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(file)),
++                               std::istreambuf_iterator<char>());
++
++    // A fake SELF: a header, a table of segments (each with the program header it belongs to),
++    // then the ELF header and program headers. A plain ELF starts with the ELF header.
++    uint64_t elf = 0;
++    struct SelfSegment {
++        uint64_t flags, offset, filesz, memsz;
++    };
++    std::vector<SelfSegment> self_segments;
++    uint32_t magic = 0;
++    Get(bytes, 0, magic);
++    if (magic == kSelfMagic) {
++        uint16_t count = 0;
++        Get(bytes, 0x18, count);
++        for (uint16_t i = 0; i < count; ++i) {
++            SelfSegment s{};
++            Get(bytes, 0x20 + 0x20 * i, s);
++            self_segments.push_back(s);
++        }
++        elf = 0x20 + 0x20 * uint64_t(count);
++    }
++    if (bytes.size() < elf + 0x40 || std::memcmp(bytes.data() + elf, "\x7F" "ELF", 4) != 0) {
++        error = path + ": not an ELF or a fake SELF (a real SELF needs decrypting first)";
++        return std::nullopt;
++    }
++
++    Module m;
++    m.path = path;
++    uint16_t e_type = 0, phentsize = 0, phnum = 0;
++    uint64_t phoff = 0;
++    Get(bytes, elf + 0x10, e_type);
++    Get(bytes, elf + 0x18, m.entry);
++    Get(bytes, elf + 0x20, phoff);
++    Get(bytes, elf + 0x36, phentsize);
++    Get(bytes, elf + 0x38, phnum);
++    m.is_executable = e_type == 0xFE10 || e_type == 0xFE00 || e_type == 2;  // ET_SCE_EXEC(_ASLR)
++
++    std::vector<ProgramHeader> headers(phnum);
++    for (uint16_t i = 0; i < phnum; ++i) {
++        if (!Get(bytes, elf + phoff + uint64_t(i) * phentsize, headers[i])) {
++            error = path + ": program headers cut short";
++            return std::nullopt;
++        }
++    }
++    // A segment's file contents: in a SELF, the SELF segment whose id (flags bits 20-31) is the
++    // program header's index and that has its own data (flag 0x800); a program header without
++    // one lies inside another's file range (PT_DYNAMIC inside PT_SCE_DYNLIBDATA).
++    auto contents = [&](size_t index) -> std::vector<uint8_t> {
++        const ProgramHeader& h = headers[index];
++        if (self_segments.empty()) {
++            if (h.offset + h.filesz > bytes.size()) return {};
++            return {bytes.begin() + h.offset, bytes.begin() + h.offset + h.filesz};
++        }
++        auto own = [&](size_t i) -> const SelfSegment* {
++            for (const SelfSegment& s : self_segments) {
++                if (((s.flags >> 20) & 0xFFF) == i && (s.flags & 0x800)) return &s;
++            }
++            return nullptr;
++        };
++        uint64_t start = 0;
++        if (const SelfSegment* s = own(index)) {
++            start = s->offset;
++        } else {
++            bool found = false;
++            for (size_t j = 0; j < headers.size() && !found; ++j) {
++                const ProgramHeader& o = headers[j];
++                const SelfSegment* s = own(j);
++                if (j != index && s && o.offset <= h.offset &&
++                    h.offset + h.filesz <= o.offset + o.filesz) {
++                    start = s->offset + (h.offset - o.offset);
++                    found = true;
++                }
++            }
++            if (!found) return {};
++        }
++        if (start + h.filesz > bytes.size()) return {};
++        return {bytes.begin() + start, bytes.begin() + start + h.filesz};
++    };
++
++    std::vector<uint8_t> dynamic, dynlib;
++    for (size_t i = 0; i < headers.size(); ++i) {
++        const ProgramHeader& h = headers[i];
++        switch (h.type) {
++        case PT_LOAD:
++        case PT_SCE_RELRO: {
++            Segment s;
++            s.type = h.type;
++            s.flags = h.flags;
++            s.vaddr = h.vaddr;
++            s.memsz = h.memsz;
++            s.align = h.align;
++            s.data = contents(i);
++            if (s.data.size() != h.filesz) {
++                error = path + ": a loaded segment's contents are missing";
++                return std::nullopt;
++            }
++            m.size = std::max<uint64_t>(m.size, (h.vaddr + h.memsz + 0x3FFF) & ~uint64_t(0x3FFF));
++            m.segments.push_back(std::move(s));
++            break;
++        }
++        case PT_DYNAMIC:
++            dynamic = contents(i);
++            break;
++        case PT_SCE_DYNLIBDATA:
++            dynlib = contents(i);
++            break;
++        case PT_TLS: {
++            Tls t;
++            t.vaddr = h.vaddr;
++            t.filesz = h.filesz;
++            t.memsz = h.memsz;
++            t.align = h.align;
++            m.tls = t;
++            break;
++        }
++        case PT_SCE_PROCPARAM:
++            m.proc_param = h.vaddr;
++            m.proc_param_size = h.memsz;
++            break;
++        default:
++            break;
++        }
++    }
++    // The TLS initialisation image is part of a loaded segment.
++    if (m.tls) {
++        for (const Segment& s : m.segments) {
++            if (s.vaddr <= m.tls->vaddr && m.tls->vaddr + m.tls->filesz <= s.vaddr + s.data.size()) {
++                const auto at = s.data.begin() + (m.tls->vaddr - s.vaddr);
++                m.tls->image.assign(at, at + m.tls->filesz);
++            }
++        }
++    }
++    if (dynamic.empty() || dynlib.empty()) {
++        error = path + ": no dynamic tables";
++        return std::nullopt;
++    }
++
++    std::multimap<int64_t, uint64_t> tags;
++    for (uint64_t at = 0; at + 16 <= dynamic.size(); at += 16) {
++        int64_t tag = 0;
++        uint64_t value = 0;
++        Get(dynamic, at, tag);
++        Get(dynamic, at + 8, value);
++        if (tag == DT_NULL) break;
++        tags.emplace(tag, value);
++    }
++    auto tag = [&](int64_t t) -> uint64_t {
++        auto it = tags.find(t);
++        return it == tags.end() ? 0 : it->second;
++    };
++    const uint64_t strtab = tag(DT_SCE_STRTAB), strsz = tag(DT_SCE_STRSZ);
++    auto string_at = [&](uint64_t offset) -> std::string {
++        if (offset >= strsz || strtab + offset >= dynlib.size()) return {};
++        const char* begin = reinterpret_cast<const char*>(dynlib.data() + strtab + offset);
++        return std::string(begin, strnlen(begin, dynlib.size() - strtab - offset));
++    };
++
++    m.init = tag(DT_INIT);
++    m.fini = tag(DT_FINI);
++    m.init_array = tag(DT_INIT_ARRAY);
++    m.init_array_size = tag(DT_INIT_ARRAYSZ);
++    if (const uint64_t info = tag(DT_SCE_MODULE_INFO)) m.name = string_at(info & 0xFFFFFFFF);
++    std::map<uint32_t, std::string> import_names, export_names, module_names;
++    auto range = [&](int64_t t, auto&& each) {
++        auto [first, last] = tags.equal_range(t);
++        for (auto it = first; it != last; ++it) each(it->second);
++    };
++    range(DT_SCE_NEEDED_MODULE, [&](uint64_t v) {
++        module_names[uint32_t(v >> 48)] = string_at(v & 0xFFFFFFFF);
++        m.needed_modules.push_back(string_at(v & 0xFFFFFFFF));
++    });
++    range(DT_SCE_IMPORT_LIB, [&](uint64_t v) {
++        Library l{uint16_t(v >> 48), string_at(v & 0xFFFFFFFF)};
++        import_names[l.id] = l.name;
++        m.imports.push_back(l);
++    });
++    range(DT_SCE_EXPORT_LIB, [&](uint64_t v) {
++        Library l{uint16_t(v >> 48), string_at(v & 0xFFFFFFFF)};
++        export_names[l.id] = l.name;
++        m.exports.push_back(l);
++    });
++
++    const uint64_t symtab = tag(DT_SCE_SYMTAB), symsz = tag(DT_SCE_SYMTABSZ);
++    for (uint64_t at = symtab; at + 24 <= symtab + symsz && at + 24 <= dynlib.size(); at += 24) {
++        uint32_t st_name = 0;
++        uint8_t st_info = 0;
++        uint16_t st_shndx = 0;
++        uint64_t st_value = 0;
++        Get(dynlib, at, st_name);
++        Get(dynlib, at + 4, st_info);
++        Get(dynlib, at + 6, st_shndx);
++        Get(dynlib, at + 8, st_value);
++        Symbol s;
++        s.bind = st_info >> 4;
++        s.type = st_info & 0xF;
++        s.defined = st_shndx != 0;
++        s.value = st_value;
++        // "NID#library id#module id"
++        const std::string name = string_at(st_name);
++        const size_t first = name.find('#'), second = name.find('#', first + 1);
++        if (first != std::string::npos && second != std::string::npos) {
++            s.nid = name.substr(0, first);
++            const uint32_t lib = DecodeId(name.substr(first + 1, second - first - 1));
++            const auto& names = s.defined ? export_names : import_names;
++            auto it = names.find(lib);
++            s.library = it == names.end() ? "?" : it->second;
++            auto mod = module_names.find(DecodeId(name.substr(second + 1)));
++            s.module = mod == module_names.end() ? m.name : mod->second;
++        } else {
++            s.nid = name;
++        }
++        m.symbols.push_back(std::move(s));
++    }
++
++    auto read_relocations = [&](uint64_t start, uint64_t size) {
++        for (uint64_t at = start; at + 24 <= start + size && at + 24 <= dynlib.size(); at += 24) {
++            uint64_t offset = 0, info = 0;
++            int64_t addend = 0;
++            Get(dynlib, at, offset);
++            Get(dynlib, at + 8, info);
++            Get(dynlib, at + 16, addend);
++            m.relocations.push_back({offset, uint32_t(info & 0xFFFFFFFF), uint32_t(info >> 32),
++                                     addend});
++        }
++    };
++    read_relocations(tag(DT_SCE_RELA), tag(DT_SCE_RELASZ));
++    read_relocations(tag(DT_SCE_JMPREL), tag(DT_SCE_PLTRELSZ));
++    return m;
++}
++
++}  // namespace rb4
+diff --git a/src/rb4native/loader/ps4_module.h b/src/rb4native/loader/ps4_module.h
+new file mode 100644
+index 00000000..58da76dc
+--- /dev/null
++++ b/src/rb4native/loader/ps4_module.h
+@@ -0,0 +1,79 @@
++// A PlayStation 4 module (eboot.bin or a .prx) as the player's files have it: a fake-signed SELF
++// (or a plain ELF) with Sony's dynamic tables. This reads what a loader needs: the segments to
++// place in memory, the libraries it imports and exports, its symbols and relocations, its TLS
++// block and its entry points. Written from the formats' public descriptions; no code from any
++// emulator.
++
++#pragma once
++
++#include <cstdint>
++#include <optional>
++#include <string>
++#include <vector>
++
++namespace rb4 {
++
++struct Segment {
++    uint32_t type = 0;   // PT_LOAD, PT_SCE_RELRO...
++    uint32_t flags = 0;  // PF_X 1, PF_W 2, PF_R 4
++    uint64_t vaddr = 0;  // relative to the module's base
++    uint64_t memsz = 0;
++    uint64_t align = 0;
++    std::vector<uint8_t> data;  // filesz bytes; the rest of memsz is zeros
++};
++
++struct Library {
++    uint16_t id = 0;
++    std::string name;  // "libkernel", "libSceGnmDriver"...
++};
++
++struct Symbol {
++    std::string nid;       // 11 characters
++    std::string library;   // resolved from the symbol's library id
++    std::string module;
++    uint8_t bind = 0;      // STB_LOCAL 0, GLOBAL 1, WEAK 2
++    uint8_t type = 0;      // STT_NOTYPE 0, OBJECT 1, FUNC 2, TLS 6
++    bool defined = false;  // an export (st_shndx != 0)
++    uint64_t value = 0;    // relative to the base when defined
++};
++
++struct Relocation {
++    uint64_t offset = 0;  // relative to the base
++    uint32_t type = 0;    // R_X86_64_*
++    uint32_t symbol = 0;  // index into symbols
++    int64_t addend = 0;
++};
++
++struct Tls {
++    uint64_t vaddr = 0;
++    uint64_t filesz = 0;
++    uint64_t memsz = 0;
++    uint64_t align = 0;
++    std::vector<uint8_t> image;
++};
++
++struct Module {
++    std::string path;
++    std::string name;     // from DT_SCE_MODULE_INFO
++    bool is_executable = false;
++    uint64_t entry = 0;   // e_entry, relative
++    uint64_t size = 0;    // highest loaded address, page aligned
++    std::vector<Segment> segments;
++    std::vector<Library> imports;
++    std::vector<Library> exports;
++    std::vector<std::string> needed_modules;
++    std::vector<Symbol> symbols;
++    std::vector<Relocation> relocations;  // DT_SCE_RELA, then DT_SCE_JMPREL
++    std::optional<Tls> tls;
++    uint64_t init = 0, fini = 0;                 // DT_INIT, DT_FINI (relative, 0 if none)
++    uint64_t init_array = 0, init_array_size = 0;
++    uint64_t proc_param = 0, proc_param_size = 0;  // PT_SCE_PROCPARAM (executable)
++};
++
++/// Reads a module. On failure returns nullopt and sets `error`.
++std::optional<Module> ReadModule(const std::string& path, std::string& error);
++
++/// The 11-character NID's library id character pair decoding ("A" = 0 ... "-" = 63).
++uint32_t DecodeId(const std::string& text);
++
++}  // namespace rb4
+-- 
+2.43.0
+

@@ -1,0 +1,36 @@
+From 9f802f216f7fff39b16ebf2b61024bf312dc54f3 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sun, 6 Dec 2026 03:58:57 -0500
+Subject: [PATCH] rb4: No console window when the game starts
+
+Link RB4Recomp.exe as a windowed program (main() stays the entry
+point). The install and build tools still write their lines to the pipe
+the launcher gives them, and the log goes to user\log as before.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Jnri5zWEn2N7sPHcLwG3Bc
+---
+ CMakeLists.txt | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 1bdbefb0..0ccb2d40 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -1279,6 +1279,13 @@ elseif (${CMAKE_SYSTEM_NAME} STREQUAL "FreeBSD")
+ endif()
+ 
+ if (WIN32)
++    # A windowed program: no console window when the game starts. main() stays the entry point, and the
++    # launcher still reads the install and build tools' lines through the pipe it gives them.
++    if (MSVC)
++        target_link_options(shadps4 PRIVATE /SUBSYSTEM:WINDOWS /ENTRY:mainCRTStartup)
++    else()
++        target_link_options(shadps4 PRIVATE -Wl,--subsystem,windows -Wl,--entry,mainCRTStartup)
++    endif()
+     target_link_libraries(shadps4 PRIVATE mincore wepoll wbemuuid)
+ 
+     if (MSVC)
+-- 
+2.43.0
+

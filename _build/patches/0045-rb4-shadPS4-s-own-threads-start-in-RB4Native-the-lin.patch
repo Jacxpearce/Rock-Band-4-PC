@@ -1,0 +1,35 @@
+From b8e29a4e311d662a578c0dcbedf80b3fc216b1da Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Mon, 7 Dec 2026 14:10:36 -0500
+Subject: [PATCH] rb4: shadPS4's own threads start in RB4Native (the linker has
+ no modules to copy TLS from)
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Jnri5zWEn2N7sPHcLwG3Bc
+---
+ src/core/libraries/kernel/threads/tcb.cpp | 8 ++++----
+ 1 file changed, 4 insertions(+), 4 deletions(-)
+
+diff --git a/src/core/libraries/kernel/threads/tcb.cpp b/src/core/libraries/kernel/threads/tcb.cpp
+index 0d3bfaf7..1654a6ec 100644
+--- a/src/core/libraries/kernel/threads/tcb.cpp
++++ b/src/core/libraries/kernel/threads/tcb.cpp
+@@ -40,11 +40,11 @@ Core::Tcb* TcbCtor(Pthread* thread, int initial) {
+     dtv_table[0].counter = linker->GenerationCounter();
+     dtv_table[1].counter = num_dtvs;
+ 
+-    // Copy init image of main module.
++    // Copy init image of main module. RB4Native.exe: the linker has no modules (the native
++    // runtime loaded the game and keeps its threads' TLS); shadPS4's own threads need none.
+     auto* module = linker->GetModule(0);
+-    u8* dest = reinterpret_cast<u8*>(addr + static_tls_size - module->tls.offset);
+-
+-    if (module->tls.image_size != 0) {
++    if (module != nullptr && module->tls.image_size != 0) {
++        u8* dest = reinterpret_cast<u8*>(addr + static_tls_size - module->tls.offset);
+         if (module->tls.image_virtual_addr != 0) {
+             const u8* src = reinterpret_cast<const u8*>(module->tls.image_virtual_addr);
+             memcpy(dest, src, module->tls.init_image_size);
+-- 
+2.43.0
+

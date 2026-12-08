@@ -1,0 +1,222 @@
+From fc46a3e47bba132936070cf4e0a5d27f0ad107a6 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sun, 6 Dec 2026 05:00:38 -0500
+Subject: [PATCH] Convert Rock Band 3 packages (rb3con) for a PlayStation 4
+ game too
+
+The Convert tab of a game with GAME_PS4_TITLE_ID also takes Rock Band 3
+packages: files that start with CON, LIVE or PIRS, found in a folder or
+added one by one (the file dialog shows all files), named by their
+display name. ForgeTool's con2folder makes each into the same add-on
+folder as a Clone Hero song, in RB4 Conversions.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Jnri5zWEn2N7sPHcLwG3Bc
+---
+ convert.cpp      | 59 +++++++++++++++++++++++++++++++++++++++++++++---
+ convert.h        |  6 +++--
+ page_convert.cpp | 12 ++++++++--
+ texts.cpp        | 13 +++++++----
+ texts.h          |  2 ++
+ 5 files changed, 81 insertions(+), 11 deletions(-)
+
+diff --git a/convert.cpp b/convert.cpp
+index 8b5280d..70ea6f3 100755
+--- a/convert.cpp
++++ b/convert.cpp
+@@ -127,6 +127,49 @@ void AddSng(const fs::path& file, std::vector<ConvertSource>& out) {
+   if (ReadSngHeader(file, source)) out.push_back(std::move(source));
+ }
+ 
++#ifdef GAME_PS4_TITLE_ID
++// A Rock Band 3 package (rb3con): an Xbox 360 STFS file ("CON ", "LIVE" or "PIRS"), named by its display name (UTF-16
++// big-endian at 0x411, usually "Artist - Title"), else its file name.
++bool ReadConHeader(const fs::path& file, ConvertSource& source) {
++  std::ifstream in(file, std::ios::binary);
++  char magic[4];
++  if (!in.read(magic, 4)) return false;
++  if (std::memcmp(magic, "CON ", 4) != 0 && std::memcmp(magic, "LIVE", 4) != 0 &&
++      std::memcmp(magic, "PIRS", 4) != 0) {
++    return false;
++  }
++  unsigned char name[0x80];
++  if (in.seekg(0x411) && in.read(reinterpret_cast<char*>(name), sizeof(name))) {
++    std::string text;
++    for (size_t i = 0; i + 1 < sizeof(name); i += 2) {
++      const unsigned code = unsigned(name[i]) << 8 | name[i + 1];
++      if (code == 0) break;
++      if (code < 0x80) {
++        text += char(code);
++      } else if (code < 0x800) {
++        text += char(0xC0 | (code >> 6));
++        text += char(0x80 | (code & 0x3F));
++      } else {
++        text += char(0xE0 | (code >> 12));
++        text += char(0x80 | ((code >> 6) & 0x3F));
++        text += char(0x80 | (code & 0x3F));
++      }
++    }
++    text = Trim(text);
++    if (!text.empty()) source.title = text;
++  }
++  return true;
++}
++
++void AddCon(const fs::path& file, std::vector<ConvertSource>& out) {
++  ConvertSource source;
++  source.path = file;
++  source.con = true;
++  source.title = Utf8Of(file.filename());
++  if (ReadConHeader(file, source)) out.push_back(std::move(source));
++}
++#endif
++
+ void Search(const fs::path& folder, int depth, std::vector<ConvertSource>& out) {
+   std::error_code ec;
+   if (out.size() >= kMaxSongs) return;
+@@ -148,6 +191,10 @@ void Search(const fs::path& folder, int depth, std::vector<ConvertSource>& out)
+       Search(child, depth + 1, out);
+     } else if (IsSng(child)) {
+       AddSng(child, out);
++#ifdef GAME_PS4_TITLE_ID
++    } else {
++      AddCon(child, out);  // only when it is one
++#endif
+     }
+   }
+ }
+@@ -422,6 +469,10 @@ std::vector<ConvertSource> FindConvertSources(const fs::path& path) {
+       AddSng(path, out);
+     } else if (Lower(Utf8Of(path.filename())) == "song.ini") {
+       AddFolderSong(path.parent_path(), out);
++#ifdef GAME_PS4_TITLE_ID
++    } else {
++      AddCon(path, out);
++#endif
+     }
+   } else if (fs::is_directory(path, ec)) {
+     Search(path, 0, out);
+@@ -510,8 +561,8 @@ fs::path MadeSongFolder(const fs::path& folder) {
+ #ifdef GAME_PS4_TITLE_ID
+ void Conversion::Run(fs::path onyx, fs::path work, fs::path output) { RunForgeTool(onyx, work, output); }
+ 
+-// A PlayStation 4 game: each song made into an add-on folder (sce_sys\param.sfo, songs\<name>\...) by ForgeTool's
+-// ch2folder, made in <user data>\Convert and copied into the songs folder's RB4 Conversions, where the DLC page finds it
++// A PlayStation 4 game: each song (a Clone Hero song or an rb3con) made into an add-on folder (sce_sys\param.sfo,
++// songs\<name>\...) by ForgeTool's ch2folder or con2folder, made in <user data>\Convert and copied into the songs folder's RB4 Conversions, where the DLC page finds it
+ // and the game reads it where it is.
+ void Conversion::RunForgeTool(fs::path forgetool, fs::path work, fs::path output) {
+   const auto start = std::chrono::steady_clock::now();
+@@ -547,7 +598,9 @@ void Conversion::RunForgeTool(fs::path forgetool, fs::path work, fs::path output
+     }
+     std::string error;
+     SetSong(i, SongState::kBuilding);
+-    int code = RunOnyx(forgetool, {source.path, made_in}, {"ch2folder", "@0", "@1"}, log, cancel_, error);
++    // A Clone Hero song with ch2folder, an rb3con with con2folder: the same folder either way.
++    int code = RunOnyx(forgetool, {source.path, made_in}, {source.con ? "con2folder" : "ch2folder", "@0", "@1"}, log,
++                       cancel_, error);
+     const fs::path song = code == 0 ? MadeSongFolder(made_in) : fs::path();
+     if (code == 0 && song.empty()) {
+       code = 1;
+diff --git a/convert.h b/convert.h
+index cbb9656..689dcdf 100755
+--- a/convert.h
++++ b/convert.h
+@@ -26,14 +26,16 @@ namespace launcher {
+ struct ConvertSource {
+   std::filesystem::path path;
+   bool sng = false;
++  // A Rock Band 3 package (an rb3con: an Xbox 360 CON/LIVE file), converted too for a PlayStation 4 game.
++  bool con = false;
+   std::string title;   // UTF-8; the folder's or file's name when the song has none
+   std::string artist;  // UTF-8; may be empty
+   // "Artist - Title", or the title alone.
+   std::string Label() const { return artist.empty() ? title : artist + " - " + title; }
+ };
+ 
+-// The songs at `path`: the folder itself when it has a song.ini, the file when it is a .sng, else every song folder
+-// and .sng file below it (6 folders deep at most, 2000 songs at most). Sorted by their labels.
++// The songs at `path`: the folder itself when it has a song.ini, the file when it is a .sng (or, for a PlayStation 4
++// game, an rb3con), else every song folder and .sng file (and rb3con) below it (6 folders deep at most, 2000 songs at most). Sorted by their labels.
+ std::vector<ConvertSource> FindConvertSources(const std::filesystem::path& path);
+ 
+ // Onyx's program next to the launcher (empty when it is not there).
+diff --git a/page_convert.cpp b/page_convert.cpp
+index c8a687c..e19fafd 100755
+--- a/page_convert.cpp
++++ b/page_convert.cpp
+@@ -82,7 +82,12 @@ void App::BrowseConvertFolder() {
+ }
+ 
+ void App::BrowseConvertFiles() {
++#ifdef GAME_PS4_TITLE_ID
++  // Rock Band 3 packages have no extension of their own (often _rb3con at the end of the name): all files.
++  static const SDL_DialogFileFilter kFilters[] = {{"Clone Hero song or Rock Band 3 package", "*"}};
++#else
+   static const SDL_DialogFileFilter kFilters[] = {{"Clone Hero song (.sng, song.ini)", "sng;ini"}};
++#endif
+   auto* holder = new std::shared_ptr<PathsDialog>(convert_dialog_);
+   SDL_ShowOpenFileDialog(
+       [](void* userdata, const char* const* files, int) {
+@@ -387,7 +392,7 @@ void App::ConvertPage(const ImRect& rect) {
+         draw->PathArcTo(c, Px(8.0f), start, start + 4.7f, 32);
+         draw->PathStroke(col::kAccent, ImDrawFlags_None, Px(2.2f));
+       } else {
+-        Icon icon = source.sng ? Icon::kPackage : Icon::kFolder;
++        Icon icon = source.sng || source.con ? Icon::kPackage : Icon::kFolder;
+         ImU32 color = col::kTextMuted;
+         if (song && song->state == Conversion::SongState::kDone) {
+           icon = Icon::kCheck;
+@@ -403,7 +408,10 @@ void App::ConvertPage(const ImRect& rect) {
+       const float text_y = center_y - (LineHeight(kName) + LineHeight(kSmall)) * 0.5f;
+       DrawLabel(kName, ImVec2(text_x, text_y), col::kText, Ellipsize(kName, source.Label(), text_width));
+       // Its second line: what it is and where (before), or what is being done to it.
+-      std::string line = std::string(source.sng ? t_.convert_kind_sng : t_.convert_kind_folder) + " \xC2\xB7 " +
++      std::string line = std::string(source.con   ? t_.convert_kind_con
++                                     : source.sng ? t_.convert_kind_sng
++                                                  : t_.convert_kind_folder) +
++                         " \xC2\xB7 " +
+                          Utf8Of(source.path);
+       ImU32 color = col::kTextDim;
+       if (song) {
+diff --git a/texts.cpp b/texts.cpp
+index 859aaab..c61ed66 100755
+--- a/texts.cpp
++++ b/texts.cpp
+@@ -4538,11 +4538,16 @@ Texts ForPs4(Texts t) {
+   t.device_drums = "Drum kit connected";
+   t.play_style_guitar = "Guitar";
+   // The Convert tab: Clone Hero songs made into add-on folders by the LibForge fork's ForgeTool (convert.cpp).
+-  t.convert_subtitle = "Make Clone Hero songs into Rock Band 4 songs the game plays.";
+-  t.convert_heading = "Clone Hero to Rock Band 4";
++  t.convert_subtitle = "Make Clone Hero songs and Rock Band 3 customs into Rock Band 4 songs the game plays.";
++  t.convert_heading = "Clone Hero and RB3 to Rock Band 4";
+   t.convert_text =
+-      "Add Clone Hero song folders (with a song.ini) or .sng files. ForgeTool makes each into a Rock Band 4 add-on in "
+-      "the RB4 Conversions folder of your songs folder, where the game finds it.";
++      "Add Clone Hero song folders (with a song.ini), .sng files or Rock Band 3 packages (rb3con). ForgeTool makes "
++      "each into a Rock Band 4 add-on in the RB4 Conversions folder of your songs folder, where the game finds it.";
++  t.convert_add_files = "Add files…";
++  t.convert_empty_text =
++      "Add a song folder, a folder of songs, .sng files or rb3con files, or drop them on this window.";
++  t.convert_none_found = "No Clone Hero songs or Rock Band 3 packages in %s.";
++  t.convert_kind_con = "Rock Band 3 package";
+   t.convert_output = "The songs go to";
+   t.convert_no_dlc_folder =
+       "Choose your songs folder on the DLC tab first: the converted songs go to its RB4 Conversions folder.";
+diff --git a/texts.h b/texts.h
+index f5af8a7..6a4bb77 100755
+--- a/texts.h
++++ b/texts.h
+@@ -959,6 +959,8 @@ struct Texts {
+   const char* group_glyphs;
+   const char* glyphs_intro;
+   const char* glyphs_note;
++  // The Convert tab of a PlayStation 4 game: a Rock Band 3 package (rb3con) in the list.
++  const char* convert_kind_con;
+ };
+ 
+ // The Windows display language as an XLanguage id, like the SDK's user_language: 1 English, 3 German,
+-- 
+2.43.0
+

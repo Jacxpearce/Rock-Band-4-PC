@@ -1,0 +1,363 @@
+From 68d1c72d0235bf2de415866e9e2e0b1ca169f150 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sun, 6 Dec 2026 13:30:03 -0500
+Subject: [PATCH] Install a PlayStation 4 game's add-on packages from the DLC
+ tab
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+For a game with GAME_PS4_TITLE_ID, the songs folder card has Install
+add-on packages…: the .pkg files chosen (several at once) or dropped on
+the tab are read (this game's add-ons only, by the content ID in their
+header), and those not installed yet are installed one after another by
+the game's --install_addon tool mode into addcont\<title ID>\<label>,
+where they show under Installed with the game. The card says what it is
+installing and what it did; both lists are read again afterwards.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Jnri5zWEn2N7sPHcLwG3Bc
+---
+ app.cpp      |  13 ++++++
+ app.h        |   6 +++
+ dlc.cpp      |  56 ++++++++++++++++++++++--
+ page_dlc.cpp | 118 +++++++++++++++++++++++++++++++++++++++++++++++++++
+ texts.cpp    |   7 +++
+ texts.h      |   8 ++++
+ 6 files changed, 205 insertions(+), 3 deletions(-)
+
+diff --git a/app.cpp b/app.cpp
+index 9b61481..737c51a 100755
+--- a/app.cpp
++++ b/app.cpp
+@@ -16,6 +16,7 @@
+ #endif
+ 
+ #include <algorithm>
++#include <cctype>
+ #include <chrono>
+ #include <cstdio>
+ #include <cstdlib>
+@@ -848,7 +849,19 @@ bool App::OnEvent(const SDL_Event& event) {
+       // A folder dropped on the DLC page: the DLC folder (kFolder), or searched for packages to install (kInstall).
+       if (!installing_ && page_ == Page::kDlc && event.drop.data) {
+         if constexpr (game::kDlcMode == game::DlcMode::kFolder) {
++#ifdef GAME_PS4_TITLE_ID
++          // A PlayStation 4 add-on package dropped: installed (a folder is still the songs folder).
++          std::string dropped = event.drop.data;
++          std::string ext = dropped.size() > 4 ? dropped.substr(dropped.size() - 4) : "";
++          for (char& c : ext) c = char(std::tolower(static_cast<unsigned char>(c)));
++          if (ext == ".pkg") {
++            InstallDlcPackages({dropped});
++          } else {
++            ChooseDlcLibrary(dropped);
++          }
++#else
+           ChooseDlcLibrary(event.drop.data);
++#endif
+         } else {
+           SearchDlc(event.drop.data);
+         }
+diff --git a/app.h b/app.h
+index 9160912..d81791f 100755
+--- a/app.h
++++ b/app.h
+@@ -547,6 +547,12 @@ class App {
+   // The DLC page (dlc.h), in the game's mode (game::kDlcMode); the folder dialog, or a folder dropped on the window.
+   // Both modes list the packages extracted into the game's content folder (ListDlc), each on or off.
+   void BrowseDlc();
++  // A PlayStation 4 game's DLC tab (kFolder): add-on packages (.pkg) chosen or dropped, installed into the game's addcont
++  // folder by the port (DlcInstall), the result under the folder.
++  void BrowseDlcPackages();
++  void InstallDlcPackages(std::vector<std::string> paths);
++  std::shared_ptr<DialogResult> dlc_pkg_dialog_ = std::make_shared<DialogResult>();
++  std::string dlc_install_note_;
+   void ListDlc();
+   void PollDlc();
+   // kFolder (page_dlc.cpp): the player's DLC folder, its packages read by the game where they are, each on or off; and
+diff --git a/dlc.cpp b/dlc.cpp
+index fadf786..c893e9f 100755
+--- a/dlc.cpp
++++ b/dlc.cpp
+@@ -87,8 +87,35 @@ bool IsPackage(const uint8_t* magic) {
+   return !std::memcmp(magic, "LIVE", 4) || !std::memcmp(magic, "PIRS", 4) || !std::memcmp(magic, "CON ", 4);
+ }
+ 
++#ifdef GAME_PS4_TITLE_ID
++// A PlayStation 4 package (.pkg, "\x7F" "CNT"): one of this game's add-ons when its content ID, at 0x40
++// ("UP8802-CUSA02084_00-<label>"), names the game. It installs to the DLC folder's <label> (the port's
++// --install_addon, which checks that it is an add-on); its size stands for its content's.
++bool ReadPs4AddonPackage(const std::filesystem::path& path, DlcPackage& out) {
++  std::error_code ec;
++  std::wstring ext = path.extension().wstring();
++  for (wchar_t& c : ext) c = wchar_t(std::towlower(c));
++  if (ext != L".pkg" || !std::filesystem::is_regular_file(path, ec)) return false;
++  std::ifstream file(path, std::ios::binary);
++  char header[0x64] = {};
++  if (!file.read(header, sizeof(header)) || std::memcmp(header, "\x7F" "CNT", 4) != 0) return false;
++  std::string content_id(header + 0x40, strnlen(header + 0x40, 0x24));
++  if (content_id.size() <= 20 || content_id.compare(7, 9, GAME_PS4_TITLE_ID) != 0) return false;
++  out.path = path;
++  out.file_name = content_id.substr(20);
++  out.display_name = out.file_name;
++  out.title_name = "Rock Band 4";
++  out.content_type = 2;  // downloadable content: IsDlc
++  out.content_size = std::filesystem::file_size(path, ec);
++  return true;
++}
++#endif
++
+ // kInstall: a package's header, for FindDlcPackages.
+ bool ReadPackage(const std::filesystem::path& path, DlcPackage& out) {
++#ifdef GAME_PS4_TITLE_ID
++  return ReadPs4AddonPackage(path, out);
++#endif
+   std::error_code ec;
+   if (!std::filesystem::is_regular_file(path, ec) || std::filesystem::file_size(path, ec) < kHeaderBytes) {
+     return false;
+@@ -1031,8 +1058,13 @@ std::vector<DlcPackage> FindDlcPackages(const std::filesystem::path& path, const
+   std::filesystem::path installed = DlcFolder(exe_dir);
+   std::filesystem::path disabled = DisabledDlcFolder(exe_dir);
+   for (DlcPackage& p : result) {
++#ifdef GAME_PS4_TITLE_ID
++    // A PlayStation 4 add-on is installed in its label's folder.
++    p.installed = std::filesystem::exists(installed / WideFromUtf8(p.file_name) / "sce_sys" / "param.sfo", ec);
++#else
+     p.installed = std::filesystem::is_directory(installed / p.path.filename(), ec) ||
+                   std::filesystem::is_directory(disabled / p.path.filename(), ec);
++#endif
+   }
+   std::sort(result.begin(), result.end(),
+             [](const DlcPackage& a, const DlcPackage& b) { return a.display_name < b.display_name; });
+@@ -1085,10 +1117,25 @@ void DlcInstall::Run(std::filesystem::path exe_dir, std::vector<DlcPackage> pack
+       progress_.current = package.display_name;
+       progress_.done = base;
+     }
++#ifdef GAME_PS4_TITLE_ID
++    // A PlayStation 4 add-on: the port's --install_addon extracts it into the DLC folder's <label>, its param.sfo
++    // written last: its presence afterwards is the success.
++    std::wstring folder = WideFromUtf8(package.file_name);
++    std::filesystem::path header = dlc_folder / folder / "sce_sys" / "param.sfo";
++    std::error_code ec;
++    std::filesystem::create_directories(dlc_folder, ec);
++    const std::string install_arg = "--install_addon=" + package.path.string();
++    const std::string to_arg = "--extract_game_package_to=" + dlc_folder.string();
++    const std::wstring install_args = L"\"--install_addon=" + package.path.wstring() +
++                                      L"\" \"--extract_game_package_to=" + dlc_folder.wstring() + L"\"";
++#else
+     std::wstring folder = package.path.filename().wstring();
+     std::filesystem::path header = HeaderPath(exe_dir, folder);
+     std::error_code ec;
+     std::filesystem::remove(header, ec);  // written last: its presence afterwards is the success
++    const std::string install_arg = "--install_content=" + package.path.string();
++    const std::wstring install_args = L"\"--install_content=" + package.path.wstring() + L"\"";
++#endif
+ #ifndef _WIN32
+     bool ok = false;
+     {
+@@ -1096,7 +1143,11 @@ void DlcInstall::Run(std::filesystem::path exe_dir, std::vector<DlcPackage> pack
+       posix::Child::Options options;
+       options.folder = exe_dir;
+       options.quiet = true;
+-      if (child.Start(game, {"--install_content=" + package.path.string()}, options)) {
++#ifdef GAME_PS4_TITLE_ID
++      if (child.Start(game, {install_arg, to_arg}, options)) {
++#else
++      if (child.Start(game, {install_arg}, options)) {
++#endif
+         // As on Windows: the folder grows towards the package's content size; 30 minutes at most.
+         auto deadline = std::chrono::steady_clock::now() + std::chrono::minutes(30);
+         while (!child.Wait(250)) {
+@@ -1112,8 +1163,7 @@ void DlcInstall::Run(std::filesystem::path exe_dir, std::vector<DlcPackage> pack
+       }
+     }
+ #else
+-    std::wstring command_line =
+-        L"\"" + game.wstring() + L"\" \"--install_content=" + package.path.wstring() + L"\"";
++    std::wstring command_line = L"\"" + game.wstring() + L"\" " + install_args;
+     STARTUPINFOW startup = {sizeof(startup)};
+     PROCESS_INFORMATION process = {};
+     bool ok = false;
+diff --git a/page_dlc.cpp b/page_dlc.cpp
+index bfa2b05..a9227ce 100755
+--- a/page_dlc.cpp
++++ b/page_dlc.cpp
+@@ -107,6 +107,44 @@ void App::BrowseDlc() {
+       holder, window_, nullptr, false);
+ }
+ 
++void App::BrowseDlcPackages() {
++  // Several at once: their paths, one per line.
++  auto* holder = new std::shared_ptr<DialogResult>(dlc_pkg_dialog_);
++  static const SDL_DialogFileFilter kFilters[] = {{"PlayStation 4 package (.pkg)", "pkg"}};
++  SDL_ShowOpenFileDialog(
++      [](void* userdata, const char* const* files, int) {
++        auto* result = static_cast<std::shared_ptr<DialogResult>*>(userdata);
++        if (files && files[0]) {
++          std::string joined;
++          for (int i = 0; files[i]; ++i) {
++            joined += files[i];
++            joined += '\n';
++          }
++          std::lock_guard lock((*result)->mutex);
++          (*result)->path = joined;
++        }
++        delete result;
++      },
++      holder, window_, kFilters, 1, nullptr, true);
++}
++
++void App::InstallDlcPackages(std::vector<std::string> paths) {
++  if (dlc_search_.valid() || dlc_install_.Get().state == DlcInstall::State::kRunning) {
++    return;
++  }
++  dlc_install_note_.clear();
++  dlc_install_.Reset();
++  std::filesystem::path exe_dir = exe_dir_;
++  dlc_search_ = std::async(std::launch::async, [paths, exe_dir] {
++    std::vector<DlcPackage> found;
++    for (const std::string& path : paths) {
++      auto some = FindDlcPackages(std::filesystem::path(Wide(path)), exe_dir);
++      found.insert(found.end(), some.begin(), some.end());
++    }
++    return found;
++  });
++}
++
+ void App::ChooseDlcLibrary(const std::string& path) {
+   std::filesystem::path folder(Wide(path));
+   std::error_code ec;
+@@ -170,6 +208,56 @@ void App::PollDlcFolder() {
+       ChooseDlcLibrary(*chosen);
+     }
+   }
++#ifdef GAME_PS4_TITLE_ID
++  // Add-on packages chosen: found (this game's add-ons only), then those not installed yet installed one after another.
++  {
++    std::optional<std::string> chosen;
++    {
++      std::lock_guard lock(dlc_pkg_dialog_->mutex);
++      chosen.swap(dlc_pkg_dialog_->path);
++    }
++    if (chosen) {
++      std::vector<std::string> paths;
++      size_t start = 0;
++      for (size_t end; (end = chosen->find('\n', start)) != std::string::npos; start = end + 1) {
++        if (end > start) paths.push_back(chosen->substr(start, end - start));
++      }
++      InstallDlcPackages(std::move(paths));
++    }
++  }
++  if (dlc_search_.valid() && dlc_search_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
++    std::vector<DlcPackage> found = dlc_search_.get();
++    std::vector<DlcPackage> to_install;
++    size_t already = 0;
++    for (const DlcPackage& package : found) {
++      if (package.installed) {
++        ++already;
++      } else {
++        to_install.push_back(package);
++      }
++    }
++    Log("DLC: %d add-on packages found, %d installed already", int(found.size()), int(already));
++    if (to_install.empty()) {
++      dlc_install_note_ = found.empty() ? t_.dlc_pkg_none : t_.dlc_pkg_all_installed;
++    } else {
++      dlc_install_.Start(exe_dir_, to_install);
++      dlc_refresh_after_install_ = true;
++    }
++  }
++  if (dlc_refresh_after_install_ && dlc_install_.Get().state == DlcInstall::State::kDone) {
++    dlc_refresh_after_install_ = false;
++    DlcInstall::Progress result = dlc_install_.Get();
++    char text[512];
++    std::snprintf(text, sizeof(text), t_.dlc_pkg_installed, int(result.installed));
++    dlc_install_note_ = text;
++    for (const std::string& name : result.failed) {
++      dlc_install_note_ += std::string(" ") + t_.dlc_pkg_failed + " " + name + ".";
++    }
++    Log("DLC: %d add-on packages installed, %d failed", int(result.installed), int(result.failed.size()));
++    ListDlc();
++    ReadDlcLibrary();
++  }
++#endif
+   if (dlc_scan_.valid() && dlc_scan_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+     dlc_library_ = dlc_scan_.get();
+     Log("DLC folder: %s, %d packages, %d for this game", Utf8(dlc_library_->folder.wstring()).c_str(),
+@@ -343,6 +431,36 @@ void App::DlcFolderPage(const ImRect& rect) {
+     // Choose a folder… (the main action while there is none; Change folder… an outline once there is) and the folder in
+     // Explorer (the DLC folder, else the content folder of the extracted).
+     float buttons_y = foot - Px(40.0f) - Px(48.0f);
++#ifdef GAME_PS4_TITLE_ID
++    // Add-on packages (.pkg) installed into the game's addcont folder: the button, and above it what it is doing or did.
++    {
++      const float pkg_y = buttons_y - Px(48.0f) - Px(14.0f);
++      DlcInstall::Progress install = dlc_install_.Get();
++      const bool busy = install.state == DlcInstall::State::kRunning || dlc_search_.valid();
++      std::string line;
++      if (install.state == DlcInstall::State::kRunning) {
++        int percent = install.total ? int(install.done * 100 / install.total) : 0;
++        char text[512];
++        std::snprintf(text, sizeof(text), t_.dlc_pkg_installing, int(install.index + 1), int(install.count),
++                      install.current.c_str(), percent);
++        line = text;
++      } else if (dlc_search_.valid()) {
++        line = t_.dlc_pkg_reading;
++      } else {
++        line = dlc_install_note_;
++      }
++      if (!line.empty()) {
++        Type note_type{Font::kRegular, 14};
++        float h = DrawParagraph(note_type, ImVec2(x, 0), width, 1.4f, col::kTextMuted, line, false);
++        DrawParagraph(note_type, ImVec2(x, pkg_y - h - Px(8.0f)), width, 1.4f, col::kTextMuted, line);
++      }
++      ButtonSpec pkg_spec{ButtonKind::kGhost, Type{Font::kSemiBold, 16}, 48, 20, 12};
++      if (Button("##dlc_install_pkg", ImVec2(x, pkg_y), pkg_spec, t_.dlc_pkg_install, !busy)) {
++        BrowseDlcPackages();
++      }
++      rightmost.push_back(ImGui::GetItemID());
++    }
++#endif
+     ButtonSpec choose_spec{has_folder ? ButtonKind::kGhost : ButtonKind::kPrimary, Type{Font::kSemiBold, 16}, 48, 20, 12};
+     const char* choose_label = has_folder ? t_.dlc_change_folder : t_.dlc_choose_folder;
+     if (Button("##dlc_choose", ImVec2(x, buttons_y), choose_spec, choose_label, !scanning)) {
+diff --git a/texts.cpp b/texts.cpp
+index c61ed66..0e4a266 100755
+--- a/texts.cpp
++++ b/texts.cpp
+@@ -4548,6 +4548,13 @@ Texts ForPs4(Texts t) {
+       "Add a song folder, a folder of songs, .sng files or rb3con files, or drop them on this window.";
+   t.convert_none_found = "No Clone Hero songs or Rock Band 3 packages in %s.";
+   t.convert_kind_con = "Rock Band 3 package";
++  t.dlc_pkg_install = "Install add-on packages\xE2\x80\xA6";
++  t.dlc_pkg_reading = "Reading the packages\xE2\x80\xA6";
++  t.dlc_pkg_installing = "Installing %d of %d: %s (%d %%)";
++  t.dlc_pkg_installed = "%d add-ons installed.";
++  t.dlc_pkg_failed = "Not installed:";
++  t.dlc_pkg_none = "None of those packages is a Rock Band 4 add-on.";
++  t.dlc_pkg_all_installed = "Those add-ons are installed already.";
+   t.convert_output = "The songs go to";
+   t.convert_no_dlc_folder =
+       "Choose your songs folder on the DLC tab first: the converted songs go to its RB4 Conversions folder.";
+diff --git a/texts.h b/texts.h
+index 6a4bb77..62ea935 100755
+--- a/texts.h
++++ b/texts.h
+@@ -961,6 +961,14 @@ struct Texts {
+   const char* glyphs_note;
+   // The Convert tab of a PlayStation 4 game: a Rock Band 3 package (rb3con) in the list.
+   const char* convert_kind_con;
++  // The DLC tab of a PlayStation 4 game: add-on packages (.pkg) installed into the game's addcont folder.
++  const char* dlc_pkg_install;        // the button
++  const char* dlc_pkg_reading;        // while the packages are read
++  const char* dlc_pkg_installing;     // %d of %d, the add-on's name, its percent
++  const char* dlc_pkg_installed;      // %d add-ons installed
++  const char* dlc_pkg_failed;         // followed by an add-on's name
++  const char* dlc_pkg_none;           // none of the packages is one of this game's add-ons
++  const char* dlc_pkg_all_installed;  // all of them are installed already
+ };
+ 
+ // The Windows display language as an XLanguage id, like the SDK's user_language: 1 English, 3 German,
+-- 
+2.43.0
+

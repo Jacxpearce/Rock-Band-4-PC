@@ -1,0 +1,30 @@
+From 7b4e5e43b0fe230bd094cb2aec4b2cc97ac409cf Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 5 Dec 2026 22:50:49 -0500
+Subject: [PATCH 3/3] Explain when a PlayStation 4 game's code could not be built
+ at install
+
+The game's executable builds the game's code for the PC as the last step of installing it, and
+reports a failure as "error build <why>".
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Jnri5zWEn2N7sPHcLwG3Bc
+---
+ install.cpp | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/install.cpp b/install.cpp
+index 30749e1..0107e72 100755
+--- a/install.cpp
++++ b/install.cpp
+@@ -495,6 +495,7 @@ void Extraction::RunPackage(const std::filesystem::path& package, const std::fil
+         : error_kind == "nobase"       ? "The game's own package is not in the same folder as the update."
+         : error_kind == "otherversion" ? "This is another version of the game. Install its update too."
+         : error_kind == "noexecutable" ? "The folder has no eboot.bin."
++        : error_kind == "build"        ? "The game's code could not be built for this PC."
+         : error_kind == "write"        ? "A file could not be written (is the disk full?)."
+         : error_kind == "open"         ? "The package could not be read (damaged or incomplete?)."
+                                        : "The game executable could not install the package.";
+-- 
+2.43.0
+

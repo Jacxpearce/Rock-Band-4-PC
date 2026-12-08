@@ -1,0 +1,214 @@
+From 14f9cc6c40dbf4d341c3ddc5710f462b15946efd Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sun, 6 Dec 2026 04:53:04 -0500
+Subject: [PATCH] Convert Clone Hero songs for a PlayStation 4 game with
+ ForgeTool
+
+For a game with GAME_PS4_TITLE_ID the Convert tab runs the LibForge
+fork's ForgeTool (forgetool\ForgeTool.exe next to the launcher) once
+per song: ch2folder makes it a Rock Band 4 add-on folder (sce_sys\
+param.sfo, songs\<name>\...), copied as .part into RB4 Conversions in
+the songs folder, where the DLC page lists it and the game reads it in
+place. A song converted again replaces its folder. The page's texts
+speak of ForgeTool and Rock Band 4; Onyx's conversion stays for the
+Xbox 360 games.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Jnri5zWEn2N7sPHcLwG3Bc
+---
+ convert.cpp | 117 ++++++++++++++++++++++++++++++++++++++++++++++++++++
+ convert.h   |   9 ++++
+ texts.cpp   |  13 ++++++
+ 3 files changed, 139 insertions(+)
+
+diff --git a/convert.cpp b/convert.cpp
+index 1f5ffe7..8b5280d 100755
+--- a/convert.cpp
++++ b/convert.cpp
+@@ -433,6 +433,13 @@ std::vector<ConvertSource> FindConvertSources(const fs::path& path) {
+ 
+ fs::path OnyxProgram(const fs::path& exe_dir) {
+   std::error_code ec;
++#ifdef GAME_PS4_TITLE_ID
++  // A PlayStation 4 game: the LibForge fork's ForgeTool (forgetool\ForgeTool.exe, a .NET Framework program).
++  {
++    fs::path program = exe_dir / "forgetool" / "ForgeTool.exe";
++    return fs::is_regular_file(program, ec) ? program : fs::path();
++  }
++#endif
+ #ifdef _WIN32
+   for (const char* name : {"onyx/onyx.exe", "onyx/onyx-cli.exe"}) {
+ #else
+@@ -485,7 +492,117 @@ void Conversion::SetSong(size_t index, SongState state, const std::string& outpu
+   if (!error.empty()) song.error = error;
+ }
+ 
++#ifdef GAME_PS4_TITLE_ID
++namespace {
++
++// The song folder ForgeTool made in `folder`: the one with sce_sys\param.sfo.
++fs::path MadeSongFolder(const fs::path& folder) {
++  std::error_code ec;
++  for (const auto& entry : fs::directory_iterator(folder, ec)) {
++    if (entry.is_directory(ec) && fs::is_regular_file(entry.path() / "sce_sys" / "param.sfo", ec)) return entry.path();
++  }
++  return {};
++}
++
++}  // namespace
++#endif
++
++#ifdef GAME_PS4_TITLE_ID
++void Conversion::Run(fs::path onyx, fs::path work, fs::path output) { RunForgeTool(onyx, work, output); }
++
++// A PlayStation 4 game: each song made into an add-on folder (sce_sys\param.sfo, songs\<name>\...) by ForgeTool's
++// ch2folder, made in <user data>\Convert and copied into the songs folder's RB4 Conversions, where the DLC page finds it
++// and the game reads it where it is.
++void Conversion::RunForgeTool(fs::path forgetool, fs::path work, fs::path output) {
++  const auto start = std::chrono::steady_clock::now();
++  std::error_code ec;
++  fs::create_directories(output, ec);
++  size_t count;
++  {
++    std::lock_guard lock(mutex_);
++    count = progress_.songs.size();
++  }
++  Log("convert: %d songs with %s, into %s", int(count), Utf8Of(forgetool).c_str(), Utf8Of(output).c_str());
++  int made = 0;
++  for (size_t i = 0; i < count; ++i) {
++    ConvertSource source;
++    {
++      std::lock_guard lock(mutex_);
++      source = progress_.songs[i].source;
++    }
++    if (cancel_) {
++      SetSong(i, SongState::kSkipped);
++      continue;
++    }
++    const auto song_start = std::chrono::steady_clock::now();
++    const fs::path folder = work / std::to_string(i);
++    fs::remove_all(folder, ec);
++    fs::create_directories(folder, ec);
++    const fs::path log = folder / "forgetool.log";
++    const fs::path made_in = folder / "out";
++    fs::create_directories(made_in, ec);
++    {
++      std::lock_guard lock(mutex_);
++      progress_.log = log;
++    }
++    std::string error;
++    SetSong(i, SongState::kBuilding);
++    int code = RunOnyx(forgetool, {source.path, made_in}, {"ch2folder", "@0", "@1"}, log, cancel_, error);
++    const fs::path song = code == 0 ? MadeSongFolder(made_in) : fs::path();
++    if (code == 0 && song.empty()) {
++      code = 1;
++      error = "ForgeTool made no song folder";
++    }
++    if (cancel_) {
++      Log("convert: %s: stopped", source.Label().c_str());
++      SetSong(i, SongState::kSkipped);
++      fs::remove_all(folder, ec);
++      continue;
++    }
++    if (code != 0) {
++      if (error.empty()) error = ErrorFromLog(log);
++      Log("convert: %s: failed (%d): %s (ForgeTool's output: %s)", source.Label().c_str(), code, error.c_str(),
++          Utf8Of(log).c_str());
++      SetSong(i, SongState::kFailed, {}, error);
++      continue;
++    }
++    // Copied as <name>.part first, so that the DLC page never reads a song half written; a song converted again
++    // replaces its earlier folder.
++    const std::string name = Utf8Of(song.filename());
++    const fs::path target = output / song.filename();
++    fs::path part = target;
++    part += ".part";
++    fs::remove_all(part, ec);
++    fs::copy(song, part, fs::copy_options::recursive, ec);
++    if (!ec) {
++      fs::remove_all(target, ec);
++      fs::rename(part, target, ec);
++    }
++    if (ec) {
++      std::error_code ignored;
++      fs::remove_all(part, ignored);
++      Log("convert: %s: the song could not be written to %s: %s", source.Label().c_str(), Utf8Of(target).c_str(),
++          ec.message().c_str());
++      SetSong(i, SongState::kFailed, {}, "it could not be written to the RB4 Conversions folder: " + ec.message());
++      continue;
++    }
++    fs::remove_all(folder, ec);
++    ++made;
++    Log("convert: %s -> %s in %.1f s", source.Label().c_str(), name.c_str(),
++        std::chrono::duration<double>(std::chrono::steady_clock::now() - song_start).count());
++    SetSong(i, SongState::kDone, name);
++  }
++  std::lock_guard lock(mutex_);
++  progress_.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
++  progress_.state = cancel_ ? State::kCancelled : State::kDone;
++  Log("convert: %d of %d made in %.1f s%s", made, int(count), progress_.seconds, cancel_ ? " (stopped)" : "");
++}
++
++// Onyx's conversion (below) is the Xbox 360 games'; kept compiled for them.
++void Conversion::RunOnyxSongs(fs::path onyx, fs::path work, fs::path output) {
++#else
+ void Conversion::Run(fs::path onyx, fs::path work, fs::path output) {
++#endif
+   const auto start = std::chrono::steady_clock::now();
+   std::error_code ec;
+   fs::create_directories(output, ec);
+diff --git a/convert.h b/convert.h
+index 7915dce..cbb9656 100755
+--- a/convert.h
++++ b/convert.h
+@@ -41,7 +41,12 @@ std::filesystem::path OnyxProgram(const std::filesystem::path& exe_dir);
+ 
+ // Where the packages go: <DLC folder>\RB3-Blitz Conversions.
+ inline std::filesystem::path ConversionsFolder(const std::filesystem::path& dlc_folder) {
++#ifdef GAME_PS4_TITLE_ID
++  // A PlayStation 4 game: ForgeTool's add-on folders, which the DLC page and the game read where they are.
++  return dlc_folder / "RB4 Conversions";
++#else
+   return dlc_folder / "RB3-Blitz Conversions";
++#endif
+ }
+ 
+ // The conversion of a list of songs, one after the other on a thread of its own.
+@@ -78,6 +83,10 @@ class Conversion {
+ 
+  private:
+   void Run(std::filesystem::path onyx, std::filesystem::path work, std::filesystem::path output);
++#ifdef GAME_PS4_TITLE_ID
++  void RunForgeTool(std::filesystem::path forgetool, std::filesystem::path work, std::filesystem::path output);
++  void RunOnyxSongs(std::filesystem::path onyx, std::filesystem::path work, std::filesystem::path output);
++#endif
+   void SetSong(size_t index, SongState state, const std::string& output = {}, const std::string& error = {});
+ 
+   mutable std::mutex mutex_;
+diff --git a/texts.cpp b/texts.cpp
+index 9b899b7..859aaab 100755
+--- a/texts.cpp
++++ b/texts.cpp
+@@ -4537,6 +4537,19 @@ Texts ForPs4(Texts t) {
+   t.device_guitar = "Guitar connected";
+   t.device_drums = "Drum kit connected";
+   t.play_style_guitar = "Guitar";
++  // The Convert tab: Clone Hero songs made into add-on folders by the LibForge fork's ForgeTool (convert.cpp).
++  t.convert_subtitle = "Make Clone Hero songs into Rock Band 4 songs the game plays.";
++  t.convert_heading = "Clone Hero to Rock Band 4";
++  t.convert_text =
++      "Add Clone Hero song folders (with a song.ini) or .sng files. ForgeTool makes each into a Rock Band 4 add-on in "
++      "the RB4 Conversions folder of your songs folder, where the game finds it.";
++  t.convert_output = "The songs go to";
++  t.convert_no_dlc_folder =
++      "Choose your songs folder on the DLC tab first: the converted songs go to its RB4 Conversions folder.";
++  t.convert_no_onyx =
++      "ForgeTool is missing: it belongs in the forgetool folder next to the launcher (the build script puts it there).";
++  t.convert_open_folder = "Open the RB4 Conversions folder";
++  t.convert_building = "Making the Rock Band 4 song (audio takes a minute or two)…";
+   // The Achievements tab shows the game's trophies (achievements.cpp, LoadTrophies).
+   t.nav_achievements = "Trophies";
+   t.achievements_title = "Trophies";
+-- 
+2.43.0
+

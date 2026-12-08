@@ -1,0 +1,172 @@
+// Rock Band 4's launcher profile: everything RecompLauncher (recomp_launcher\, the same code for every game) knows
+// about this game. game.cpp has the game's own texts, palette.h its colors, art\background.svg its art. Made from
+// Rock Band Blitz's profile (the same author's RBBNXR); the field meanings are in recomp_launcher\game_types.h.
+// The game runs in RB4Recomp.exe, this project's build of the shadPS4 emulator (GPL-2.0-or-later), from the
+// player's own PlayStation 4 packages; the launcher's PS4 support is GAME_PS4_TITLE_ID (src\project.h).
+
+#pragma once
+
+#include <array>
+#include <cstdint>
+#include <vector>
+
+#include "game_types.h"
+#include "project.h"
+#include "version.h"
+
+namespace launcher::game {
+
+// --- Names ---
+
+inline constexpr const char* kName = GAME_TITLE;
+inline constexpr const char* kRecompExecutable = GAME_EXE;
+inline constexpr const char* kLauncherExecutable = GAME_LAUNCHER GAME_EXE_SUFFIX;
+// Play runs the game's own code natively (RB4Native.exe: the native runtime with shadPS4's renderer) when it is
+// there and the install left the game's code in game_code\ (the player's own copy, moved there by RB4Recomp.exe's
+// installer); otherwise RB4Recomp.exe, which also installs the game. Windows only.
+inline constexpr const char* kNativeExecutable = "RB4Native.exe";
+inline constexpr const char* kNativeCodeCheck = "game_code/eboot.bin";
+inline constexpr const char* kLauncherName = GAME_LAUNCHER;
+inline constexpr const char* kConfigFile = GAME_CONFIG;
+inline constexpr const char* kOptionsFile = GAME_OPTIONS;
+// User data when the folder next to RB4Recomp.exe cannot be written: Documents\rb4.
+inline constexpr const char* kDocumentsFolder = "rb4";
+inline constexpr const char* kVersion = RECOMP_VERSION_STR;
+
+// --- The look ---
+
+inline constexpr const char* kArtKicker = "";
+inline constexpr const char* kArtTitle = "Rock Band 4";
+// The header's mark (24-unit box, stroked): a two-lane track running into the distance, a lightning bolt over it.
+// The header's mark (24-unit box, stroked): a guitar neck with five frets and a pick.
+inline constexpr const char* kBrandIcon =
+    "<path d='M8 21L16 3'/><path d='M9.5 17.5l3 1.3M11 14l3 1.3M12.5 10.5l3 1.3M14 7l3 1.3'/>"
+    "<path d='M4 8c0-2 2-3 3.5-3S10 6 9 8.5 6 12 5.2 11 4 9.5 4 8z'/>";
+inline constexpr const char* kBrandTitle = "";
+inline constexpr const char* kBrandSubtitle = "Rock Band 4";
+// The art's point kept in view in a window of another shape: the track's vanishing point, right of center.
+inline constexpr float kArtFocusX = 0.72f;
+inline constexpr float kArtFocusY = 0.4f;
+inline constexpr bool kBrandRound = false;
+inline constexpr bool kUppercaseTitles = false;
+
+// --- The game files ---
+
+// The player's PlayStation 4 packages (the game 1.00, its update 2.21 and the Rivals Expansion Pack, fake packages
+// of their own copy) or a dump, installed by RB4Recomp.exe into assets\ (eboot.bin last) and addcont\ beside it.
+// The Xbox fields stay for the common code: no title ID or executable CRC (the executable checks the game itself).
+inline constexpr const char* kDiscExecutable = GAME_XEX;
+// The profiles' store keys a game by a 32-bit title ID (profile_store.h): Rock Band 4's own, made from its PS4 title ID
+// CUSA02084 ("C5A" for CUSA, then 02084), never an Xbox one (those start with a publisher's two letters, 0x41-0x5A).
+inline constexpr uint32_t kTitleId = 0xC5A02084;
+inline constexpr uint32_t kExecutableCrc32 = 0;
+inline constexpr const char* kRegion = "USA, 2.21";
+inline constexpr uint64_t kInstalledBytes = 24000000000;
+inline constexpr int kFrameWidth = GAME_FRAME_WIDTH;
+inline constexpr int kFrameHeight = GAME_FRAME_HEIGHT;
+
+// --- Updates: none (no public releases) ---
+
+inline constexpr const char* kReleasesApi = "";
+inline constexpr const char* kReleasesPage = "";
+
+// --- Graphics ---
+
+// The emulator's renderer: no NativeXRenderer, so no renderer cards, upscalers or pipeline compiling here.
+inline constexpr bool kHasNativeXRenderer = false;
+inline constexpr bool kNativeXRendererDefault = false;
+inline constexpr bool kHasDlaa = false;
+inline constexpr bool kShadowQuality = false;
+
+// The frame rate row (Display, Smoothness): rb4_frame_rate, the PS4's vertical blank rate that the game presents on
+// (src/rb4/launcher_mode.cpp in the emulator). 60 as on the console; above it, rates the monitor reaches. The game
+// times songs by their audio, so a higher rate only draws more often.
+inline constexpr const char* kFrameRateCvar = "rb4_frame_rate";
+inline constexpr bool kFrameRateIsBool = false;
+inline constexpr std::array<FrameRate, 8> kFrameRates{
+    {{60, 60}, {75, 75}, {90, 90}, {120, 120}, {144, 144}, {160, 160}, {165, 165}, {240, 240}}};
+inline constexpr int kFrameRateDefault = 60;
+
+// No MSAA switch and no ultrawide switch of the game's own.
+inline constexpr const char* kNoMsaaCvar = "";
+inline constexpr const char* kMsaaLabel = "";
+inline constexpr const char* kUltrawideCvar = "";
+
+// The game asks for its language itself.
+inline constexpr std::array<Language, 0> kLanguages{};
+
+// No switches or choices of the game's own yet, and no mod packs.
+inline constexpr std::array<Toggle, 0> kToggles{};
+inline constexpr bool kHasModPacks = false;
+// The Convert tab: Clone Hero songs made into Rock Band 4 add-on folders by the LibForge fork's ForgeTool
+// (forgetool\ next to the launcher; convert.h).
+inline constexpr bool kHasConvert = true;
+// Each player's instrument (rb4_player<N>_instrument, read by the emulator's launcher options): the player's
+// controller reported to the game as a controller, a guitar or a drum kit (the Controls tab's Players section).
+inline constexpr std::array<const char*, 3> kInstrumentValues{"controller", "guitar", "drums"};
+// The launcher's button glyphs (Controls > Players > Glyphs; App::UpdateGlyphPictures, glyphs\ next to the launcher,
+// Xelu's free controller prompts, CC0): the controller's own with Automatic. The game keeps the PS4's own prompts.
+inline constexpr std::array<const char*, 6> kGlyphValues{"auto", "original", "xbox_series", "ps5", "steam_deck",
+                                                          "switch"};
+inline constexpr std::array<Choice, 5> kChoices{{
+    {.cvar = "rb4_player1_instrument", .values = kInstrumentValues, .default_value = "controller", .group = ToggleGroup::kControlsGlyphs, .quoted = true},
+    {.cvar = "rb4_player2_instrument", .values = kInstrumentValues, .default_value = "controller", .group = ToggleGroup::kControlsGlyphs, .quoted = true},
+    {.cvar = "rb4_player3_instrument", .values = kInstrumentValues, .default_value = "controller", .group = ToggleGroup::kControlsGlyphs, .quoted = true},
+    {.cvar = "rb4_player4_instrument", .values = kInstrumentValues, .default_value = "controller", .group = ToggleGroup::kControlsGlyphs, .quoted = true},
+    {.cvar = "rb4_launcher_glyphs", .values = kGlyphValues, .default_value = "auto", .group = ToggleGroup::kControlsLauncherGlyphs, .quoted = true},
+}};
+inline constexpr bool kHighwayPreview = false;
+inline constexpr HighwayGallery kHighwayGallery{};
+inline constexpr HighwayAssets kHighwayAssets{};
+
+// --- Downloadable content ---
+
+// The DLC page (kFolder): the player's songs folder, add-on folders (custom songs among them) read where they are
+// (rb4_addons.txt beside the game), and the add-ons installed with the game (addcont\CUSA02084, such as the Rivals
+// Expansion Pack), each on or off. No shader pipeline list (the emulator keeps its own cache).
+inline constexpr bool kHasDlcPage = true;
+inline constexpr DlcMode kDlcMode = DlcMode::kFolder;
+inline constexpr DlcRule kDlcRule{};
+inline constexpr bool kHasPipelineList = false;
+
+// --- Controls: each controller's layout (gamepad_remap, gamepad_device_remap), applied by the emulator to every
+// controller before the game or a guitar reads it (src/rb4/controller_remap.cpp); the players' instruments under
+// Players ---
+
+inline constexpr std::array<KeyDefault, 0> kKeyboardDefaults{};
+inline constexpr const char* kKeyboardTapTarget = "";
+// The whammy bar and tilt calibrated on the Controls tab (gamepad_whammy_calibration, gamepad_tilt_calibration),
+// read by the emulator for a controller that plays a guitar (src/rb4/controller_remap.cpp).
+inline constexpr bool kHasWhammy = true;
+// Rock Band 4 has no walking or camera: the keyboard page lists only its functions, not the other Xbox controls.
+inline constexpr bool kKeyboardOtherControls = false;
+inline constexpr bool kHasMicrophones = false;
+inline constexpr int kMicrophoneGainDefault = 0;
+inline constexpr bool kHasOnline = false;
+
+// The game's functions on the controls pages; empty: the Xbox 360 controls (game.cpp).
+const std::vector<GameControlGroup>& GameControlsFor(uint32_t language);
+
+// --- Texts of the game's own (game.cpp) ---
+
+struct GameTexts {
+  const char* welcome_title;
+  const char* welcome_text;
+  std::array<const char*, kToggles.size() * 2> toggles;
+  std::array<const char*, kToggles.size()> toggle_help{};
+  std::array<const char*, kChoices.size() * 2> choices{};
+  std::array<const char*, kChoices.size()> choice_help{};
+  std::array<std::array<const char*, 6>, kChoices.size()> choice_values{};
+  const char* done_title = nullptr;
+  const char* done_text = nullptr;
+  const char* dlc_where = nullptr;
+  const char* extracting_title = nullptr;
+  const char* extracting_text = nullptr;
+  const char* keyboard_tap_title = nullptr;
+  const char* keyboard_tap_hint = nullptr;
+  const char* part_instrument = nullptr;
+  const char* part_vocals = nullptr;
+};
+const GameTexts& GameTextsFor(uint32_t language);
+
+}  // namespace launcher::game

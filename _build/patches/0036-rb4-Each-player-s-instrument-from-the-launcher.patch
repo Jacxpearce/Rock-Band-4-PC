@@ -1,0 +1,53 @@
+From c236a9e75f7e059b3d01f978d67ceb8316ae1b78 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sun, 6 Dec 2026 15:36:55 -0500
+Subject: [PATCH] rb4: Each player's instrument from the launcher
+
+rb4_player1_instrument .. rb4_player4_instrument in rb4_options.toml
+("controller", "guitar" or "drums", the launcher's Settings > Game)
+set the players' device class at startup, in place of the instrument
+written by hand in user\config.json. The instrument is still read from
+the player's controller.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Jnri5zWEn2N7sPHcLwG3Bc
+---
+ src/rb4/launcher_mode.cpp | 22 ++++++++++++++++++++++
+ 1 file changed, 22 insertions(+)
+
+diff --git a/src/rb4/launcher_mode.cpp b/src/rb4/launcher_mode.cpp
+index 6ebb4ffb..afa4209a 100644
+--- a/src/rb4/launcher_mode.cpp
++++ b/src/rb4/launcher_mode.cpp
+@@ -189,6 +189,28 @@ void ApplyLauncherOptions() {
+     }
+     // Frame rate: the PS4's vertical blank rate, which the game presents on (60 as on the
+     // console). The game times songs by their audio, so above 60 it only draws more often.
++    // Each player's instrument (the launcher's Settings > Game): "controller", "guitar" or "drums",
++    // reported to the game as the player's device class. The instrument is read from the player's
++    // controller (input/instruments.cpp).
++    {
++        auto players = EmulatorSettings.GetPlayers();
++        bool changed = false;
++        for (size_t i = 0; i < players.size() && i < 4; ++i) {
++            const std::string key = "rb4_player" + std::to_string(i + 1) + "_instrument";
++            const auto* value = get(key.c_str());
++            if (!value) {
++                continue;
++            }
++            const int instrument = *value == "guitar" ? 1 : *value == "drums" ? 2 : 0;
++            if (players[i].instrument != instrument) {
++                players[i].instrument = instrument;
++                changed = true;
++            }
++        }
++        if (changed) {
++            EmulatorSettings.SetPlayers(players);
++        }
++    }
+     if (const auto* monitor = get("monitor")) {
+         g_launcher_monitor = std::max(0, std::atoi(monitor->c_str()));
+     }
+-- 
+2.43.0
+

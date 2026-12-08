@@ -1,0 +1,750 @@
+// The Convert tab's work (convert.h): finding Clone Hero songs, and Onyx run for each.
+
+#include "convert.h"
+
+#include <algorithm>
+#include <cctype>
+#include <chrono>
+#include <cstdio>
+#include <cstring>
+#include <fstream>
+#include <map>
+#include <sstream>
+
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
+#include "posix.h"
+#endif
+
+#include "launcher_log.h"
+
+namespace launcher {
+namespace {
+
+namespace fs = std::filesystem;
+
+constexpr int kMaxDepth = 6;
+constexpr size_t kMaxSongs = 2000;
+
+std::string Utf8Of(const fs::path& path) {
+  const std::u8string text = path.u8string();
+  return std::string(text.begin(), text.end());
+}
+
+fs::path PathOf(const std::string& utf8) { return fs::path(std::u8string(utf8.begin(), utf8.end())); }
+
+std::string Lower(std::string text) {
+  for (char& c : text) c = char(std::tolower(static_cast<unsigned char>(c)));
+  return text;
+}
+
+std::string Trim(std::string text) {
+  const char* space = " \t\r\n";
+  size_t first = text.find_first_not_of(space);
+  if (first == std::string::npos) return {};
+  return text.substr(first, text.find_last_not_of(space) - first + 1);
+}
+
+// song.ini's [song] section (Phase Shift's format; "[Song]" in some), its name and artist.
+void ReadSongIni(const fs::path& ini, ConvertSource& source) {
+  std::ifstream in(ini, std::ios::binary);
+  std::string line;
+  bool in_song = false;
+  bool first = true;
+  while (std::getline(in, line)) {
+    if (first && line.rfind("\xEF\xBB\xBF", 0) == 0) line.erase(0, 3);
+    first = false;
+    line = Trim(line);
+    if (line.empty() || line[0] == ';' || line[0] == '#') continue;
+    if (line.front() == '[') {
+      in_song = Lower(line) == "[song]";
+      continue;
+    }
+    if (!in_song) continue;
+    size_t equals = line.find('=');
+    if (equals == std::string::npos) continue;
+    const std::string key = Lower(Trim(line.substr(0, equals)));
+    const std::string value = Trim(line.substr(equals + 1));
+    if (key == "name" && !value.empty()) source.title = value;
+    if (key == "artist") source.artist = value;
+  }
+}
+
+// A .sng file (Clone Hero's SNGPKG): "SNGPKG", its version (u32), a 16-byte mask, then its metadata (u64 length,
+// u64 count, then for each a u32-length key and a u32-length value), all little-endian.
+bool ReadSngHeader(const fs::path& sng, ConvertSource& source) {
+  std::ifstream in(sng, std::ios::binary);
+  char magic[6];
+  if (!in.read(magic, 6) || std::memcmp(magic, "SNGPKG", 6) != 0) return false;
+  in.ignore(4 + 16);
+  auto read_u64 = [&in](uint64_t& value) {
+    unsigned char b[8];
+    if (!in.read(reinterpret_cast<char*>(b), 8)) return false;
+    value = 0;
+    for (int i = 7; i >= 0; --i) value = (value << 8) | b[i];
+    return true;
+  };
+  auto read_text = [&in](std::string& text) {
+    unsigned char b[4];
+    if (!in.read(reinterpret_cast<char*>(b), 4)) return false;
+    uint32_t length = uint32_t(b[0]) | uint32_t(b[1]) << 8 | uint32_t(b[2]) << 16 | uint32_t(b[3]) << 24;
+    if (length > 1 << 20) return false;
+    text.resize(length);
+    return length == 0 || bool(in.read(text.data(), std::streamsize(length)));
+  };
+  uint64_t length = 0, count = 0;
+  if (!read_u64(length) || !read_u64(count) || count > 4096) return true;
+  for (uint64_t i = 0; i < count; ++i) {
+    std::string key, value;
+    if (!read_text(key) || !read_text(value)) break;
+    key = Lower(key);
+    value = Trim(value);
+    if (key == "name" && !value.empty()) source.title = value;
+    if (key == "artist") source.artist = value;
+  }
+  return true;
+}
+
+bool IsSng(const fs::path& path) { return Lower(Utf8Of(path.extension())) == ".sng"; }
+
+void AddFolderSong(const fs::path& folder, std::vector<ConvertSource>& out) {
+  ConvertSource source;
+  source.path = folder;
+  source.title = Utf8Of(folder.filename());
+  ReadSongIni(folder / "song.ini", source);
+  out.push_back(std::move(source));
+}
+
+void AddSng(const fs::path& file, std::vector<ConvertSource>& out) {
+  ConvertSource source;
+  source.path = file;
+  source.sng = true;
+  source.title = Utf8Of(file.stem());
+  if (ReadSngHeader(file, source)) out.push_back(std::move(source));
+}
+
+#ifdef GAME_PS4_TITLE_ID
+// A Rock Band 3 package (rb3con): an Xbox 360 STFS file ("CON ", "LIVE" or "PIRS"), named by its display name (UTF-16
+// big-endian at 0x411, usually "Artist - Title"), else its file name.
+bool ReadConHeader(const fs::path& file, ConvertSource& source) {
+  std::ifstream in(file, std::ios::binary);
+  char magic[4];
+  if (!in.read(magic, 4)) return false;
+  if (std::memcmp(magic, "CON ", 4) != 0 && std::memcmp(magic, "LIVE", 4) != 0 &&
+      std::memcmp(magic, "PIRS", 4) != 0) {
+    return false;
+  }
+  unsigned char name[0x80];
+  if (in.seekg(0x411) && in.read(reinterpret_cast<char*>(name), sizeof(name))) {
+    std::string text;
+    for (size_t i = 0; i + 1 < sizeof(name); i += 2) {
+      const unsigned code = unsigned(name[i]) << 8 | name[i + 1];
+      if (code == 0) break;
+      if (code < 0x80) {
+        text += char(code);
+      } else if (code < 0x800) {
+        text += char(0xC0 | (code >> 6));
+        text += char(0x80 | (code & 0x3F));
+      } else {
+        text += char(0xE0 | (code >> 12));
+        text += char(0x80 | ((code >> 6) & 0x3F));
+        text += char(0x80 | (code & 0x3F));
+      }
+    }
+    text = Trim(text);
+    if (!text.empty()) source.title = text;
+  }
+  return true;
+}
+
+void AddCon(const fs::path& file, std::vector<ConvertSource>& out) {
+  ConvertSource source;
+  source.path = file;
+  source.con = true;
+  source.title = Utf8Of(file.filename());
+  if (ReadConHeader(file, source)) out.push_back(std::move(source));
+}
+#endif
+
+void Search(const fs::path& folder, int depth, std::vector<ConvertSource>& out) {
+  std::error_code ec;
+  if (out.size() >= kMaxSongs) return;
+  if (fs::is_regular_file(folder / "song.ini", ec)) {
+    AddFolderSong(folder, out);
+    return;
+  }
+  if (depth >= kMaxDepth) return;
+  std::vector<fs::path> children;
+  for (fs::directory_iterator it(folder, fs::directory_options::skip_permission_denied, ec), end;
+       !ec && it != end; it.increment(ec)) {
+    children.push_back(it->path());
+  }
+  std::sort(children.begin(), children.end());
+  for (const fs::path& child : children) {
+    if (out.size() >= kMaxSongs) return;
+    std::error_code type_ec;
+    if (fs::is_directory(child, type_ec)) {
+      Search(child, depth + 1, out);
+    } else if (IsSng(child)) {
+      AddSng(child, out);
+#ifdef GAME_PS4_TITLE_ID
+    } else {
+      AddCon(child, out);  // only when it is one
+#endif
+    }
+  }
+}
+
+// The file name of a package: "Artist - Title_rb3con", without the characters Windows refuses in a name, and not one
+// that is in the folder already (" (2)" and on).
+std::string PackageName(const ConvertSource& source, const fs::path& folder) {
+  std::string base;
+  for (char c : source.Label()) {
+    const unsigned char u = static_cast<unsigned char>(c);
+    if (u < 32 || std::strchr("<>:\"/\\|?*", c)) {
+      base += '_';
+    } else {
+      base += c;
+    }
+  }
+  while (!base.empty() && (base.back() == ' ' || base.back() == '.')) base.pop_back();
+  // At most 120 bytes, ended at a whole UTF-8 character.
+  if (base.size() > 120) base.resize(120);
+  while (!base.empty() && (static_cast<unsigned char>(base.back()) & 0xC0) == 0x80) base.pop_back();
+  if (!base.empty() && static_cast<unsigned char>(base.back()) >= 0xC0) base.pop_back();
+  if (base.empty()) base = "song";
+  std::string name = base + "_rb3con";
+  std::error_code ec;
+  for (int n = 2; fs::exists(folder / PathOf(name), ec) && n < 1000; ++n) {
+    name = base + " (" + std::to_string(n) + ")_rb3con";
+  }
+  return name;
+}
+
+// song.yml with a Rock Band 3 target added (its YAML as Onyx writes it: two-space indents, "targets:" at the top
+// level). Magma (Harmonix's tool, inside Onyx; on Linux through Wine) checks the chart and makes its venue when it
+// can; without it Onyx makes the package all the same ("try").
+bool AddRb3Target(const fs::path& yaml, std::string& error) {
+  std::ifstream in(yaml, std::ios::binary);
+  if (!in) {
+    error = "the project has no song.yml";
+    return false;
+  }
+  std::vector<std::string> lines;
+  for (std::string line; std::getline(in, line);) {
+    if (!line.empty() && line.back() == '\r') line.pop_back();
+    lines.push_back(line);
+  }
+  in.close();
+  const std::vector<std::string> target = {"  rb3:", "    game: rb3", "    magma: try"};
+  bool done = false;
+  for (size_t i = 0; i < lines.size() && !done; ++i) {
+    const std::string& line = lines[i];
+    if (line.rfind("targets:", 0) != 0) continue;
+    const std::string rest = Trim(line.substr(8));
+    if (rest.empty()) {
+      // A target named rb3 already (a song made for Rock Band): left as it is.
+      for (size_t k = i + 1; k < lines.size() && (lines[k].empty() || lines[k][0] == ' '); ++k) {
+        if (lines[k] == "  rb3:") return true;
+      }
+      lines.insert(lines.begin() + ptrdiff_t(i) + 1, target.begin(), target.end());
+    } else if (rest == "{}") {
+      lines[i] = "targets:";
+      lines.insert(lines.begin() + ptrdiff_t(i) + 1, target.begin(), target.end());
+    } else {
+      error = "song.yml's targets are written in a way the launcher does not read";
+      return false;
+    }
+    done = true;
+  }
+  if (!done) {
+    lines.push_back("targets:");
+    lines.insert(lines.end(), target.begin(), target.end());
+  }
+  std::ofstream out(yaml, std::ios::binary | std::ios::trunc);
+  for (const std::string& line : lines) out << line << '\n';
+  if (!out) {
+    error = "song.yml could not be written";
+    return false;
+  }
+  return true;
+}
+
+// Onyx's Rock Band 3 package is a "CON" of saved-game content (type 1), as Magma's are; the game reads only
+// downloadable content (type 2) from the DLC folder (the SDK's content_packages.txt, as the DLC page lists them), so
+// the package's header says so. Its signature is not checked by the game here (nor by Xenia).
+bool MakeDownloadableContent(const fs::path& package, std::string& error) {
+  std::fstream file(package, std::ios::binary | std::ios::in | std::ios::out);
+  unsigned char header[0x348];
+  if (!file || !file.read(reinterpret_cast<char*>(header), sizeof(header))) {
+    error = "the package Onyx made could not be read";
+    return false;
+  }
+  if (std::memcmp(header, "CON ", 4) != 0 && std::memcmp(header, "LIVE", 4) != 0 &&
+      std::memcmp(header, "PIRS", 4) != 0) {
+    error = "Onyx made no Xbox 360 package";
+    return false;
+  }
+  constexpr size_t kContentType = 0x344;  // big-endian
+  const uint32_t type = uint32_t(header[kContentType]) << 24 | uint32_t(header[kContentType + 1]) << 16 |
+                        uint32_t(header[kContentType + 2]) << 8 | header[kContentType + 3];
+  if (type == 2) return true;
+  const unsigned char marketplace[4] = {0, 0, 0, 2};
+  file.seekp(std::streamoff(kContentType));
+  if (!file.write(reinterpret_cast<const char*>(marketplace), 4) || !file.flush()) {
+    error = "the package Onyx made could not be changed";
+    return false;
+  }
+  return true;
+}
+
+// Why Onyx failed, from its output: the lines after its last "ERROR!" up to its context (its message), else its last
+// line.
+std::string ErrorFromLog(const fs::path& log) {
+  std::ifstream in(log, std::ios::binary);
+  std::vector<std::string> lines;
+  for (std::string line; std::getline(in, line);) {
+    line = Trim(line);
+    if (!line.empty()) lines.push_back(line);
+  }
+  if (lines.empty()) return "Onyx gave no message";
+  size_t from = lines.size();
+  for (size_t i = lines.size(); i-- > 0;) {
+    if (lines[i].find("ERROR") != std::string::npos) {
+      from = i + 1;
+      break;
+    }
+  }
+  std::string text;
+  if (from < lines.size()) {
+    // Its message ends where its context ("Context (innermost first):") or another message starts.
+    for (size_t i = from; i < lines.size() && text.size() < 300; ++i) {
+      if (lines[i].rfind("Context", 0) == 0 || lines[i].rfind("Warning", 0) == 0 || lines[i].rfind("ERROR", 0) == 0) {
+        break;
+      }
+      text += (text.empty() ? "" : " ") + lines[i];
+    }
+  }
+  if (text.empty()) {
+    text = lines.back();
+  }
+  if (text.size() > 300) text = text.substr(0, 297) + "...";
+  return text;
+}
+
+// Runs Onyx with `arguments`, its output (and errors) appended to `log`; its exit code, or -1 when it did not start
+// (`error` set) or was stopped (`cancel`).
+int RunOnyx(const fs::path& onyx, const std::vector<fs::path>& paths, const std::vector<std::string>& words,
+            const fs::path& log, const std::atomic<bool>& cancel, std::string& error) {
+  // The arguments in order: the words, with each "@N" the Nth path.
+#ifdef _WIN32
+  auto quote = [](const std::wstring& argument) {
+    if (!argument.empty() && argument.find_first_of(L" \t\"") == std::wstring::npos) return argument;
+    std::wstring out = L"\"";
+    size_t backslashes = 0;
+    for (wchar_t c : argument) {
+      if (c == L'\\') {
+        ++backslashes;
+        continue;
+      }
+      if (c == L'"') out.append(backslashes * 2 + 1, L'\\');
+      else out.append(backslashes, L'\\');
+      backslashes = 0;
+      out += c;
+    }
+    out.append(backslashes * 2, L'\\');
+    return out + L"\"";
+  };
+  std::wstring command = quote(onyx.wstring());
+  for (const std::string& word : words) {
+    std::wstring argument = word.size() > 1 && word[0] == '@' ? paths[size_t(std::stoi(word.substr(1)))].wstring()
+                                                               : PathOf(word).wstring();
+    command += L" " + quote(argument);
+  }
+  SECURITY_ATTRIBUTES inherit{sizeof(inherit), nullptr, TRUE};
+  HANDLE out = CreateFileW(log.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, &inherit, OPEN_ALWAYS,
+                           FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (out == INVALID_HANDLE_VALUE) {
+    error = "its log could not be written";
+    return -1;
+  }
+  HANDLE null_in = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &inherit, OPEN_EXISTING, 0,
+                               nullptr);
+  STARTUPINFOW startup{};
+  startup.cb = sizeof(startup);
+  startup.dwFlags = STARTF_USESTDHANDLES;
+  startup.hStdInput = null_in;
+  startup.hStdOutput = out;
+  startup.hStdError = out;
+  PROCESS_INFORMATION process{};
+  // In a job that ends with the launcher: Onyx and its helpers (ffmpeg, Magma) stop when it closes.
+  HANDLE job = CreateJobObjectW(nullptr, nullptr);
+  if (job) {
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits, sizeof(limits));
+  }
+  const std::wstring folder = onyx.parent_path().wstring();
+  BOOL started = CreateProcessW(onyx.c_str(), command.data(), nullptr, nullptr, TRUE,
+                                CREATE_NO_WINDOW | CREATE_SUSPENDED, nullptr, folder.c_str(), &startup, &process);
+  CloseHandle(out);
+  if (null_in != INVALID_HANDLE_VALUE) CloseHandle(null_in);
+  if (!started) {
+    char text[64];
+    std::snprintf(text, sizeof(text), "Onyx could not be started (error %lu)", GetLastError());
+    error = text;
+    if (job) CloseHandle(job);
+    return -1;
+  }
+  if (job) AssignProcessToJobObject(job, process.hProcess);
+  ResumeThread(process.hThread);
+  CloseHandle(process.hThread);
+  int code = -1;
+  for (;;) {
+    if (WaitForSingleObject(process.hProcess, 200) == WAIT_OBJECT_0) {
+      DWORD exit_code = 1;
+      GetExitCodeProcess(process.hProcess, &exit_code);
+      code = int(exit_code);
+      break;
+    }
+    if (cancel) {
+      if (job) TerminateJobObject(job, 1);
+      TerminateProcess(process.hProcess, 1);
+      WaitForSingleObject(process.hProcess, 5000);
+      break;
+    }
+  }
+  CloseHandle(process.hProcess);
+  if (job) CloseHandle(job);
+  return code;
+#else
+  std::vector<std::string> arguments;
+  for (const std::string& word : words) {
+    arguments.push_back(word.size() > 1 && word[0] == '@' ? paths[size_t(std::stoi(word.substr(1)))].string() : word);
+  }
+  posix::Child child;
+  posix::Child::Options options;
+  options.folder = onyx.parent_path();
+  options.capture_output = true;
+  if (!child.Start(onyx, arguments, options, &error)) return -1;
+  std::ofstream out(log, std::ios::binary | std::ios::app);
+  char buffer[8192];
+  bool stopped = false;
+  for (;;) {
+    long read = child.ReadOutput(buffer, sizeof(buffer), 200);
+    if (read > 0) {
+      out.write(buffer, read);
+      continue;
+    }
+    if (cancel) {
+      child.Kill();
+      stopped = true;
+      break;
+    }
+    if (read < 0) {
+      // Its output closed: it ends.
+      if (child.Wait(200)) break;
+    } else if (child.Exited()) {
+      // What is left in the pipe, then its end.
+      while ((read = child.ReadOutput(buffer, sizeof(buffer), 0)) > 0) out.write(buffer, read);
+      break;
+    }
+  }
+  child.Wait(-1);
+  return stopped ? -1 : int(child.ExitCode());
+#endif
+}
+
+}  // namespace
+
+std::vector<ConvertSource> FindConvertSources(const fs::path& path) {
+  std::vector<ConvertSource> out;
+  std::error_code ec;
+  if (fs::is_regular_file(path, ec)) {
+    if (IsSng(path)) {
+      AddSng(path, out);
+    } else if (Lower(Utf8Of(path.filename())) == "song.ini") {
+      AddFolderSong(path.parent_path(), out);
+#ifdef GAME_PS4_TITLE_ID
+    } else {
+      AddCon(path, out);
+#endif
+    }
+  } else if (fs::is_directory(path, ec)) {
+    Search(path, 0, out);
+  }
+  std::stable_sort(out.begin(), out.end(),
+                   [](const ConvertSource& a, const ConvertSource& b) { return Lower(a.Label()) < Lower(b.Label()); });
+  return out;
+}
+
+fs::path OnyxProgram(const fs::path& exe_dir) {
+  std::error_code ec;
+#ifdef GAME_PS4_TITLE_ID
+  // A PlayStation 4 game: the LibForge fork's ForgeTool (forgetool\ForgeTool.exe, a .NET Framework program).
+  {
+    fs::path program = exe_dir / "forgetool" / "ForgeTool.exe";
+    return fs::is_regular_file(program, ec) ? program : fs::path();
+  }
+#endif
+#ifdef _WIN32
+  for (const char* name : {"onyx/onyx.exe", "onyx/onyx-cli.exe"}) {
+#else
+  for (const char* name : {"onyx/AppRun", "onyx/usr/bin/onyx"}) {
+#endif
+    fs::path program = exe_dir / PathOf(name);
+    if (fs::is_regular_file(program, ec)) return program;
+  }
+  return {};
+}
+
+Conversion::~Conversion() {
+  Cancel();
+  if (thread_.joinable()) thread_.join();
+}
+
+bool Conversion::Start(const fs::path& onyx, const fs::path& work_folder, const fs::path& output_folder,
+                       std::vector<ConvertSource> songs) {
+  std::lock_guard lock(mutex_);
+  if (progress_.state == State::kRunning || songs.empty()) return false;
+  if (thread_.joinable()) thread_.join();
+  progress_ = Progress{};
+  progress_.state = State::kRunning;
+  for (ConvertSource& source : songs) progress_.songs.push_back(Song{std::move(source)});
+  cancel_ = false;
+  thread_ = std::thread(&Conversion::Run, this, onyx, work_folder, output_folder);
+  return true;
+}
+
+void Conversion::Cancel() { cancel_ = true; }
+
+Conversion::Progress Conversion::Get() const {
+  std::lock_guard lock(mutex_);
+  return progress_;
+}
+
+void Conversion::Reset() {
+  std::lock_guard lock(mutex_);
+  if (progress_.state == State::kRunning) return;
+  if (thread_.joinable()) thread_.join();
+  progress_ = Progress{};
+}
+
+void Conversion::SetSong(size_t index, SongState state, const std::string& output, const std::string& error) {
+  std::lock_guard lock(mutex_);
+  progress_.current = index;
+  Song& song = progress_.songs[index];
+  song.state = state;
+  if (!output.empty()) song.output = output;
+  if (!error.empty()) song.error = error;
+}
+
+#ifdef GAME_PS4_TITLE_ID
+namespace {
+
+// The song folder ForgeTool made in `folder`: the one with sce_sys\param.sfo.
+fs::path MadeSongFolder(const fs::path& folder) {
+  std::error_code ec;
+  for (const auto& entry : fs::directory_iterator(folder, ec)) {
+    if (entry.is_directory(ec) && fs::is_regular_file(entry.path() / "sce_sys" / "param.sfo", ec)) return entry.path();
+  }
+  return {};
+}
+
+}  // namespace
+#endif
+
+#ifdef GAME_PS4_TITLE_ID
+void Conversion::Run(fs::path onyx, fs::path work, fs::path output) { RunForgeTool(onyx, work, output); }
+
+// A PlayStation 4 game: each song (a Clone Hero song or an rb3con) made into an add-on folder (sce_sys\param.sfo,
+// songs\<name>\...) by ForgeTool's ch2folder or con2folder, made in <user data>\Convert and copied into the songs folder's RB4 Conversions, where the DLC page finds it
+// and the game reads it where it is.
+void Conversion::RunForgeTool(fs::path forgetool, fs::path work, fs::path output) {
+  const auto start = std::chrono::steady_clock::now();
+  std::error_code ec;
+  fs::create_directories(output, ec);
+  size_t count;
+  {
+    std::lock_guard lock(mutex_);
+    count = progress_.songs.size();
+  }
+  Log("convert: %d songs with %s, into %s", int(count), Utf8Of(forgetool).c_str(), Utf8Of(output).c_str());
+  int made = 0;
+  for (size_t i = 0; i < count; ++i) {
+    ConvertSource source;
+    {
+      std::lock_guard lock(mutex_);
+      source = progress_.songs[i].source;
+    }
+    if (cancel_) {
+      SetSong(i, SongState::kSkipped);
+      continue;
+    }
+    const auto song_start = std::chrono::steady_clock::now();
+    const fs::path folder = work / std::to_string(i);
+    fs::remove_all(folder, ec);
+    fs::create_directories(folder, ec);
+    const fs::path log = folder / "forgetool.log";
+    const fs::path made_in = folder / "out";
+    fs::create_directories(made_in, ec);
+    {
+      std::lock_guard lock(mutex_);
+      progress_.log = log;
+    }
+    std::string error;
+    SetSong(i, SongState::kBuilding);
+    // A Clone Hero song with ch2folder, an rb3con with con2folder: the same folder either way.
+    int code = RunOnyx(forgetool, {source.path, made_in}, {source.con ? "con2folder" : "ch2folder", "@0", "@1"}, log,
+                       cancel_, error);
+    const fs::path song = code == 0 ? MadeSongFolder(made_in) : fs::path();
+    if (code == 0 && song.empty()) {
+      code = 1;
+      error = "ForgeTool made no song folder";
+    }
+    if (cancel_) {
+      Log("convert: %s: stopped", source.Label().c_str());
+      SetSong(i, SongState::kSkipped);
+      fs::remove_all(folder, ec);
+      continue;
+    }
+    if (code != 0) {
+      if (error.empty()) error = ErrorFromLog(log);
+      Log("convert: %s: failed (%d): %s (ForgeTool's output: %s)", source.Label().c_str(), code, error.c_str(),
+          Utf8Of(log).c_str());
+      SetSong(i, SongState::kFailed, {}, error);
+      continue;
+    }
+    // Copied as <name>.part first, so that the DLC page never reads a song half written; a song converted again
+    // replaces its earlier folder.
+    const std::string name = Utf8Of(song.filename());
+    const fs::path target = output / song.filename();
+    fs::path part = target;
+    part += ".part";
+    fs::remove_all(part, ec);
+    fs::copy(song, part, fs::copy_options::recursive, ec);
+    if (!ec) {
+      fs::remove_all(target, ec);
+      fs::rename(part, target, ec);
+    }
+    if (ec) {
+      std::error_code ignored;
+      fs::remove_all(part, ignored);
+      Log("convert: %s: the song could not be written to %s: %s", source.Label().c_str(), Utf8Of(target).c_str(),
+          ec.message().c_str());
+      SetSong(i, SongState::kFailed, {}, "it could not be written to the RB4 Conversions folder: " + ec.message());
+      continue;
+    }
+    fs::remove_all(folder, ec);
+    ++made;
+    Log("convert: %s -> %s in %.1f s", source.Label().c_str(), name.c_str(),
+        std::chrono::duration<double>(std::chrono::steady_clock::now() - song_start).count());
+    SetSong(i, SongState::kDone, name);
+  }
+  std::lock_guard lock(mutex_);
+  progress_.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+  progress_.state = cancel_ ? State::kCancelled : State::kDone;
+  Log("convert: %d of %d made in %.1f s%s", made, int(count), progress_.seconds, cancel_ ? " (stopped)" : "");
+}
+
+// Onyx's conversion (below) is the Xbox 360 games'; kept compiled for them.
+void Conversion::RunOnyxSongs(fs::path onyx, fs::path work, fs::path output) {
+#else
+void Conversion::Run(fs::path onyx, fs::path work, fs::path output) {
+#endif
+  const auto start = std::chrono::steady_clock::now();
+  std::error_code ec;
+  fs::create_directories(output, ec);
+  size_t count;
+  {
+    std::lock_guard lock(mutex_);
+    count = progress_.songs.size();
+  }
+  Log("convert: %d songs with %s, into %s", int(count), Utf8Of(onyx).c_str(), Utf8Of(output).c_str());
+  int made = 0;
+  for (size_t i = 0; i < count; ++i) {
+    ConvertSource source;
+    {
+      std::lock_guard lock(mutex_);
+      source = progress_.songs[i].source;
+    }
+    if (cancel_) {
+      SetSong(i, SongState::kSkipped);
+      continue;
+    }
+    const auto song_start = std::chrono::steady_clock::now();
+    // A folder of its own for the song's project, emptied first (one left by a conversion stopped).
+    const fs::path folder = work / std::to_string(i);
+    fs::remove_all(folder, ec);
+    fs::create_directories(folder, ec);
+    const fs::path log = folder / "onyx.log";
+    const fs::path project = folder / "project";
+    {
+      std::lock_guard lock(mutex_);
+      progress_.log = log;
+    }
+    std::string error;
+    SetSong(i, SongState::kImporting);
+    int code = RunOnyx(onyx, {source.path, project}, {"import", "@0", "--to", "@1"}, log, cancel_, error);
+    if (code == 0 && !fs::is_regular_file(project / "song.yml", ec)) {
+      code = 1;
+      error = "Onyx made no project of it";
+    }
+    if (code == 0 && !AddRb3Target(project / "song.yml", error)) code = 1;
+    const fs::path built = folder / "song_rb3con";
+    if (code == 0 && !cancel_) {
+      SetSong(i, SongState::kBuilding);
+      code = RunOnyx(onyx, {project / "song.yml", built}, {"build", "@0", "--target", "rb3", "--to", "@1"}, log,
+                     cancel_, error);
+      if (code == 0 && !fs::is_regular_file(built, ec)) {
+        code = 1;
+        error = "Onyx made no package";
+      }
+      if (code == 0 && !MakeDownloadableContent(built, error)) code = 1;
+    }
+    if (cancel_) {
+      Log("convert: %s: stopped", source.Label().c_str());
+      SetSong(i, SongState::kSkipped);
+      fs::remove_all(folder, ec);
+      continue;
+    }
+    if (code != 0) {
+      if (error.empty()) error = ErrorFromLog(log);
+      Log("convert: %s: failed (%d): %s (Onyx's output: %s)", source.Label().c_str(), code, error.c_str(),
+          Utf8Of(log).c_str());
+      SetSong(i, SongState::kFailed, {}, error);
+      // Its project and log kept for a look (the next conversion empties the folder).
+      continue;
+    }
+    // Into the DLC folder's RB3-Blitz Conversions: copied (the user data and the DLC folder may be on different drives), as a
+    // .part first so that the DLC page never reads a package half written.
+    const std::string name = PackageName(source, output);
+    const fs::path target = output / PathOf(name);
+    fs::path part = target;
+    part += ".part";
+    fs::copy_file(built, part, fs::copy_options::overwrite_existing, ec);
+    if (!ec) fs::rename(part, target, ec);
+    if (ec) {
+      fs::remove(part, ec);
+      Log("convert: %s: the package could not be written to %s: %s", source.Label().c_str(), Utf8Of(target).c_str(),
+          ec.message().c_str());
+      SetSong(i, SongState::kFailed, {}, "it could not be written to the RB3-Blitz Conversions folder: " + ec.message());
+      continue;
+    }
+    fs::remove_all(folder, ec);
+    ++made;
+    Log("convert: %s -> %s in %.1f s", source.Label().c_str(), name.c_str(),
+        std::chrono::duration<double>(std::chrono::steady_clock::now() - song_start).count());
+    SetSong(i, SongState::kDone, name);
+  }
+  std::lock_guard lock(mutex_);
+  progress_.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+  progress_.state = cancel_ ? State::kCancelled : State::kDone;
+  Log("convert: %d of %d made in %.1f s%s", made, int(count), progress_.seconds, cancel_ ? " (stopped)" : "");
+}
+
+}  // namespace launcher
