@@ -2,20 +2,18 @@
 
 Rock Band 4 for the PlayStation 4 (USA, CUSA02084, update 2.21), running on Windows from your own copy of the game.
 
-> **The game is not included.** You need your own copy of Rock Band 4 for PS4, as fake packages (fPKG) of the game,
-> update 2.21 and any add-ons, or as a dump. This repository and its releases contain no game code, data, art or keys
-> the launcher installs your copy on your PC the first time it runs.
+> **The game is not included.** You need your own copy of Rock Band 4 for PS4, as a fake package, update 2.21 and any add-ons, or as a dump. This repository and its releases contain no game code, data, art or keys
+> the launcher extracts ans installs on your PC the first time it runs.
 
 **Latest version: 0.1.4**
 
 ## 🎸 How it runs
 
-The PS4's CPU is an x86-64 processor, so Rock Band 4's own code runs directly on your CPU, unchanged. There
+The PS4's CPU is an x86-64 processor, Rock Band 4's own code runs directly on your CPU, unchanged. There
 is no CPU emulation. 
-Graphics are rendered on shadps4's renderer until i make a native renderer
+Graphics are rendered on shadps4's renderer until I make a native renderer
 
-RB4Native.exe is the only game executable. The project replaces shadPS4's parts one library at a time, graphics are the
-largest part still provided by shadPS4.
+RB4Native.exe is the only game executable.
 
 | Process | Runtime |
 |---|---|
@@ -26,7 +24,7 @@ largest part still provided by shadPS4.
 | Graphics (PS4 GPU commands and shaders → Vulkan), video, the user service, networking stubs | shadPS4's renderer and libraries |
 
 
-> Since 0.1.4 the old shadPS4-based **RB4Recomp.exe** is gone. A release still contains a tiny `RB4Recomp.exe`, but it
+> Since v0.1.4, the old shadPS4-based **RB4Recomp.exe** is gone. Its release still contains a tiny `RB4Recomp.exe`, but it
 > is only a stand-in that starts RB4Native.exe, so that launchers up to 0.1.3 can update.
 
 ## 🚀 Getting started
@@ -47,12 +45,13 @@ them in place, leaving the installed game, your add-ons, saves, settings and log
 
 - Windows 10 or 11 (64-bit)
 - A graphics card with Vulkan 1.3
+- A modern x86-64 CPU from the last decade
 - About 24 GB of free space for the installed game
 - 16 GB of RAM or more recommended, render resolutions above 1080p need more memory
 
 ## ✨ Features
 
-### Installing and songs
+### Installing 
 
 - **Install from your own copy:** fake packages or a dump of the game, its update and its add-ons in one go. Add-on
   packages can also be installed later, on their own.
@@ -63,9 +62,8 @@ them in place, leaving the installed game, your add-ons, saves, settings and log
 
 ### Graphics
 
-- **Render resolution:** from 720p to 4k, the game's graphics memory grows with the resolution so songs load at high resolutions.
-- **Ultrawide:** on a 21:9 or 32:9 screen the game draws wider instead of showing bars at the sides. The
-- **Image format** setting picks your screen's shape (the default), 16:9, 21:9 or 32:9. The width stays at most 3840 pixels.
+- **Render resolution:** from 720p to 4k, the game's graphics memory grows with the resolution
+- **Image Format/Ultrawide:** on a 21:9 or 32:9 screen the game draws wider instead of streching or showing bars at the sides.
 - **The window follows the render resolution** in Window mode, and takes the chosen image format's shape.
 - **Higher frame rates:** 60, 75, 90, 120, 144, 160, 165 or 240 FPS. Song timing follows the audio, so higher rates only draw more often.
 - **Shaders kept between runs:** compiled shaders are saved, so a stutter for a new shader happens only the first time it is ever seen, not on every start.
