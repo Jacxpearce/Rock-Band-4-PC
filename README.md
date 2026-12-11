@@ -17,7 +17,7 @@ Graphics are rendered on shadps4's renderer until i make a native renderer
 RB4Native.exe is the only game executable. The project replaces shadPS4's parts one library at a time, graphics are the
 largest part still provided by shadPS4.
 
-| | Info |
+| Process | Runtime |
 |---|---|
 | Loading and linking the game's code | this project's own runtime |
 | Threads, timers, files and memory for the game's code | this project's own runtime |
