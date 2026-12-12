@@ -195,15 +195,34 @@ std::vector<TrophyNode> ReadTrophyNodes(const std::filesystem::path& path) {
   return nodes;
 }
 
+// The game's user folder, as RB4Native.exe chooses it (src/common/path_util.cpp, Rb4UserDir): user\ next to it when
+// that is there; else %APPDATA%\RB4Recomp when an earlier version (0.1.4 to 0.1.7, which made no user\) put the
+// player's data there; else user\, which the game makes at its first run.
+std::filesystem::path PortUserFolder(const std::filesystem::path& exe_dir) {
+  const std::filesystem::path portable = exe_dir / L"user";
+  std::error_code ec;
+  if (std::filesystem::is_directory(portable, ec)) return portable;
+#ifdef _WIN32
+  PWSTR appdata = nullptr;
+  std::filesystem::path roaming;
+  if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_RoamingAppData, KF_FLAG_DEFAULT, nullptr, &appdata))) {
+    roaming = std::filesystem::path(appdata) / L"RB4Recomp";
+  }
+  CoTaskMemFree(appdata);
+  if (!roaming.empty() && std::filesystem::is_directory(roaming / L"home", ec)) return roaming;
+#endif
+  return portable;
+}
+
 // The trophy folder with a list in it (one per NP communication ID; the game has one).
 std::filesystem::path TrophyFolder(const std::filesystem::path& exe_dir) {
   std::error_code ec;
-  for (const auto& entry : std::filesystem::directory_iterator(exe_dir / L"user" / L"trophy", ec)) {
+  for (const auto& entry : std::filesystem::directory_iterator(PortUserFolder(exe_dir) / L"trophy", ec)) {
     if (std::filesystem::exists(entry.path() / L"Xml" / L"TROPCONF.XML", ec)) {
       return entry.path();
     }
   }
-  return exe_dir / L"user" / L"trophy";
+  return PortUserFolder(exe_dir) / L"trophy";
 }
 
 // The points a grade is worth on the console.
@@ -224,7 +243,7 @@ std::optional<Achievements> LoadTrophies(const std::filesystem::path& exe_dir) {
   // Player 1's unlocks: id -> Unix seconds.
   std::vector<std::pair<int, uint64_t>> unlocks;
   const std::filesystem::path save =
-      exe_dir / L"user" / L"home" / L"1000" / L"trophy" / (folder.filename().wstring() + L".xml");
+      PortUserFolder(exe_dir) / L"home" / L"1000" / L"trophy" / (folder.filename().wstring() + L".xml");
   for (const TrophyNode& node : ReadTrophyNodes(save)) {
     if (Attribute(node.tag, "unlockstate") == "true") {
       unlocks.emplace_back(std::atoi(Attribute(node.tag, "id").c_str()),
@@ -383,7 +402,7 @@ bool ExportTrophies(const std::filesystem::path& exe_dir, const profiles::Store&
   std::map<uint32_t, int64_t> unlocks = profiles::Unlocks(unlocks_file);
   bool changed = false;
   const std::filesystem::path save =
-      exe_dir / L"user" / L"home" / L"1000" / L"trophy" / (trophies.filename().wstring() + L".xml");
+      PortUserFolder(exe_dir) / L"home" / L"1000" / L"trophy" / (trophies.filename().wstring() + L".xml");
   for (const TrophyNode& node : ReadTrophyNodes(save)) {
     if (Attribute(node.tag, "unlockstate") != "true") continue;
     const uint32_t id = uint32_t(std::atoi(Attribute(node.tag, "id").c_str()));

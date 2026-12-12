@@ -1,0 +1,76 @@
+From dc688c17bc0ab6614b47f334b261e71fb7619fb9 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 12 Dec 2026 16:53:33 -0500
+Subject: [PATCH 70/71] rb4: the player's data in user\ next to RB4Native.exe,
+ where the launcher reads it
+
+The user folder (saves, trophies, settings) was user\ beside the working
+folder when there was one, else %APPDATA%\RB4Recomp. RB4Recomp.exe used
+to make user\ at its first run; since 0.1.4 nothing did, so a new
+install kept its data in %APPDATA%\RB4Recomp, and the launcher's
+Achievements page, which reads user\trophy and user\home next to the
+game, found no trophies although they unlocked.
+
+Now on Windows: user\ next to the executable when it is there; else
+%APPDATA%\RB4Recomp when an earlier version already put a player's data
+there (its home\), so no saves are left behind; else user\ is made, and
+%APPDATA%\RB4Recomp is used only where the game's folder cannot be
+written. The launcher looks in the same places in the same order.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Jnri5zWEn2N7sPHcLwG3Bc
+---
+ src/common/path_util.cpp | 33 +++++++++++++++++++++++++++++++++
+ 1 file changed, 33 insertions(+)
+
+diff --git a/src/common/path_util.cpp b/src/common/path_util.cpp
+index 7519c0c8..5c07806a 100644
+--- a/src/common/path_util.cpp
++++ b/src/common/path_util.cpp
+@@ -85,10 +85,43 @@ static std::optional<std::filesystem::path> GetBundleParentDirectory() {
+ }
+ #endif
+ 
++#ifdef _WIN32
++// Rock Band 4: the player's data (saves, trophies, settings) in user\ next to the executable, where the
++// launcher reads the trophies and saves: not beside the working folder, which another program starting
++// the game may set elsewhere. When there is no user\ yet, %APPDATA%\RB4Recomp is kept if an earlier
++// version (0.1.4 to 0.1.7, which made no user\) already put a player's data there; otherwise user\ is
++// made, and %APPDATA%\RB4Recomp is used only where the game's folder cannot be written.
++static std::filesystem::path Rb4UserDir() {
++    std::wstring exe(32768, L'\0');
++    const DWORD length = GetModuleFileNameW(nullptr, exe.data(), DWORD(exe.size()));
++    exe.resize(length);
++    const auto portable = std::filesystem::path(exe).parent_path() / PORTABLE_DIR;
++    TCHAR appdata[MAX_PATH] = {0};
++    SHGetFolderPath(NULL, CSIDL_APPDATA, NULL, 0, appdata);
++    const auto roaming = std::filesystem::path(appdata) / "RB4Recomp";
++    std::error_code ec;
++    if (length == 0 || std::filesystem::is_directory(portable, ec)) {
++        return length == 0 ? roaming : portable;
++    }
++    if (std::filesystem::is_directory(roaming / HOME_DIR, ec)) {
++        return roaming;
++    }
++    if (std::filesystem::create_directory(portable, ec) && !ec) {
++        return portable;
++    }
++    return roaming;
++}
++#endif
++
+ static auto UserPaths = [] {
++#ifdef _WIN32
++    auto user_dir = Rb4UserDir();
++    if (false) {
++#else
+     // Try the portable user directory first.
+     auto user_dir = std::filesystem::current_path() / PORTABLE_DIR;
+     if (!std::filesystem::exists(user_dir)) {
++#endif
+         // If it doesn't exist, use the standard path for the platform instead.
+         // NOTE: On Windows we currently just create the portable directory instead.
+ #ifdef __APPLE__
+-- 
+2.43.0
+

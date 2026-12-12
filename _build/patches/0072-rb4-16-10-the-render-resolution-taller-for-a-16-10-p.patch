@@ -1,0 +1,54 @@
+From 07d3730c75eaab591b45e7f7dd1f754708294a5f Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 12 Dec 2026 16:54:36 -0500
+Subject: [PATCH] rb4: 16:10: the render resolution taller for a 16:10 picture
+
+rb4_aspect_ratio "16:10" (or a 16:10 screen with "auto") made the game
+draw 16:9 with bars. Now a shape narrower than the chosen resolution's,
+down to 16:10, keeps the chosen width and grows taller: 1280x800,
+1920x1200, 2560x1600, 3840x2400 (at most 2400 high), the game's own
+-resolution taking that shape. A 4:3 or 5:4 screen still gets 16:9 with
+bars. The launcher's Image format row offers 16:10 and computes the
+same size (RenderShape).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Jnri5zWEn2N7sPHcLwG3Bc
+---
+ src/rb4/launcher_mode.cpp | 14 ++++++++++++--
+ 1 file changed, 12 insertions(+), 2 deletions(-)
+
+diff --git a/src/rb4/launcher_mode.cpp b/src/rb4/launcher_mode.cpp
+index 9cf16d70..3e3cb081 100644
+--- a/src/rb4/launcher_mode.cpp
++++ b/src/rb4/launcher_mode.cpp
+@@ -212,7 +212,9 @@ double ScreenAspect() {
+ // made as wide as the picture it fills, so a 21:9 or 32:9 screen is filled, not pillarboxed (the
+ // game's own -resolution takes any shape). The shape is rb4_aspect_ratio ("W:H"), or with "auto"
+ // the screen's in full screen and the window's in a window. A shape no wider than the chosen
+-// resolution's keeps it as it is (a 16:10 screen still gets 16:9, letterboxed). Wider, the height
++// resolution's keeps it as it is, except 16:10 (and shapes between it and 16:9), which keeps the
++// chosen width and grows taller (1920x1200 for 1920x1080, at most 2400 high); a 4:3 or 5:4 screen
++// still gets 16:9, letterboxed. Wider, the height
+ // stays the chosen one, but the width is kept to 3840 at most, so the render targets grow no
+ // larger than 4K's: the height is then lowered to fit. The height is a multiple of 8, the width
+ // of 16.
+@@ -238,7 +240,15 @@ void ChooseRenderSize(const std::string* resolution, const std::string* aspect_o
+         }
+     }
+     int w = chosen_w, h = chosen_h;
+-    if (aspect > 0.0 && static_cast<double>(chosen_w) / chosen_h + 0.01 < aspect) {
++    constexpr double kNarrowest = 16.0 / 10.0 - 0.02;
++    if (aspect >= kNarrowest && static_cast<double>(chosen_w) / chosen_h - 0.01 > aspect) {
++        // Narrower than chosen (16:10): as wide, and taller, at most 2400 high (the launcher's
++        // RenderShape gives the same).
++        h = static_cast<int>(std::min(chosen_w / aspect, 2400.0) / 8) * 8;
++        w = static_cast<int>((h * aspect + 0.5) / 16) * 16;
++        LOG_INFO(Loader, "rb4: render resolution {}x{} for a {:.3f}:1 screen ({}x{} chosen)", w,
++                 h, aspect, chosen_w, chosen_h);
++    } else if (aspect > 0.0 && static_cast<double>(chosen_w) / chosen_h + 0.01 < aspect) {
+         constexpr double kMaxWidth = 3840.0;
+         h = static_cast<int>(std::min(kMaxWidth / aspect, static_cast<double>(chosen_h)) / 8) * 8;
+         w = static_cast<int>((h * aspect + 0.5) / 16) * 16;
+-- 
+2.43.0
+

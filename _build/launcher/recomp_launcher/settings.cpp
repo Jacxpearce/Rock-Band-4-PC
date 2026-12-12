@@ -1097,7 +1097,14 @@ double AspectOf(const std::string& value) {
 }
 
 Size RenderShape(Size chosen, double aspect) {
-  if (aspect <= 0.0 || chosen.second <= 0 || double(chosen.first) / chosen.second + 0.01 >= aspect) return chosen;
+  if (aspect <= 0.0 || chosen.second <= 0) return chosen;
+  const double own = double(chosen.first) / chosen.second;
+  if (own - 0.01 > aspect) {
+    // Narrower (16:10): as wide as chosen and taller, at most 2400 high (3840x2400 for 4K's width).
+    const int height = int(std::min(chosen.first / aspect, 2400.0) / 8) * 8;
+    return {int((height * aspect + 0.5) / 16) * 16, height};
+  }
+  if (own + 0.01 >= aspect) return chosen;
   const int height = int(std::min(3840.0 / aspect, double(chosen.second)) / 8) * 8;
   return {int((height * aspect + 0.5) / 16) * 16, height};
 }

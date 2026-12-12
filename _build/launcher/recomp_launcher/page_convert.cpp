@@ -64,6 +64,19 @@ std::string FitPath(const Type& type, const std::string& text, float width) {
   return "\xE2\x80\xA6";
 }
 
+// Where the converted songs go. A PlayStation 4 game: its add-ons folder next to it (addcont\<title ID>), where they
+// are installed like any other add-on (the DLC page lists them, on, off or removed) with no folder to choose first.
+// Otherwise <DLC folder>\RB3-Blitz Conversions, empty while no DLC folder is chosen.
+std::filesystem::path ConvertOutput(const std::filesystem::path& exe_dir, const std::optional<DlcLibrary>& library) {
+#ifdef GAME_PS4_TITLE_ID
+  (void)library;
+  return DlcFolder(exe_dir);
+#else
+  (void)exe_dir;
+  return library && !library->folder.empty() ? ConversionsFolder(library->folder) : std::filesystem::path();
+#endif
+}
+
 }  // namespace
 
 void App::BrowseConvertFolder() {
@@ -165,11 +178,15 @@ void App::PollConvert() {
       AddConvertPaths(std::move(more));
     }
   }
-  // A conversion ended: the DLC page reads the folder again (its new packages are on in the game's list).
+  // A conversion ended: the DLC page reads the folder again (its new packages are on in the game's list), and a
+  // PlayStation 4 game's installed add-ons, where the songs went.
   const Conversion::State state = conversion_.Get().state;
   if (state != convert_state_seen_) {
     if (convert_state_seen_ == Conversion::State::kRunning && state != Conversion::State::kRunning) {
       ReadDlcLibrary();
+#ifdef GAME_PS4_TITLE_ID
+      ListDlc();
+#endif
     }
     convert_state_seen_ = state;
   }
@@ -178,8 +195,8 @@ void App::PollConvert() {
 void App::StartConversion() {
   if (convert_list_.empty() || conversion_.Get().state == Conversion::State::kRunning) return;
   const std::filesystem::path onyx = OnyxProgram(exe_dir_);
-  if (onyx.empty() || !dlc_library_ || dlc_library_->folder.empty()) return;
-  const std::filesystem::path output = ConversionsFolder(dlc_library_->folder);
+  const std::filesystem::path output = ConvertOutput(exe_dir_, dlc_library_);
+  if (onyx.empty() || output.empty()) return;
   const std::filesystem::path work = GameUserDataFolder(exe_dir_) / "Convert";
   convert_notice_.clear();
   if (conversion_.Start(onyx, work, output, convert_list_)) {
@@ -213,8 +230,14 @@ void App::ConvertPage(const ImRect& rect) {
   const bool ended = progress.state == Conversion::State::kDone || progress.state == Conversion::State::kCancelled;
   const bool scanning = convert_scan_.valid();
   const std::filesystem::path onyx = OnyxProgram(exe_dir_);
-  const bool has_folder = dlc_library_ && !dlc_library_->folder.empty();
+  const std::filesystem::path output = ConvertOutput(exe_dir_, dlc_library_);
+#ifdef GAME_PS4_TITLE_ID
+  const bool has_folder = true;  // the game's own add-ons folder
+  const bool folder_ready = true;
+#else
+  const bool has_folder = !output.empty();
   const bool folder_ready = has_folder && dlc_library_->available;
+#endif
   std::vector<std::array<ImGuiID, 2>> ids;
   ImGuiID first = 0;
 
@@ -243,7 +266,7 @@ void App::ConvertPage(const ImRect& rect) {
     } else {
       DrawLabel(kSmall, ImVec2(tx, y), col::kTextDim, t_.convert_output);
       DrawLabel(kPath, ImVec2(tx, y + LineHeight(kSmall)), col::kText,
-                FitPath(kPath, Utf8Of(ConversionsFolder(dlc_library_->folder)), tw));
+                FitPath(kPath, Utf8Of(output), tw));
       y += LineHeight(kSmall) + LineHeight(kPath);
     }
     y += Px(14.0f);
@@ -309,10 +332,9 @@ void App::ConvertPage(const ImRect& rect) {
     const float link_size = 15.0f;
     if (folder_ready) {
       if (Link("##convert_open", ImVec2(x, y), t_.convert_open_folder, link_size)) {
-        std::filesystem::path folder = ConversionsFolder(dlc_library_->folder);
         std::error_code ec;
-        std::filesystem::create_directories(folder, ec);
-        OpenFolder(folder);
+        std::filesystem::create_directories(output, ec);
+        OpenFolder(output);
       }
       ids.push_back({ImGui::GetItemID(), ImGui::GetItemID()});
       y += LineHeight(Type{Font::kSemiBold, link_size}) + Px(10.0f);

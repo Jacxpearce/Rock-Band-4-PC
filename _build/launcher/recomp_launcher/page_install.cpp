@@ -223,7 +223,8 @@ void App::InstallScreen(ImVec2 size) {
             error_text = Format(t_.wrong_version_text, game::kName, game::kRegion);
             char crc[16];
             std::snprintf(crc, sizeof(crc), "%08X", iso_->crc);
-            detected = Format("%s (CRC %s)", game::kName, crc);
+            detected = iso_->ps4_found.empty() ? Format("%s (CRC %s)", game::kName, crc)
+                                               : game::kName + std::string(" \xC2\xB7 ") + iso_->ps4_found;
             break;
           }
           case IsoCheck::Result::kOtherGame: {
@@ -234,6 +235,16 @@ void App::InstallScreen(ImVec2 size) {
           }
           case IsoCheck::Result::kNoExecutable:
             detected = t_.detected_no_xex;
+            break;
+          case IsoCheck::Result::kNoBase:
+            error_title = t_.no_base_title;
+            error_text = Format(t_.no_base_text, game::kName);
+            detected = iso_->ps4_found;
+            break;
+          case IsoCheck::Result::kNoUpdate:
+            error_title = t_.no_update_title;
+            error_text = Format(t_.no_update_text, game::kName);
+            detected = iso_->ps4_found;
             break;
           case IsoCheck::Result::kNotXbox:
             detected = t_.detected_none;
@@ -313,7 +324,8 @@ void App::InstallScreen(ImVec2 size) {
           std::string name = checking ? iso_pending_ : Utf8(iso_->path.filename());
           std::string sub = checking ? std::string(t_.checking_iso)
                                      : std::string(t_.iso_valid) + " \xC2\xB7 " + Format(t_.iso_detail, game::kName, game::kRegion) +
-                                           " \xC2\xB7 " + Gigabytes(iso_->file_size) + " GB";
+                                           " \xC2\xB7 " + Gigabytes(iso_->file_size) + " GB" +
+                                           (iso_->ps4_found.empty() ? "" : " \xC2\xB7 " + iso_->ps4_found);
           float ty = r.Min.y + Px(14.0f);
           DrawLabel(kName, ImVec2(tx, ty), col::kText, Ellipsize(kName, name, text_width));
           DrawLabel(kSub, ImVec2(tx, ty + LineHeight(kName) + Px(2.0f)), checking ? col::kTextMuted : col::kTextDim,

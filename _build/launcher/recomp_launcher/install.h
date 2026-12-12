@@ -33,6 +33,8 @@ struct IsoCheck {
     kNoExecutable,  // no default.xex at its root
     kOtherGame,     // another title ID
     kOtherVersion,  // this game, another executable (another region or version)
+    kNoBase,        // a PlayStation 4 game: the game's own package is not in the chosen package's folder
+    kNoUpdate,      // a PlayStation 4 game: the update the port needs is not in that folder
   };
   Result result = Result::kUnreadable;
   std::filesystem::path path;
@@ -43,6 +45,9 @@ struct IsoCheck {
   // An Xbox Live Arcade package (STFS: LIVE, PIRS or CON), not a disc image: the game executable extracts it
   // (Rock Band Blitz's RBBRecomp patch; its --extract_game_package tool mode). image.total_bytes is its content size.
   bool package = false;
+  // A PlayStation 4 game: what the chosen package's folder holds ("Game 01.00 · update 02.21 · 3 add-ons"), or the
+  // version of a dump.
+  std::string ps4_found;
 };
 
 // An Xbox 360 package file (STFS: LIVE, PIRS or CON) rather than a disc image.

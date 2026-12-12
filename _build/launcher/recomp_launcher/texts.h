@@ -285,6 +285,16 @@ struct Texts {
   const char* wrong_game_text;  // %s: the game
   const char* wrong_version_title;
   const char* wrong_version_text;  // %s: the game, the region
+  // A PlayStation 4 game's packages (install.cpp, CheckPs4Folder): the game's own or its update missing beside the one
+  // chosen. %s: the game.
+  const char* no_base_title = "The game's own package is missing";
+  const char* no_base_text =
+      "That folder has packages of %s, but not the game's own package. Put the game's package (fPKG) in the same folder "
+      "as its update 2.21, then choose it again.";
+  const char* no_update_title = "Update 2.21 is missing";
+  const char* no_update_text =
+      "This port runs %s as update 2.21. Put the update's package (fPKG, version 02.21) in the same folder as the "
+      "game's package, then choose it again.";
   const char* unreadable_title;
   const char* unreadable_text;
   const char* file_label;

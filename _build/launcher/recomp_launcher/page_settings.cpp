@@ -501,11 +501,11 @@ void App::SettingsPage(const ImRect& rect) {
     // (game::kUltrawideCvar), or 16:9.
     {
       // A game that widens what it draws itself (game::kAspectRatioCvar, Rock Band 4 on the emulator): the screen's,
-      // 16:9, 21:9 and 32:9 as NativeXRenderer offers them. In Window mode the window takes the shape chosen
-      // (Settings::FollowedWindow), so there the window's own is 16:9; a screen narrower than 16:9 gets 16:9 with bars.
+      // 16:10, 16:9, 21:9 and 32:9. In Window mode the window takes the shape chosen (Settings::FollowedWindow), so
+      // there the window's own is 16:9; a screen narrower than 16:10 (4:3, 5:4) gets 16:9 with bars.
       const bool own_widening = *game::kAspectRatioCvar && !o.native;
       double screen = own_widening && o.display == kWindow ? kAspect16x9 : ImageAspect(output, 0.0);
-      const bool narrow = own_widening && screen < kAspect16x9 && !SameAspect(screen, kAspect16x9);
+      const bool narrow = own_widening && screen < kAspect16x10 && !SameAspect(screen, kAspect16x10);
       if (narrow) screen = kAspect16x9;
       bool applies = o.native || *game::kUltrawideCvar || own_widening;
       OptionRow row;
@@ -522,6 +522,7 @@ void App::SettingsPage(const ImRect& rect) {
         for (double aspect : {screen, kAspect16x9, kAspect21x9, kAspect32x9, o.native_aspect}) {
           if (aspect > 0.0) offer(aspect);
         }
+        if (own_widening) offer(kAspect16x10);
       } else if (applies) {
         offer(screen);
         offer(kAspect16x9);
@@ -676,6 +677,9 @@ void App::SettingsPage(const ImRect& rect) {
       push(std::move(row));
     }
     group(o.native ? t_.scaling : t_.group_image);
+    // A game whose renderer is its own (Rock Band 4 on the emulator): its picture's switches and rows (kUpscaling)
+    // first in Image, before Anisotropic filtering.
+    if (!o.native) toggle_rows(game::ToggleGroup::kUpscaling);
     // NativeXRenderer's upscaling (launcher 3.9, settings.h): off, AMD FSR 1, NVIDIA NIS, and AMD FSR 3.1 and NVIDIA DLSS
     // where the game marks its views (game::kHasDlaa); then its quality, which sets the internal resolution.
     if (o.native) {

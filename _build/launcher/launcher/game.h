@@ -100,11 +100,12 @@ inline constexpr const char* kAspectRatioCvar = "rb4_aspect_ratio";
 // The game asks for its language itself.
 inline constexpr std::array<Language, 0> kLanguages{};
 
-// No switches or choices of the game's own yet, and no mod packs.
-// Settings > Game: the Discord status (rb4_discord_presence, read by RB4Native.exe: "Playing Rock Band 4" with the
-// menu or the song on the player's Discord profile).
-inline constexpr std::array<Toggle, 1> kToggles{{
+// The game's own switches. Settings > Game: the Discord status (rb4_discord_presence, read by RB4Native.exe: "Playing
+// Rock Band 4" with the menu or the song on the player's Discord profile). Settings > Graphics > Image (kUpscaling,
+// drawn there for this game): AMD FSR 1 (rb4_fsr) for a picture smaller than the window.
+inline constexpr std::array<Toggle, 2> kToggles{{
     {.cvar = "rb4_discord_presence", .default_value = true, .group = ToggleGroup::kGame},
+    {.cvar = "rb4_fsr", .default_value = false, .group = ToggleGroup::kUpscaling},
 }};
 inline constexpr bool kHasModPacks = false;
 // The Convert tab: Clone Hero songs made into Rock Band 4 add-on folders by the LibForge fork's ForgeTool
@@ -126,7 +127,14 @@ inline constexpr const char* kWindowFollowsChoice = "rb4_render_resolution";
 // Each player's auto strum (rb4_player<N>_auto_strum, read by RB4Native.exe's pad library): playing guitar, a fret
 // pressed in a song strums by itself.
 inline constexpr std::array<const char*, 2> kAutoStrumValues{"off", "on"};
-inline constexpr std::array<Choice, 10> kChoices{{
+// Settings > Graphics > Image (RB4Native.exe's LauncherPicture): AMD RCAS sharpening at any size, the brightness (the
+// output's gamma, a step 0.08), and trilinear filtering for the scene's textures. Anisotropic filtering is the
+// launcher's own row (anisotropic_override), which the game reads too.
+inline constexpr std::array<const char*, 4> kSharpeningValues{"off", "low", "medium", "high"};
+// At most 6 values a row (GameTexts::choice_values).
+inline constexpr std::array<const char*, 5> kBrightnessValues{"-2", "-1", "0", "1", "2"};
+inline constexpr std::array<const char*, 2> kTextureFilteringValues{"game", "trilinear"};
+inline constexpr std::array<Choice, 13> kChoices{{
     {.cvar = "rb4_player1_instrument", .values = kInstrumentValues, .default_value = "controller", .group = ToggleGroup::kControlsGlyphs, .quoted = true},
     {.cvar = "rb4_player2_instrument", .values = kInstrumentValues, .default_value = "controller", .group = ToggleGroup::kControlsGlyphs, .quoted = true},
     {.cvar = "rb4_player3_instrument", .values = kInstrumentValues, .default_value = "controller", .group = ToggleGroup::kControlsGlyphs, .quoted = true},
@@ -137,6 +145,9 @@ inline constexpr std::array<Choice, 10> kChoices{{
     {.cvar = "rb4_player2_auto_strum", .values = kAutoStrumValues, .default_value = "off", .group = ToggleGroup::kControlsGlyphs, .quoted = true},
     {.cvar = "rb4_player3_auto_strum", .values = kAutoStrumValues, .default_value = "off", .group = ToggleGroup::kControlsGlyphs, .quoted = true},
     {.cvar = "rb4_player4_auto_strum", .values = kAutoStrumValues, .default_value = "off", .group = ToggleGroup::kControlsGlyphs, .quoted = true},
+    {.cvar = "rb4_sharpening", .values = kSharpeningValues, .default_value = "off", .group = ToggleGroup::kUpscaling, .quoted = true},
+    {.cvar = "rb4_brightness", .values = kBrightnessValues, .default_value = "0", .group = ToggleGroup::kUpscaling},
+    {.cvar = "rb4_texture_filtering", .values = kTextureFilteringValues, .default_value = "game", .group = ToggleGroup::kUpscaling, .quoted = true},
 }};
 inline constexpr bool kHighwayPreview = false;
 inline constexpr HighwayGallery kHighwayGallery{};

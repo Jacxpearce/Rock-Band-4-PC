@@ -1,0 +1,45 @@
+From 8bb4196918a4cc05920a937a5225f5d9d5508aa8 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 12 Dec 2026 16:53:33 -0500
+Subject: [PATCH 71/71] rb4: the installer says at once when update 2.21 is
+ missing
+
+The port runs the game as update 2.21, and the installer found out
+otherwise only after the game's packages were copied (eboot.bin's hash,
+10 to 30 minutes later). Now, once it knows the folder's packages, it
+stops before copying anything when neither the game's package nor an
+update beside it is version 02.21 ("noupdate": what it found and that
+02.21 is needed). The launcher checks the same before Install.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Jnri5zWEn2N7sPHcLwG3Bc
+---
+ src/rb4/game_install.cpp | 12 ++++++++++++
+ 1 file changed, 12 insertions(+)
+
+diff --git a/src/rb4/game_install.cpp b/src/rb4/game_install.cpp
+index 6d7a83df..db5ce0b3 100644
+--- a/src/rb4/game_install.cpp
++++ b/src/rb4/game_install.cpp
+@@ -312,6 +312,18 @@ std::optional<Failure> InstallPackages(const std::filesystem::path& chosen,
+     }
+     std::sort(updates.begin(), updates.end(),
+               [](const Package* a, const Package* b) { return a->version < b->version; });
++    // The game runs as update 2.21 (its eboot.bin, checked after the install): without that update
++    // beside the game's package, say so now, before the game's 20 GB are copied for nothing.
++    constexpr std::string_view kNeededVersion = "02.21";
++    const std::string newest = updates.empty() ? base->version : updates.back()->version;
++    if (newest != kNeededVersion && !(base->version == kNeededVersion)) {
++        return Failure{"noupdate",
++                       updates.empty()
++                           ? "no update package beside the game's in " + Utf8(chosen.parent_path()) +
++                                 " (the game is version " + base->version + "; update 02.21 is needed)"
++                           : "the newest update beside the game's is version " + newest +
++                                 "; update 02.21 is needed"};
++    }
+     order.insert(order.end(), updates.begin(), updates.end());
+     order.insert(order.end(), addons.begin(), addons.end());
+ 
+-- 
+2.43.0
+

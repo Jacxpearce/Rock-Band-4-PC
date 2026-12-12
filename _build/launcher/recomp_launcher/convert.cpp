@@ -562,8 +562,8 @@ fs::path MadeSongFolder(const fs::path& folder) {
 void Conversion::Run(fs::path onyx, fs::path work, fs::path output) { RunForgeTool(onyx, work, output); }
 
 // A PlayStation 4 game: each song (a Clone Hero song or an rb3con) made into an add-on folder (sce_sys\param.sfo,
-// songs\<name>\...) by ForgeTool's ch2folder or con2folder, made in <user data>\Convert and copied into the songs folder's RB4 Conversions, where the DLC page finds it
-// and the game reads it where it is.
+// songs\<name>\...) by ForgeTool's ch2folder or con2folder, made in <user data>\Convert and copied into the game's add-ons
+// folder (addcont\<title ID>, page_convert.cpp's ConvertOutput), installed like any other add-on.
 void Conversion::RunForgeTool(fs::path forgetool, fs::path work, fs::path output) {
   const auto start = std::chrono::steady_clock::now();
   std::error_code ec;
@@ -636,7 +636,7 @@ void Conversion::RunForgeTool(fs::path forgetool, fs::path work, fs::path output
       fs::remove_all(part, ignored);
       Log("convert: %s: the song could not be written to %s: %s", source.Label().c_str(), Utf8Of(target).c_str(),
           ec.message().c_str());
-      SetSong(i, SongState::kFailed, {}, "it could not be written to the RB4 Conversions folder: " + ec.message());
+      SetSong(i, SongState::kFailed, {}, "it could not be written to the add-ons folder: " + ec.message());
       continue;
     }
     fs::remove_all(folder, ec);

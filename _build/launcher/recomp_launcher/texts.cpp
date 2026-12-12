@@ -4503,12 +4503,14 @@ Texts ForPs4(Texts t) {
   t.settings_controls_note =
       "Keyboard: player 1 plays with the keys on Controls > Keyboard. Controllers work as they are.";
   t.need_iso = "Your PlayStation 4 packages";
-  t.need_iso_hint = "Your copy of %s: its fake packages (fPKG: the game, its update, its add-ons), or a dump.";
+  t.need_iso_hint =
+      "Your copy of %s as fake packages (fPKG) in one folder: the game AND its update 2.21 (both are needed), and your "
+      "add-ons if you have them. Or a dump of version 2.21.";
   t.choose_title = "Choose your package";
   t.choose_text =
-      "Select one of the PlayStation 4 packages (.pkg) of %s: the others in its folder are installed with it (the "
-      "game, its updates, its add-ons). A dump works too: choose its eboot.bin. We check that it is the right game "
-      "first.";
+      "Select one of the PlayStation 4 packages (.pkg) of %s: the others in its folder are installed with it. The "
+      "folder needs the game's own package and its update 2.21 (add-ons are optional). A dump of version 2.21 works "
+      "too: choose its eboot.bin. We check all of this before installing.";
   t.drop_here = "Drag a package or eboot.bin here";
   t.iso_detail = "%s · PlayStation 4 · %s";
   t.iso_verified = "Verified: %s · PlayStation 4";
@@ -4542,7 +4544,8 @@ Texts ForPs4(Texts t) {
   t.convert_heading = "Clone Hero and RB3 to Rock Band 4";
   t.convert_text =
       "Add Clone Hero song folders (with a song.ini), .sng files or Rock Band 3 packages (rb3con). ForgeTool makes "
-      "each into a Rock Band 4 add-on in the RB4 Conversions folder of your songs folder, where the game finds it.";
+      "each into a Rock Band 4 add-on, installed in the game's add-ons folder (addcont, next to the game) like any "
+      "other: it shows on the DLC tab, where you can turn it off or remove it.";
   t.convert_add_files = "Add files…";
   t.convert_empty_text =
       "Add a song folder, a folder of songs, .sng files or rb3con files, or drop them on this window.";
@@ -4560,7 +4563,7 @@ Texts ForPs4(Texts t) {
       "Choose your songs folder on the DLC tab first: the converted songs go to its RB4 Conversions folder.";
   t.convert_no_onyx =
       "ForgeTool is missing: it belongs in the forgetool folder next to the launcher (the build script puts it there).";
-  t.convert_open_folder = "Open the RB4 Conversions folder";
+  t.convert_open_folder = "Open the add-ons folder";
   t.convert_building = "Making the Rock Band 4 song (audio takes a minute or two)…";
   // The Controls tab's second section: each player's instrument (game.h's kChoices).
   t.group_glyphs = "Players";

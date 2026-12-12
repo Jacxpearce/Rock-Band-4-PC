@@ -410,6 +410,7 @@ Size AutoScale(Size output);
 // ultrawide one's (5120x1440). The wide ones as the options file writes them (4 decimals), so that the render size
 // computed here is the renderer's, before and after the file is read again.
 inline constexpr double kAspect16x9 = 16.0 / 9.0;
+inline constexpr double kAspect16x10 = 16.0 / 10.0;
 inline constexpr double kAspect21x9 = 2.3889;
 inline constexpr double kAspect32x9 = 3.5556;
 

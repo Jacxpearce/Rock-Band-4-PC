@@ -10,9 +10,14 @@ const GameTexts& GameTextsFor(uint32_t) {
   static const GameTexts kEnglish{
       .welcome_title = nullptr,
       .welcome_text = nullptr,
-      .toggles = {"Discord status", "Show the song you play on your Discord profile."},
+      .toggles = {"Discord status", "Show the song you play on your Discord profile.",
+                  "AMD FSR 1", "Sharper enlarging when the render resolution is below your screen's."},
       .toggle_help = {"While Discord is open on this PC, your profile shows Playing Rock Band 4, with the main menu "
-                      "or the song you play (its title, artist and time). Off: Discord shows nothing from the game."},
+                      "or the song you play (its title, artist and time). Off: Discord shows nothing from the game.",
+                      "When the render resolution (Display) is lower than the window or screen, AMD FidelityFX Super "
+                      "Resolution 1 enlarges the picture with sharper edges than plain scaling, so a lower render "
+                      "resolution runs faster and still looks clean. At or above your screen's resolution it does "
+                      "nothing: the picture is then scaled down, which smooths its edges (supersampling)."},
       .choices = {"Player 1's instrument", "What the game sees player 1's controller as.",
                   "Player 2's instrument", "What the game sees player 2's controller as.",
                   "Player 3's instrument", "What the game sees player 3's controller as.",
@@ -22,7 +27,10 @@ const GameTexts& GameTextsFor(uint32_t) {
                   "Player 1's auto strum", "Playing guitar, the frets play notes without strumming.",
                   "Player 2's auto strum", "Playing guitar, the frets play notes without strumming.",
                   "Player 3's auto strum", "Playing guitar, the frets play notes without strumming.",
-                  "Player 4's auto strum", "Playing guitar, the frets play notes without strumming."},
+                  "Player 4's auto strum", "Playing guitar, the frets play notes without strumming.",
+                  "Sharpening", "AMD CAS-style sharpening (RCAS) of the whole picture.",
+                  "Brightness", "Lighter or darker than the game's own picture.",
+                  "Texture filtering", "How smoothly textures blend into the distance."},
       .choice_help = {
           "Vocals: a controller as the game's own, for a player who sings (with the microphone chosen on the "
           "Controls tab) or only uses the menus. Guitar: a guitar the PC sees as a controller (an Xbox 360 guitar, "
@@ -32,13 +40,20 @@ const GameTexts& GameTextsFor(uint32_t) {
           "The game draws its picture at this size, and the window shows it scaled to fit. Higher looks sharper and "
           "needs a faster graphics card and more video memory; lower is faster. 1920x1080 is what the PS4 draws. On "
           "a screen wider than 16:9 (Image format, below) the game draws that much wider at this height, up to 3840 "
-          "pixels wide.",
+          "pixels wide; on a 16:10 screen it draws taller (1920x1200 for 1920x1080).",
           "Automatic shows the buttons of the controller you are using (keys while you use the keyboard). Xbox 360 "
           "is the launcher's own drawn buttons. The others always show that controller's buttons.",
           "On: in a song, each fret you press strums by itself, so you play with the frets alone (the strum still "
           "works). In the menus the frets work as always. For a player whose instrument is Guitar, on the keyboard "
           "or a controller.",
-          nullptr, nullptr, nullptr},
+          nullptr, nullptr, nullptr,
+          "Sharpens the final picture with AMD's Robust Contrast Adaptive Sharpening, at any render resolution, with "
+          "AMD FSR 1 or without it. Low is subtle; High is strong and can show halos on the highway's edges.",
+          "The picture's gamma: each step a little lighter or darker than the game's own (the middle). For a dark "
+          "screen or room, or a washed-out one. The menus and the highway change alike.",
+          "Game's own: as the PS4 draws. Trilinear: the textures of the stage, the crowd and the highway blend between "
+          "their detail levels instead of stepping, so no visible lines where they get blurrier. Anisotropic filtering "
+          "(below) keeps them sharp at an angle, such as the highway toward the horizon."},
       .choice_values = {{{"Vocals", "Guitar", "Drums"},
                          {"Vocals", "Guitar", "Drums"},
                          {"Vocals", "Guitar", "Drums"},
@@ -48,7 +63,10 @@ const GameTexts& GameTextsFor(uint32_t) {
                          {"Off", "On"},
                          {"Off", "On"},
                          {"Off", "On"},
-                         {"Off", "On"}}},
+                         {"Off", "On"},
+                         {"Off", "Low", "Medium", "High"},
+                         {"Darker", "Slightly darker", "Default", "Slightly brighter", "Brighter"},
+                         {"Game's own", "Trilinear"}}},
       .extracting_title = "Installing the game",
       .extracting_text =
           "RB4Native.exe installs the game, its update and its add-ons from your packages. This takes 10 to 30 "

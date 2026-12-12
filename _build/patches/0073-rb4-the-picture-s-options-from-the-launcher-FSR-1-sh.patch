@@ -1,0 +1,234 @@
+From fe952e4334d8902265e4991f66bc6ef1f0bfaa89 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 12 Dec 2026 16:57:15 -0500
+Subject: [PATCH] rb4: the picture's options from the launcher: FSR 1,
+ sharpening, brightness, filtering
+
+Settings > Graphics > Image in the launcher, read with its other options
+(LauncherPicture):
+
+- rb4_fsr: AMD FSR 1 (the emulator's FSR pass) enlarges a picture drawn
+  smaller than the window; off, plain scaling as before.
+- rb4_sharpening off/low/medium/high: AMD RCAS, now also on its own and
+  at any size: the FSR pass then sharpens at the picture's own size
+  (Settings::upscale false) and the post-process pass scales it.
+- rb4_brightness -3..3: the post-process pass's gamma (0.08 a step).
+- anisotropic_override (the launcher's existing Anisotropic filtering
+  row: 2x to 16x, off the game's own) and rb4_texture_filtering
+  "trilinear": for the textures with mipmaps read with linear filtering,
+  the scene's surfaces; render targets and pictures without mipmaps keep
+  the game's own sampling.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Jnri5zWEn2N7sPHcLwG3Bc
+---
+ src/rb4/launcher_mode.cpp                     | 41 +++++++++++++++++++
+ src/rb4/launcher_mode.h                       | 16 ++++++++
+ .../renderer_vulkan/host_passes/fsr_pass.cpp  |  9 +++-
+ .../renderer_vulkan/host_passes/fsr_pass.h    |  2 +
+ .../renderer_vulkan/vk_presenter.cpp          |  4 ++
+ src/video_core/texture_cache/sampler.cpp      | 34 ++++++++++++---
+ 6 files changed, 99 insertions(+), 7 deletions(-)
+
+diff --git a/src/rb4/launcher_mode.cpp b/src/rb4/launcher_mode.cpp
+index 3e3cb081..2a26b07c 100644
+--- a/src/rb4/launcher_mode.cpp
++++ b/src/rb4/launcher_mode.cpp
+@@ -164,6 +164,14 @@ int LauncherMonitor() {
+     return g_launcher_monitor;
+ }
+ 
++namespace {
++LauncherGraphics g_graphics;
++} // namespace
++
++const LauncherGraphics& LauncherPicture() {
++    return g_graphics;
++}
++
+ namespace {
+ // rb4_render_resolution within what the launcher offers (1280x720 to 3840x2160); 1920x1080
+ // otherwise.
+@@ -423,6 +431,39 @@ void ApplyLauncherOptions() {
+         }
+         EmulatorSettings.SetMics(mics);
+     }
++    // The picture (Settings > Graphics > Image): AMD FSR 1 for a picture smaller than the window,
++    // its sharpening (RCAS: low, medium, high; at any size, FSR or not), the brightness, and the
++    // textures' filtering.
++    {
++        const auto* fsr = get("rb4_fsr");
++        const auto* sharpening = get("rb4_sharpening");
++        const bool upscale = fsr && *fsr == "true";
++        const std::string sharpen = sharpening ? *sharpening : "off";
++        // RCAS's attenuation in stops, in thousandths: 0 the sharpest.
++        const int attenuation = sharpen == "high" ? 200 : sharpen == "medium" ? 600 : 1200;
++        const bool sharpens = sharpen == "low" || sharpen == "medium" || sharpen == "high";
++        if (fsr || sharpening) {
++            EmulatorSettings.SetFsrEnabled(upscale || sharpens);
++            EmulatorSettings.SetRcasEnabled(sharpens);
++            EmulatorSettings.SetRcasAttenuation(attenuation);
++            g_graphics.fsr_upscale = upscale;
++        }
++        if (const auto* brightness = get("rb4_brightness")) {
++            const int step = std::clamp(std::atoi(brightness->c_str()), -3, 3);
++            g_graphics.gamma = 1.0f - 0.08f * static_cast<float>(step);
++        }
++        if (const auto* aniso = get("anisotropic_override")) {
++            const int level = std::atoi(aniso->c_str());  // the launcher's: 0 off, 2..5 = 2x..16x
++            g_graphics.anisotropy = level >= 2 && level <= 5 ? 1 << (level - 1) : 0;
++        }
++        if (const auto* filtering = get("rb4_texture_filtering")) {
++            g_graphics.trilinear = *filtering == "trilinear";
++        }
++        LOG_INFO(Loader,
++                 "rb4: picture: FSR 1 {}, sharpening {}, gamma {:.2f}, anisotropy {}, trilinear {}",
++                 upscale ? "on" : "off", sharpens ? sharpen : "off", g_graphics.gamma,
++                 g_graphics.anisotropy, g_graphics.trilinear);
++    }
+     if (const auto* rate = get("rb4_frame_rate")) {
+         const int fps = std::atoi(rate->c_str());
+         if (fps >= 60 && fps <= 360) {
+diff --git a/src/rb4/launcher_mode.h b/src/rb4/launcher_mode.h
+index 8ecf1115..721d8e3e 100644
+--- a/src/rb4/launcher_mode.h
++++ b/src/rb4/launcher_mode.h
+@@ -53,4 +53,20 @@ unsigned long long LauncherGpuHeapExtraBytes();
+ // others in SDL's order; 0 when there is none.
+ int LauncherMonitor();
+ 
++// The launcher's picture options (Settings > Graphics > Image), read by ApplyLauncherOptions; as
++// shadPS4 has them without the launcher. AMD FSR 1 and its sharpening are the emulator's own
++// settings (fsr_enabled, rcas_enabled, rcas_attenuation), set there too.
++struct LauncherGraphics {
++    // rb4_fsr: a picture smaller than the window enlarged by AMD FSR 1 (false: plain scaling, and
++    // the FSR pass, when it runs for the sharpening alone, keeps the game's size).
++    bool fsr_upscale = true;
++    // rb4_brightness: the output's gamma (the post-process pass's; below 1 brighter).
++    float gamma = 1.0f;
++    // anisotropic_override: 2, 4, 8 or 16 for the textures with mipmaps; 0 the game's own.
++    int anisotropy = 0;
++    // rb4_texture_filtering "trilinear": the textures with mipmaps blended between their levels.
++    bool trilinear = false;
++};
++const LauncherGraphics& LauncherPicture();
++
+ } // namespace Rb4
+diff --git a/src/video_core/renderer_vulkan/host_passes/fsr_pass.cpp b/src/video_core/renderer_vulkan/host_passes/fsr_pass.cpp
+index 4dd46cf9..bd9dd90f 100644
+--- a/src/video_core/renderer_vulkan/host_passes/fsr_pass.cpp
++++ b/src/video_core/renderer_vulkan/host_passes/fsr_pass.cpp
+@@ -136,7 +136,14 @@ vk::ImageView FsrPass::Render(vk::CommandBuffer cmdbuf, vk::ImageView input,
+         DebugState.is_using_fsr = false;
+         return input;
+     }
+-    if (input_size.width >= output_size.width && input_size.height >= output_size.height) {
++    // The sharpening alone (no upscaling chosen, or a picture as large as the window or larger):
++    // RCAS at the picture's own size, the post-process pass scaling it to the window as without it.
++    if (settings.use_rcas &&
++        (!settings.upscale ||
++         (input_size.width >= output_size.width && input_size.height >= output_size.height))) {
++        output_size = input_size;
++    } else if (!settings.upscale ||
++               (input_size.width >= output_size.width && input_size.height >= output_size.height)) {
+         DebugState.is_using_fsr = false;
+         return input;
+     }
+diff --git a/src/video_core/renderer_vulkan/host_passes/fsr_pass.h b/src/video_core/renderer_vulkan/host_passes/fsr_pass.h
+index 3d48d85b..a9ed20e8 100644
+--- a/src/video_core/renderer_vulkan/host_passes/fsr_pass.h
++++ b/src/video_core/renderer_vulkan/host_passes/fsr_pass.h
+@@ -13,6 +13,8 @@ class FsrPass {
+ public:
+     struct Settings {
+         bool enable{true};
++        // Rock Band 4's launcher: false for the sharpening alone, at the picture's own size.
++        bool upscale{true};
+         bool use_rcas{true};
+         float rcas_attenuation{0.25f};
+     };
+diff --git a/src/video_core/renderer_vulkan/vk_presenter.cpp b/src/video_core/renderer_vulkan/vk_presenter.cpp
+index c5d4629d..31c6b3c7 100644
+--- a/src/video_core/renderer_vulkan/vk_presenter.cpp
++++ b/src/video_core/renderer_vulkan/vk_presenter.cpp
+@@ -20,6 +20,7 @@
+ #include "video_core/buffer_cache/buffer.h"
+ #include "video_core/renderdoc.h"
+ #include "video_core/renderer_vulkan/vk_platform.h"
++#include "rb4/launcher_mode.h"
+ #include "video_core/renderer_vulkan/vk_presenter.h"
+ #include "video_core/renderer_vulkan/vk_rasterizer.h"
+ #include "video_core/texture_cache/image.h"
+@@ -488,6 +489,9 @@ Presenter::Presenter(Frontend::WindowSDL& window_, AmdGpu::Liverpool* liverpool_
+     fsr_settings.use_rcas = EmulatorSettings.IsRcasEnabled();
+     fsr_settings.rcas_attenuation =
+         static_cast<float>(EmulatorSettings.GetRcasAttenuation() / 1000.f);
++    // Rock Band 4's launcher (Settings > Graphics > Image): FSR's upscaling, and the brightness.
++    fsr_settings.upscale = Rb4::LauncherPicture().fsr_upscale;
++    pp_settings.gamma = Rb4::LauncherPicture().gamma;
+ 
+     fsr_pass.Create(device, instance.GetAllocator(), num_images);
+     pp_pass.Create(device, swapchain.GetSurfaceFormat().format);
+diff --git a/src/video_core/texture_cache/sampler.cpp b/src/video_core/texture_cache/sampler.cpp
+index 192ad33d..948e365c 100644
+--- a/src/video_core/texture_cache/sampler.cpp
++++ b/src/video_core/texture_cache/sampler.cpp
+@@ -4,6 +4,7 @@
+ #include <algorithm>
+ #include "video_core/renderer_vulkan/liverpool_to_vk.h"
+ #include "video_core/renderer_vulkan/vk_instance.h"
++#include "rb4/launcher_mode.h"
+ #include "video_core/texture_cache/sampler.h"
+ 
+ namespace VideoCore {
+@@ -11,12 +12,33 @@ namespace VideoCore {
+ Sampler::Sampler(const Vulkan::Instance& instance, const AmdGpu::Sampler& sampler,
+                  const AmdGpu::BorderColorBuffer border_color_base, const bool is_depth) {
+     using namespace Vulkan;
+-    const bool anisotropy_enable = instance.IsAnisotropicFilteringSupported() &&
+-                                   (AmdGpu::IsAnisoFilter(sampler.xy_mag_filter) ||
+-                                    AmdGpu::IsAnisoFilter(sampler.xy_min_filter));
++    // Rock Band 4's launcher (Settings > Graphics > Image): anisotropic filtering and trilinear
++    // filtering for the textures with mipmaps read with linear filtering (the scene's surfaces;
++    // render targets and the UI's pictures have none; shadow maps are left alone), the game's own
++    // for the others.
++    const auto& picture = Rb4::LauncherPicture();
++    const bool mipmapped_linear =
++        !is_depth && sampler.mip_filter != AmdGpu::MipFilter::None &&
++        LiverpoolToVK::Filter(sampler.xy_min_filter) == vk::Filter::eLinear;
++    const bool forced_anisotropy = picture.anisotropy > 1 && mipmapped_linear &&
++                                   instance.IsAnisotropicFilteringSupported();
++    const bool anisotropy_enable = forced_anisotropy ||
++                                   (instance.IsAnisotropicFilteringSupported() &&
++                                    (AmdGpu::IsAnisoFilter(sampler.xy_mag_filter) ||
++                                     AmdGpu::IsAnisoFilter(sampler.xy_min_filter)));
++    const float game_anisotropy = AmdGpu::IsAnisoFilter(sampler.xy_mag_filter) ||
++                                          AmdGpu::IsAnisoFilter(sampler.xy_min_filter)
++                                      ? sampler.MaxAniso()
++                                      : 1.0f;
+     const float max_anisotropy =
+-        anisotropy_enable ? std::clamp(sampler.MaxAniso(), 1.0f, instance.MaxSamplerAnisotropy())
+-                          : 1.0f;
++        !anisotropy_enable ? 1.0f
++        : forced_anisotropy
++            ? std::clamp(std::max(float(picture.anisotropy), game_anisotropy), 1.0f,
++                         instance.MaxSamplerAnisotropy())
++            : std::clamp(sampler.MaxAniso(), 1.0f, instance.MaxSamplerAnisotropy());
++    const vk::SamplerMipmapMode mipmap_mode = picture.trilinear && mipmapped_linear
++                                                  ? vk::SamplerMipmapMode::eLinear
++                                                  : LiverpoolToVK::MipFilter(sampler.mip_filter);
+     auto border_color = LiverpoolToVK::BorderColor(sampler.border_color_type);
+     if (border_color == vk::BorderColor::eFloatCustomEXT &&
+         !instance.IsCustomBorderColorSupported()) {
+@@ -47,7 +69,7 @@ Sampler::Sampler(const Vulkan::Instance& instance, const AmdGpu::Sampler& sample
+         .pNext = custom_color ? &*custom_color : nullptr,
+         .magFilter = LiverpoolToVK::Filter(sampler.xy_mag_filter),
+         .minFilter = LiverpoolToVK::Filter(sampler.xy_min_filter),
+-        .mipmapMode = LiverpoolToVK::MipFilter(sampler.mip_filter),
++        .mipmapMode = mipmap_mode,
+         .addressModeU = LiverpoolToVK::ClampMode(sampler.clamp_x),
+         .addressModeV = LiverpoolToVK::ClampMode(sampler.clamp_y),
+         .addressModeW = LiverpoolToVK::ClampMode(sampler.clamp_z),
+-- 
+2.43.0
+

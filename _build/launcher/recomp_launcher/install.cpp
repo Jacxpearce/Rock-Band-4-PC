@@ -21,6 +21,7 @@
 #include <cwctype>
 #include <fstream>
 #include <iterator>
+#include <map>
 #include <memory>
 #include <string_view>
 #include <vector>
@@ -128,6 +129,106 @@ bool ReadPs4Package(const std::filesystem::path& path, std::string& title_id) {
   if (!file.read(data, sizeof(data)) || std::memcmp(data, "\x7F" "CNT", 4) != 0) return false;
   title_id.assign(data + 0x40 + 7, 9);
   return true;
+}
+
+// A PSF's (param.sfo's) strings by key.
+std::map<std::string, std::string> ParseSfo(const std::vector<char>& sfo) {
+  std::map<std::string, std::string> values;
+  auto le = [&](size_t at, size_t size) {
+    uint32_t value = 0;
+    for (size_t i = 0; i < size && at + i < sfo.size(); ++i) value |= uint32_t(uint8_t(sfo[at + i])) << (8 * i);
+    return value;
+  };
+  if (sfo.size() < 20 || std::memcmp(sfo.data(), "\0PSF", 4) != 0) return values;
+  const uint32_t keys = le(8, 4), data = le(12, 4), count = le(16, 4);
+  for (uint32_t i = 0; i < count && 20 + size_t(i) * 16 + 16 <= sfo.size(); ++i) {
+    const size_t entry = 20 + size_t(i) * 16;
+    const size_t key = keys + le(entry, 2);
+    const uint32_t format = le(entry + 2, 2), length = le(entry + 4, 4);
+    const size_t value = data + le(entry + 12, 4);
+    if (format != 0x0204 || key >= sfo.size() || value + length > sfo.size()) continue;  // strings only
+    std::string name(sfo.data() + key, strnlen(sfo.data() + key, sfo.size() - key));
+    std::string text(sfo.data() + value, length);
+    while (!text.empty() && text.back() == '\0') text.pop_back();
+    values[name] = text;
+  }
+  return values;
+}
+
+// A package's param.sfo: entry 0x1000 of its entry table (big-endian: the count at 0x10, the table at 0x18, 32 bytes
+// an entry: ID, name, flags, flags, offset, size), stored as it is in a fake package. Empty when it is encrypted or
+// cannot be read: then the game's installer judges.
+std::map<std::string, std::string> Ps4PackageSfo(const std::filesystem::path& path) {
+  std::ifstream file(path, std::ios::binary);
+  unsigned char head[0x20];
+  if (!file.read(reinterpret_cast<char*>(head), sizeof(head)) || std::memcmp(head, "\x7F" "CNT", 4) != 0) return {};
+  auto be = [](const unsigned char* p) { return uint32_t(p[0]) << 24 | uint32_t(p[1]) << 16 | uint32_t(p[2]) << 8 | p[3]; };
+  const uint32_t count = be(head + 0x10), table = be(head + 0x18);
+  if (count > 4096) return {};
+  file.seekg(std::streamoff(table));
+  for (uint32_t i = 0; i < count; ++i) {
+    unsigned char entry[32];
+    if (!file.read(reinterpret_cast<char*>(entry), sizeof(entry))) return {};
+    if (be(entry) != 0x1000) continue;
+    if (be(entry + 8) & 0x80000000u) return {};  // encrypted
+    const uint32_t offset = be(entry + 0x10), size = be(entry + 0x14);
+    if (size == 0 || size > (1u << 20)) return {};
+    std::vector<char> sfo(size);
+    file.seekg(std::streamoff(offset));
+    if (!file.read(sfo.data(), std::streamsize(size))) return {};
+    return ParseSfo(sfo);
+  }
+  return {};
+}
+
+// The packages of the chosen one's folder that are this game's: the game's own (CATEGORY gd), its updates (gp) and
+// add-ons (ac), as the game's installer will take them (src/rb4/game_install.cpp, InstallPackages); the result
+// kNoBase or kNoUpdate when the folder lacks the game or its update kPs4Version, which the port runs as.
+void CheckPs4Folder(IsoCheck& check) {
+  constexpr const char* kPs4Version = "02.21";
+  std::string base_version, newest_update;
+  bool base = false, unknown = false;
+  int updates = 0, addons = 0;
+  std::error_code ec;
+  for (const auto& entry : std::filesystem::directory_iterator(check.path.parent_path(), ec)) {
+    std::wstring ext = entry.path().extension().wstring();
+    std::transform(ext.begin(), ext.end(), ext.begin(), [](wchar_t c) { return wchar_t(std::towlower(c)); });
+    std::error_code file_ec;
+    if (ext != L".pkg" || !entry.is_regular_file(file_ec)) continue;
+    std::string title_id;
+    if (!ReadPs4Package(entry.path(), title_id) || title_id != GAME_PS4_TITLE_ID) continue;
+    const auto sfo = Ps4PackageSfo(entry.path());
+    const auto category = sfo.find("CATEGORY");
+    const auto version = sfo.find("APP_VER");
+    if (category == sfo.end()) {
+      unknown = true;
+      continue;
+    }
+    const std::string v = version != sfo.end() ? version->second : std::string();
+    if (category->second.rfind("ac", 0) == 0) {
+      ++addons;
+    } else if (category->second.rfind("gp", 0) == 0) {
+      ++updates;
+      if (v > newest_update) newest_update = v;
+    } else {
+      base = true;
+      base_version = v;
+    }
+  }
+  std::string found;
+  if (base) found = "Game " + (base_version.empty() ? std::string("?") : base_version);
+  if (!newest_update.empty()) found += (found.empty() ? "" : " \xC2\xB7 ") + std::string("update ") + newest_update;
+  if (base && updates == 0 && base_version != kPs4Version) found += " \xC2\xB7 no update";
+  if (addons > 0) {
+    found += (found.empty() ? "" : " \xC2\xB7 ") + std::to_string(addons) + (addons == 1 ? " add-on" : " add-ons");
+  }
+  check.ps4_found = found;
+  if (unknown) return;  // a package whose param.sfo cannot be read here: the installer checks it
+  if (!base) {
+    check.result = IsoCheck::Result::kNoBase;
+  } else if (base_version != kPs4Version && newest_update != kPs4Version) {
+    check.result = IsoCheck::Result::kNoUpdate;
+  }
 }
 
 bool IsPs4Executable(const std::filesystem::path& path) {
@@ -250,6 +351,21 @@ IsoCheck CheckIso(const std::filesystem::path& path) {
     check.result = title_id.empty() ? IsoCheck::Result::kNoExecutable
                    : title_id != GAME_PS4_TITLE_ID ? IsoCheck::Result::kOtherGame
                                                    : IsoCheck::Result::kValid;
+    if (check.result == IsoCheck::Result::kValid) {
+      if (IsPs4Executable(path)) {
+        // A dump: its version from its param.sfo, which must be the update's.
+        std::ifstream file(path.parent_path() / "sce_sys" / "param.sfo", std::ios::binary);
+        std::vector<char> sfo((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+        const auto values = ParseSfo(sfo);
+        const auto version = values.find("APP_VER");
+        if (version != values.end() && !version->second.empty()) {
+          check.ps4_found = "Version " + version->second;
+          if (version->second != "02.21") check.result = IsoCheck::Result::kOtherVersion;
+        }
+      } else {
+        CheckPs4Folder(check);
+      }
+    }
     return check;
   }
 #endif
@@ -493,6 +609,7 @@ void Extraction::RunPackage(const std::filesystem::path& package, const std::fil
         : error_kind == "damaged"      ? "The package is damaged or incomplete."
         : error_kind == "unsupported"  ? "The package uses a format the installer cannot read."
         : error_kind == "nobase"       ? "The game's own package is not in the same folder as the update."
+        : error_kind == "noupdate"     ? "Update 2.21's package is not in the same folder as the game's."
         : error_kind == "otherversion" ? "This is another version of the game. Install its update too."
         : error_kind == "noexecutable" ? "The folder has no eboot.bin."
         : error_kind == "build"        ? "The game's code could not be built for this PC."
