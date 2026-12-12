@@ -1,0 +1,37 @@
+From bfb68cb47b66138de608ae1b401cc9334e85d89c Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Mon, 7 Dec 2026 16:08:36 -0500
+Subject: [PATCH] rb4native: the quit prompt checks RBMetaState's vtable
+ pointer as objects hold it (16 bytes in)
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Jnri5zWEn2N7sPHcLwG3Bc
+---
+ src/rb4native/host/quit_prompt.cpp | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/src/rb4native/host/quit_prompt.cpp b/src/rb4native/host/quit_prompt.cpp
+index 00542541..73c4c4d9 100644
+--- a/src/rb4native/host/quit_prompt.cpp
++++ b/src/rb4native/host/quit_prompt.cpp
+@@ -28,7 +28,7 @@ using PadData = Libraries::Pad::OrbisPadData;
+ using PadButtons = Libraries::Pad::OrbisPadButtonDataOffset;
+ 
+ constexpr u64 kMetaState = 0x1AFF588;        // theRBMetaState
+-constexpr u64 kMetaStateVtable = 0x1970888;  // RBMetaState's vtable
++constexpr u64 kMetaStateVtable = 0x1970888;  // RBMetaState's vtable (objects point 16 bytes in)
+ constexpr int kLayoutMainMenu = 4;
+ constexpr u32 kCross = 0x4000, kCircle = 0x2000;
+ 
+@@ -50,7 +50,7 @@ bool OnMainMenu() {
+     const u8* state = reinterpret_cast<const u8*>(base + kMetaState);
+     u64 vtable = 0;
+     std::memcpy(&vtable, state, 8);
+-    if (vtable != base + kMetaStateVtable) {
++    if (vtable != base + kMetaStateVtable + 0x10) {
+         Log("quit prompt: Circle, but theRBMetaState is not where expected (vtable %#llx, base %#llx)",
+             (unsigned long long)vtable, (unsigned long long)base);
+         return false;
+-- 
+2.43.0
+

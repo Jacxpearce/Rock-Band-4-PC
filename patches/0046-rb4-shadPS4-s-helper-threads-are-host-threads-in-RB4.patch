@@ -1,0 +1,67 @@
+From 986bf1b04b577e746095cd8f904885f9144c1210 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Mon, 7 Dec 2026 14:14:34 -0500
+Subject: [PATCH] rb4: shadPS4's helper threads are host threads in RB4Native
+ (sceAudioOutClose joined from a game thread)
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Jnri5zWEn2N7sPHcLwG3Bc
+---
+ src/core/libraries/kernel/threads.h | 13 ++++++++++++-
+ 1 file changed, 12 insertions(+), 1 deletion(-)
+
+diff --git a/src/core/libraries/kernel/threads.h b/src/core/libraries/kernel/threads.h
+index dec85114..15ff8f3e 100644
+--- a/src/core/libraries/kernel/threads.h
++++ b/src/core/libraries/kernel/threads.h
+@@ -7,6 +7,7 @@
+ #include "common/polyfill_thread.h"
+ #include "core/libraries/kernel/threads/pthread.h"
+ #include "core/tls.h"
++#include "rb4/native_hooks.h"
+ 
+ namespace Core::Loader {
+ class SymbolsResolver;
+@@ -71,6 +72,12 @@ public:
+ 
+     void Run(std::function<void(std::stop_token)>&& func) {
+         this->func = std::move(func);
++        // RB4Native.exe: the game's threads are the native runtime's, with no shadPS4 thread to
++        // join from, and this is host code: a host thread.
++        if (Rb4::Native::Get().enabled) {
++            host_thread = std::thread([this] { this->func(stop.get_token()); });
++            return;
++        }
+         PthreadAttrT attr{};
+         posix_pthread_attr_init(&attr);
+         posix_pthread_create(&thread, &attr, HOST_CALL(RunWrapper), this);
+@@ -78,6 +85,9 @@ public:
+     }
+ 
+     void Join() {
++        if (host_thread.joinable()) {
++            host_thread.join();
++        }
+         if (thread) {
+             posix_pthread_join(thread, nullptr);
+             thread = nullptr;
+@@ -85,7 +95,7 @@ public:
+     }
+ 
+     bool Joinable() const {
+-        return thread != nullptr;
++        return thread != nullptr || host_thread.joinable();
+     }
+ 
+     void Stop() {
+@@ -106,6 +116,7 @@ public:
+ 
+ private:
+     PthreadT thread{};
++    std::thread host_thread;
+     std::function<void(std::stop_token)> func;
+     std::stop_source stop;
+ };
+-- 
+2.43.0
+

@@ -1,0 +1,72 @@
+From f2d27eb8080c3540142cb11a313b7c2ba7d18c46 Mon Sep 17 00:00:00 2001
+From: RB4 Recomp <rb4@localhost>
+Date: Sun, 6 Dec 2026 21:49:55 -0500
+Subject: [PATCH] rb4: The launcher's profile name as player 1's name in the
+ game
+
+The launcher writes rb4_profile_name into rb4_options.toml at Play; it becomes
+player 1's PS4 user name (16 bytes at most, cut on a character), which the
+game shows as the player's.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Jnri5zWEn2N7sPHcLwG3Bc
+---
+ src/rb4/launcher_mode.cpp | 35 +++++++++++++++++++++++++++++++++++
+ 1 file changed, 35 insertions(+)
+
+diff --git a/src/rb4/launcher_mode.cpp b/src/rb4/launcher_mode.cpp
+index 9775fbb0..fd15f542 100644
+--- a/src/rb4/launcher_mode.cpp
++++ b/src/rb4/launcher_mode.cpp
+@@ -12,6 +12,7 @@
+ 
+ #include "common/logging/log.h"
+ #include "core/emulator_settings.h"
++#include "core/user_settings.h"
+ #include "rb4/game_image.h"
+ 
+ #include <SDL3/SDL_messagebox.h>
+@@ -212,6 +213,40 @@ void ApplyLauncherOptions() {
+             EmulatorSettings.SetPlayers(players);
+         }
+     }
++    // The launcher's profile name: player 1's PS4 user name, which the game shows as the player's
++    // (sceUserServiceGetUserName). The console allows 16 bytes; the name is cut on a character's
++    // boundary. The other players keep "Player 2"...
++    if (const auto* raw = get("rb4_profile_name")) {
++        std::string name;
++        for (size_t i = 0; i < raw->size(); ++i) {
++            const char c = (*raw)[i];
++            if (c == '\\' && i + 1 < raw->size()) {
++                name += (*raw)[++i];
++            } else {
++                name += c;
++            }
++        }
++        constexpr size_t kMaxName = 16;
++        if (name.size() > kMaxName) {
++            size_t cut = kMaxName;
++            while (cut > 0 && (static_cast<unsigned char>(name[cut]) & 0xC0) == 0x80) {
++                --cut;
++            }
++            name.resize(cut);
++        }
++        if (!name.empty()) {
++            bool renamed = false;
++            for (auto& user : UserManagement.GetUsers().user) {
++                if (user.player_index == 1 && user.user_name != name) {
++                    user.user_name = name;
++                    renamed = true;
++                }
++            }
++            if (renamed) {
++                UserSettings.Save();
++            }
++        }
++    }
+     // Each controller's layout and whammy calibration from the Controls tab (controller_remap.h).
+     {
+         const auto text = [&](const char* key) {
+-- 
+2.43.0
+

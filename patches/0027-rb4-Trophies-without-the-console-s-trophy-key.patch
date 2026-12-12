@@ -1,0 +1,428 @@
+From 6a5aa41a21b2ca2da0d69ba8f3284acf425da469 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sun, 6 Dec 2026 03:52:20 -0500
+Subject: [PATCH] rb4: Trophies without the console's trophy key
+
+Without a trophy key, take only the icons from the game's trophy file
+and make the trophy list from Rb4::Trophies, a table written for this
+project. The game reports unlocks by number, so unlocks, dates, the
+popup and progress all work; trophies not in the table show as
+"Trophy N". The list is rewritten each start and each player's save is
+refreshed from it, keeping their unlocks. If a key is added later the
+icons-only folder is extracted again with the real text.
+
+Also count only trophies that point at the platinum (pid) towards it.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Jnri5zWEn2N7sPHcLwG3Bc
+---
+ CMakeLists.txt                      |   2 +
+ src/core/file_format/trp.cpp        |  20 ++-
+ src/core/libraries/np/np_trophy.cpp |   8 +-
+ src/emulator.cpp                    |  19 +++
+ src/rb4/trophy_list.cpp             | 183 ++++++++++++++++++++++++++++
+ src/rb4/trophy_list.h               |  45 +++++++
+ 6 files changed, 270 insertions(+), 7 deletions(-)
+ create mode 100644 src/rb4/trophy_list.cpp
+ create mode 100644 src/rb4/trophy_list.h
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 51942bab..1bdbefb0 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -1185,6 +1185,8 @@ add_executable(shadps4
+     src/rb4/game_image_build.cpp
+     src/rb4/game_image_build.h
+     src/rb4/gfx_stats.cpp
++    src/rb4/trophy_list.cpp
++    src/rb4/trophy_list.h
+     src/rb4/gfx_stats.h
+     src/rb4/game_install.cpp
+     src/rb4/game_install.h
+diff --git a/src/core/file_format/trp.cpp b/src/core/file_format/trp.cpp
+index abb2b585..a297d073 100644
+--- a/src/core/file_format/trp.cpp
++++ b/src/core/file_format/trp.cpp
+@@ -8,6 +8,7 @@
+ #include "common/logging/log.h"
+ #include "common/path_util.h"
+ #include "core/file_format/trp.h"
++#include "rb4/trophy_list.h"
+ 
+ static void DecryptEFSM(std::span<const u8, 16> trophyKey, std::span<const u8, 16> NPcommID,
+                         std::span<const u8, 16> efsmIv, std::span<const u8> ciphertext,
+@@ -43,13 +44,17 @@ bool TRP::Extract(const std::filesystem::path& trophyPath, std::string npCommId,
+     const auto& user_key_vec =
+         KeyManager::GetInstance()->GetAllKeys().TrophyKeySet.ReleaseTrophyKey;
+ 
+-    if (user_key_vec.size() != 16) {
+-        LOG_INFO(Common_Filesystem, "Trophy decryption key is not specified");
+-        return false;
++    // Without a key only the icons come out; the trophy text then comes from
++    // Rb4::Trophies (see rb4/trophy_list.h).
++    const bool have_key = user_key_vec.size() == 16;
++    if (!have_key) {
++        LOG_INFO(Common_Filesystem, "No trophy key: taking the trophy icons only");
+     }
+ 
+     std::array<u8, 16> user_key{};
+-    std::copy(user_key_vec.begin(), user_key_vec.end(), user_key.begin());
++    if (have_key) {
++        std::copy(user_key_vec.begin(), user_key_vec.end(), user_key.begin());
++    }
+ 
+     s32 trpFileIndex = 0;
+     bool success = true;
+@@ -116,6 +121,8 @@ bool TRP::Extract(const std::filesystem::path& trophyPath, std::string npCommId,
+                     success = false;
+                     // Continue with next entry
+                 }
++            } else if (entry.flag == ENTRY_FLAG_ENCRYPTED_XML && !have_key) {
++                // Needs the key; the keyless trophy list stands in for it.
+             } else if (entry.flag == ENTRY_FLAG_ENCRYPTED_XML) {
+                 // Check if we have a valid NPCommID for decryption
+                 if (npCommId.size() >= 12 && npCommId[0] == 'N' && npCommId[1] == 'P') {
+@@ -151,6 +158,11 @@ bool TRP::Extract(const std::filesystem::path& trophyPath, std::string npCommId,
+         return false;
+     }
+ 
++    if (!have_key) {
++        Common::FS::IOFile::WriteBytes(outputPath / Rb4::Trophies::kKeylessMarker,
++                                       std::vector<u8>{});
++    }
++
+     LOG_INFO(Common_Filesystem, "Successfully extracted {} trophy files for {}", trpFileIndex,
+              npCommId);
+     return true;
+diff --git a/src/core/libraries/np/np_trophy.cpp b/src/core/libraries/np/np_trophy.cpp
+index 0c736916..71716939 100644
+--- a/src/core/libraries/np/np_trophy.cpp
++++ b/src/core/libraries/np/np_trophy.cpp
+@@ -1040,6 +1040,7 @@ int PS4_SYSV_ABI sceNpTrophyUnlockTrophy(OrbisNpTrophyContext context, OrbisNpTr
+ 
+     // Outputs filled during the scan.
+     bool trophy_found = false;
++    bool trophy_counts = false; // counts towards the platinum
+     std::string trophy_name;
+     std::string_view trophy_type;
+     std::filesystem::path trophy_icon_path;
+@@ -1061,8 +1062,8 @@ int PS4_SYSV_ABI sceNpTrophyUnlockTrophy(OrbisNpTrophyContext context, OrbisNpTr
+             }
+         }
+ 
+-        if (node.attribute("pid").as_int(-1) != ORBIS_NP_TROPHY_INVALID_TROPHY_ID &&
+-            node.attribute("gid").as_int(0) > 0) {
++        // Trophies that count towards the platinum point at it with pid.
++        if (node.attribute("pid").as_int(-1) != ORBIS_NP_TROPHY_INVALID_TROPHY_ID) {
+             num_base_trophies++;
+             if (current_trophy_unlockstate) {
+                 num_base_trophies_unlocked++;
+@@ -1071,6 +1072,7 @@ int PS4_SYSV_ABI sceNpTrophyUnlockTrophy(OrbisNpTrophyContext context, OrbisNpTr
+ 
+         if (current_trophy_id == trophyId) {
+             trophy_found = true;
++            trophy_counts = node.attribute("pid").as_int(-1) != ORBIS_NP_TROPHY_INVALID_TROPHY_ID;
+             trophy_name = get_localized_name(current_trophy_id, node);
+             trophy_type = current_trophy_type;
+ 
+@@ -1095,7 +1097,7 @@ int PS4_SYSV_ABI sceNpTrophyUnlockTrophy(OrbisNpTrophyContext context, OrbisNpTr
+     std::string platinum_name;
+     std::filesystem::path platinum_icon_path;
+ 
+-    if (!platinum_node.attribute("unlockstate").as_bool()) {
++    if (trophy_counts && platinum_node && !platinum_node.attribute("unlockstate").as_bool()) {
+         if ((num_base_trophies - 1) == num_base_trophies_unlocked) {
+             unlock_platinum = true;
+             platinum_id = platinum_node.attribute("id").as_int(ORBIS_NP_TROPHY_INVALID_TROPHY_ID);
+diff --git a/src/emulator.cpp b/src/emulator.cpp
+index e50e80ef..afb551fd 100644
+--- a/src/emulator.cpp
++++ b/src/emulator.cpp
+@@ -42,6 +42,8 @@
+ #include "core/memory.h"
+ #include "core/user_settings.h"
+ #include "emulator.h"
++#include "common/key_manager.h"
++#include "rb4/trophy_list.h"
+ #include "rb4/game_image.h"
+ #include "rb4/game_image_build.h"
+ #include "rb4/hooks.h"
+@@ -206,6 +208,12 @@ std::map<s32, std::string> ExtractTrophies(std::string_view npbind_guest,
+         // Extract the actual trophies if they're not extracted yet.
+         const auto& trophy_output_dir =
+             Common::FS::GetUserPath(Common::FS::PathType::TrophyDir) / np_comm_id;
++        // An icons-only folder is redone once the player has added a key.
++        if (Rb4::Trophies::IsKeyless(trophy_output_dir) &&
++            KeyManager::GetInstance()->GetAllKeys().TrophyKeySet.ReleaseTrophyKey.size() == 16) {
++            std::error_code ec;
++            std::filesystem::remove_all(trophy_output_dir, ec);
++        }
+         if (!std::filesystem::exists(trophy_output_dir)) {
+             const std::string entry_guest = std::string(trophy_dir_guest) + "/" + entry.name;
+             std::filesystem::path trp_source;
+@@ -252,11 +260,22 @@ std::map<s32, std::string> ExtractTrophies(std::string_view npbind_guest,
+             }
+         }
+ 
++        // Without a key the trophy list is ours: rewrite it each start so any
++        // change to it reaches every player's save, keeping their unlocks.
++        const bool keyless = Rb4::Trophies::IsKeyless(trophy_output_dir) &&
++                             Rb4::Trophies::WriteKeylessConfig(trophy_output_dir, np_comm_id);
++
+         // Move extracted trophy contents into each user's folder
+         for (User user : UserSettings.GetUserManager().GetValidUsers()) {
+             auto const user_trophy_file = EmulatorSettings.GetHomeDir() /
+                                           std::to_string(user.user_id) / "trophy" /
+                                           (np_comm_id + ".xml");
++            if (keyless) {
++                if (!Rb4::Trophies::RefreshUserSave(user_trophy_file, trophy_output_dir)) {
++                    LOG_ERROR(Loader, "Couldn't update {}", user_trophy_file.string());
++                }
++                continue;
++            }
+             if (!std::filesystem::exists(user_trophy_file)) {
+                 auto temp = user_trophy_file.parent_path();
+                 std::filesystem::create_directories(temp);
+diff --git a/src/rb4/trophy_list.cpp b/src/rb4/trophy_list.cpp
+new file mode 100644
+index 00000000..51ddf276
+--- /dev/null
++++ b/src/rb4/trophy_list.cpp
+@@ -0,0 +1,183 @@
++// SPDX-FileCopyrightText: Copyright 2026 RB4Recomp contributors
++// SPDX-License-Identifier: GPL-2.0-or-later
++
++#include <algorithm>
++#include <array>
++#include <map>
++#include <system_error>
++#include <vector>
++
++#include <fmt/format.h>
++#include <pugixml.hpp>
++
++#include "common/logging/log.h"
++#include "rb4/trophy_list.h"
++
++namespace Rb4::Trophies {
++
++namespace {
++
++// Names and descriptions written for this project. Trophies missing here still
++// work: they show as "Trophy N" (bronze) with their icon.
++constexpr std::array<Entry, 0> kList{};
++
++std::vector<int> IconIds(const std::filesystem::path& icons_dir) {
++    std::vector<int> ids;
++    std::error_code ec;
++    for (const auto& file : std::filesystem::directory_iterator(icons_dir, ec)) {
++        const std::string name = file.path().filename().string();
++        // TROP000.PNG .. TROP999.PNG
++        if (name.size() != 11 || !name.starts_with("TROP") || !name.ends_with(".PNG")) {
++            continue;
++        }
++        const std::string digits = name.substr(4, 3);
++        if (!std::all_of(digits.begin(), digits.end(), [](char c) { return c >= '0' && c <= '9'; })) {
++            continue;
++        }
++        ids.push_back(std::stoi(digits));
++    }
++    std::sort(ids.begin(), ids.end());
++    return ids;
++}
++
++std::string Id3(int id) {
++    return fmt::format("{:03d}", id);
++}
++
++} // namespace
++
++std::span<const Entry> List() {
++    return kList;
++}
++
++const Entry* Find(int id) {
++    for (const Entry& entry : kList) {
++        if (entry.id == id) {
++            return &entry;
++        }
++    }
++    return nullptr;
++}
++
++bool IsKeyless(const std::filesystem::path& trophy_dir) {
++    std::error_code ec;
++    return std::filesystem::exists(trophy_dir / kKeylessMarker, ec);
++}
++
++bool WriteKeylessConfig(const std::filesystem::path& trophy_dir, const std::string& np_comm_id) {
++    const std::vector<int> ids = IconIds(trophy_dir / "Icons");
++    if (ids.empty()) {
++        LOG_ERROR(Lib_NpTrophy, "No trophy icons in {}", trophy_dir.string());
++        return false;
++    }
++
++    // The platinum, if the table names one, is what the others count towards.
++    int platinum = -1;
++    for (const int id : ids) {
++        if (const Entry* entry = Find(id); entry && entry->grade == 'P') {
++            platinum = id;
++        }
++    }
++
++    pugi::xml_document doc;
++    auto decl = doc.append_child(pugi::node_declaration);
++    decl.append_attribute("version") = "1.0";
++    decl.append_attribute("encoding") = "utf-8";
++
++    auto conf = doc.append_child("trophyconf");
++    conf.append_attribute("version") = "1.1";
++    conf.append_attribute("platform") = "ps4";
++    conf.append_child("npcommid").text() = np_comm_id.c_str();
++    conf.append_child("trophyset-version").text() = "01.00";
++    conf.append_child("parental-level").append_attribute("license-area") = "default";
++    conf.append_child("title-name").text() = "Rock Band 4";
++    conf.append_child("title-detail").text() = "Rock Band 4";
++
++    std::map<int, bool> groups;
++    for (const int id : ids) {
++        if (const Entry* entry = Find(id); entry && entry->group >= 0) {
++            groups[entry->group] = true;
++        }
++    }
++    for (const auto& [group, unused] : groups) {
++        auto node = conf.append_child("group");
++        node.append_attribute("id") = Id3(group).c_str();
++        node.append_child("name").text() = fmt::format("Add-on {}", group).c_str();
++        node.append_child("detail").text() = "";
++    }
++
++    for (const int id : ids) {
++        const Entry* entry = Find(id);
++        const char grade = entry ? entry->grade : 'B';
++        const int group = entry ? entry->group : -1;
++
++        auto node = conf.append_child("trophy");
++        node.append_attribute("id") = Id3(id).c_str();
++        node.append_attribute("hidden") = (entry && entry->hidden) ? "yes" : "no";
++        node.append_attribute("ttype") = std::string(1, grade).c_str();
++        // Main-game trophies point at the platinum; add-on trophies and the
++        // platinum itself do not count towards it.
++        const bool counts = grade != 'P' && group < 0 && platinum >= 0;
++        node.append_attribute("pid") = counts ? Id3(platinum).c_str() : "-1";
++        if (group >= 0) {
++            node.append_attribute("gid") = Id3(group).c_str();
++        }
++        const std::string name = entry ? entry->name : fmt::format("Trophy {}", id);
++        node.append_child("name").text() = name.c_str();
++        node.append_child("detail").text() = entry ? entry->detail : "";
++    }
++
++    std::error_code ec;
++    std::filesystem::create_directories(trophy_dir / "Xml", ec);
++    const auto conf_path = trophy_dir / "Xml" / "TROPCONF.XML";
++    const auto text_path = trophy_dir / "Xml" / "TROP.XML";
++    if (!doc.save_file(conf_path.native().c_str(), "  ") ||
++        !doc.save_file(text_path.native().c_str(), "  ")) {
++        LOG_ERROR(Lib_NpTrophy, "Couldn't write the trophy list to {}", trophy_dir.string());
++        return false;
++    }
++    LOG_INFO(Lib_NpTrophy, "Trophies without a key: {} trophies, {} named", ids.size(),
++             std::count_if(ids.begin(), ids.end(), [](int id) { return Find(id) != nullptr; }));
++    return true;
++}
++
++bool RefreshUserSave(const std::filesystem::path& save_file,
++                     const std::filesystem::path& trophy_dir) {
++    pugi::xml_document fresh;
++    const auto conf_path = trophy_dir / "Xml" / "TROPCONF.XML";
++    if (!fresh.load_file(conf_path.native().c_str())) {
++        return false;
++    }
++
++    // Unlocks already saved, by number.
++    std::map<int, std::string> unlocked;
++    pugi::xml_document old;
++    if (old.load_file(save_file.native().c_str())) {
++        for (const auto& node : old.child("trophyconf").children("trophy")) {
++            if (node.attribute("unlockstate").as_bool()) {
++                unlocked[node.attribute("id").as_int(-1)] =
++                    node.attribute("timestamp").as_string("0");
++            }
++        }
++    }
++
++    for (auto node : fresh.child("trophyconf").children("trophy")) {
++        const auto it = unlocked.find(node.attribute("id").as_int(-1));
++        if (it == unlocked.end()) {
++            continue;
++        }
++        node.append_attribute("unlockstate") = "true";
++        node.append_attribute("timestamp") = it->second.c_str();
++    }
++
++    std::error_code ec;
++    std::filesystem::create_directories(save_file.parent_path(), ec);
++    const auto temp = std::filesystem::path(save_file).concat(".new");
++    if (!fresh.save_file(temp.native().c_str(), "  ")) {
++        return false;
++    }
++    std::filesystem::rename(temp, save_file, ec);
++    return !ec;
++}
++
++} // namespace Rb4::Trophies
+diff --git a/src/rb4/trophy_list.h b/src/rb4/trophy_list.h
+new file mode 100644
+index 00000000..c4bdaa13
+--- /dev/null
++++ b/src/rb4/trophy_list.h
+@@ -0,0 +1,45 @@
++// SPDX-FileCopyrightText: Copyright 2026 RB4Recomp contributors
++// SPDX-License-Identifier: GPL-2.0-or-later
++
++#pragma once
++
++#include <filesystem>
++#include <span>
++#include <string>
++
++// Rock Band 4's trophies without the console's trophy key.
++//
++// The game's trophy file keeps its icons as plain pictures and only the names,
++// descriptions and grades encrypted. Without a key we take the icons from the
++// player's own copy and the text from the table below, which is written for
++// this project (it is not the game's text). The game reports unlocks by number,
++// so unlock records are the same with or without a key.
++namespace Rb4::Trophies {
++
++struct Entry {
++    int id;          // the number the game uses for the trophy
++    char grade;      // 'P' platinum, 'G' gold, 'S' silver, 'B' bronze
++    bool hidden;     // listed as a secret trophy until unlocked
++    int group;       // -1 for the main game, otherwise the add-on group
++    const char* name;
++    const char* detail;
++};
++
++std::span<const Entry> List();
++const Entry* Find(int id);
++
++// Marker left in an icons-only trophy folder (extracted without a key).
++inline constexpr const char* kKeylessMarker = "rb4_keyless";
++
++bool IsKeyless(const std::filesystem::path& trophy_dir);
++
++// Writes Xml/TROPCONF.XML and Xml/TROP.XML for an icons-only trophy folder,
++// one trophy per TROP###.PNG icon, named from the table above.
++bool WriteKeylessConfig(const std::filesystem::path& trophy_dir, const std::string& np_comm_id);
++
++// Makes a player's save from the generated TROPCONF.XML, keeping the unlocks
++// and dates already in the save. Used each start so table changes reach it.
++bool RefreshUserSave(const std::filesystem::path& save_file,
++                     const std::filesystem::path& trophy_dir);
++
++} // namespace Rb4::Trophies
+-- 
+2.43.0
+

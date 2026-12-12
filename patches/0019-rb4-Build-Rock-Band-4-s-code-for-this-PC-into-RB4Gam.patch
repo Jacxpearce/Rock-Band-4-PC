@@ -1,0 +1,2484 @@
+From 61c9c9d25438211db0fd5723fdb9ee5874585a37 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 5 Dec 2026 22:51:11 -0500
+Subject: [PATCH] rb4: Build Rock Band 4's code for this PC into RB4Game.dll at
+ setup
+
+Nothing of the game ships with RB4Recomp. As the installer's last step, the executable runs itself
+with --build_game_code=<game folder>: it loads eboot.bin and the game's libraries at fixed
+addresses from 0x40000000, links them as the game would load them, applies the CPU patches and
+the replacements, and writes the game's memory as RB4Game.dll, a DLL with no relocations whose
+sections are that memory. Then eboot.bin and the .prx files are deleted; the installed game is its
+data alone.
+
+The CPU patches are applied while building, always (on Windows they are otherwise left to the
+exception handler unless red-zone patching is on), so the game's code needs none when it runs.
+
+When the game runs, RB4Game.dll is loaded first thing, before anything reserves memory, so Windows
+maps it at those addresses. The game's modules are taken from it as they are: the memory manager
+records its areas as code, and the loader reads only the modules' headers and dynamic data (kept
+in the DLL, served on /app0) and maps, relocates and patches nothing.
+
+Nothing in the DLL points into the executable, so it keeps working when RB4Recomp is updated:
+- imports of the runtime's own functions, stubs and TLS module ids are applied when the game runs
+  (data, not code);
+- the replacements jump through stubs whose target pointers are set when the game runs, to the
+  replacement or, with replacements off or no longer in the executable, to the original; ones the
+  DLL lacks are installed then;
+- patch code that needs an address of the executable (the guest TCB, the reciprocal tables) reads
+  it from cells at the start of the module's trampoline area, written when the module is
+  registered. The guest TCB is read by small per-register helpers from the executable's own static
+  TLS, instead of a TlsAlloc slot taken as an immediate (it is an expansion slot, and differs
+  between runs).
+The DLL is tied to kRuntimeVersion, raised when the way it is built changes, and to the CPU's
+vendor and SSE4a, which the patches depend on; otherwise setup has to be run again. The executable
+no longer embeds the game's code (RB4_GAME_CODE_DIR is gone).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Jnri5zWEn2N7sPHcLwG3Bc
+---
+ CMakeLists.txt               |   7 +
+ src/core/cpu_patches.cpp     | 139 ++++++--
+ src/core/cpu_patches.h       |   7 +-
+ src/core/file_sys/fs.cpp     |   8 +
+ src/core/memory.cpp          |  59 ++++
+ src/core/memory.h            |  13 +
+ src/core/module.cpp          |  86 +++--
+ src/core/tls.cpp             |  17 +
+ src/core/tls.h               |   8 +
+ src/emulator.cpp             |  42 ++-
+ src/main.cpp                 |  13 +
+ src/rb4/embedded_game.cpp    | 218 ++++++++++++
+ src/rb4/embedded_game.h      |  39 +++
+ src/rb4/game_image.cpp       | 629 +++++++++++++++++++++++++++++++++++
+ src/rb4/game_image.h         | 150 +++++++++
+ src/rb4/game_image_build.cpp | 222 +++++++++++++
+ src/rb4/game_image_build.h   |  18 +
+ src/rb4/game_install.cpp     |  90 +++++
+ src/rb4/hooks.cpp            |  69 +++-
+ src/rb4/hooks.h              |  11 +
+ src/rb4/launcher_mode.cpp    |  66 +++-
+ src/rb4/launcher_mode.h      |  13 +-
+ src/sdl_window.cpp           |   6 +-
+ 23 files changed, 1863 insertions(+), 67 deletions(-)
+ create mode 100644 src/rb4/embedded_game.cpp
+ create mode 100644 src/rb4/embedded_game.h
+ create mode 100644 src/rb4/game_image.cpp
+ create mode 100644 src/rb4/game_image.h
+ create mode 100644 src/rb4/game_image_build.cpp
+ create mode 100644 src/rb4/game_image_build.h
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 3646591e..a314dd67 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -1339,6 +1339,12 @@ add_executable(shadps4
+     src/main.cpp
+     src/emulator.cpp
+     src/emulator.h
++    src/rb4/embedded_game.cpp
++    src/rb4/embedded_game.h
++    src/rb4/game_image.cpp
++    src/rb4/game_image.h
++    src/rb4/game_image_build.cpp
++    src/rb4/game_image_build.h
+     src/rb4/game_install.cpp
+     src/rb4/game_install.h
+     src/rb4/pkg_entry_names.cpp
+@@ -1370,6 +1376,7 @@ target_link_libraries(shadps4 PRIVATE ZArchive::zarchive)
+ target_link_libraries(shadps4 PRIVATE zstd::libzstd)
+ # Rock Band 4's replacements install themselves in the emulator (src/rb4/hooks.cpp).
+ target_compile_definitions(shadps4 PRIVATE RB4_HOOKS_IN_EMULATOR)
++
+ target_include_directories(shadps4 PRIVATE "${SHADNET_PROTO_OUT}")
+ 
+ if (${CMAKE_SYSTEM_NAME} STREQUAL "FreeBSD")
+diff --git a/src/core/cpu_patches.cpp b/src/core/cpu_patches.cpp
+index 85cf66c7..e64ad9bd 100644
+--- a/src/core/cpu_patches.cpp
++++ b/src/core/cpu_patches.cpp
+@@ -151,28 +151,82 @@ static bool FilterTcbAccess(const ZydisDecodedOperand* operands) {
+            dst_op.reg.value <= ZYDIS_REGISTER_R15;
+ }
+ 
+-#if defined(_WIN32)
+-static void RetrieveTcbPointer(Xbyak::Reg dst, Xbyak::CodeGenerator& c, ZyanI64 offset) {
+-    // The following logic is based on the Kernel32.dll asm of TlsGetValue
+-    static constexpr u32 TlsSlotsOffset = 0x1480;
+-    static constexpr u32 TlsExpansionSlotsOffset = 0x1780;
+-    static constexpr u32 TlsMinimumAvailable = 64;
++// Patch code that needs an address in this executable (a helper, a table) reads it from a cell:
++// the start of each module's trampoline area holds them, written when the module is registered.
++// The code itself then has no address of this executable in it, so code patched ahead of time
++// (src/rb4/game_image.h) stays valid with another build of the executable.
++enum PatchCell : u32 {
++    CellTcbHelper = 0, // 16 cells: one helper per general purpose register
++    CellRcpIndexTable = 16,
++    CellRsqrtIndexTable,
++    CellRcpXorTable,
++    CellRsqrtXorTable,
++    CellCount,
++};
++static constexpr u64 CellAreaSize = 0x100;
++static_assert(CellCount * sizeof(u64) <= CellAreaSize);
+ 
+-    const auto slot = GetTcbKey();
++// The cell of the module whose trampoline area `c` writes to.
++static const u8* CellAddress(const Xbyak::CodeGenerator& c, u32 cell) {
++    return c.getCode() - CellAreaSize + cell * sizeof(u64);
++}
+ 
+-    // Load the pointer to the table of TLS slots.
+-    c.putSeg(gs);
+-    if (slot < TlsMinimumAvailable) {
+-        // Load the pointer to TLS slots.
+-        c.mov(dst, ptr[reinterpret_cast<void*>(TlsSlotsOffset + slot * sizeof(LPVOID))]);
+-    } else {
+-        const u32 tls_index = slot - TlsMinimumAvailable;
++static s32 CellDisplacement(const Xbyak::CodeGenerator& c, u32 cell, size_t instruction_size) {
++    const auto next = reinterpret_cast<intptr_t>(c.getCurr()) + intptr_t(instruction_size);
++    const intptr_t disp = reinterpret_cast<intptr_t>(CellAddress(c, cell)) - next;
++    ASSERT_MSG(disp >= INT32_MIN && disp <= INT32_MAX, "Patch cell out of reach");
++    return static_cast<s32>(disp);
++}
+ 
+-        // Load the pointer to the table of TLS expansion slots.
+-        c.mov(dst, ptr[reinterpret_cast<void*>(TlsExpansionSlotsOffset)]);
+-        // Load the pointer to our buffer.
+-        c.mov(dst, qword[dst + tls_index * sizeof(LPVOID)]);
+-    }
++// mov dst, qword ptr [rip + cell]
++static void LoadCell(Xbyak::CodeGenerator& c, const Xbyak::Reg64& dst, u32 cell) {
++    const u32 idx = dst.getIdx();
++    const s32 disp = CellDisplacement(c, cell, 7);
++    c.db(0x48 | (idx >= 8 ? 0x04 : 0x00));
++    c.db(0x8B);
++    c.db(((idx & 7) << 3) | 0x05);
++    c.dd(static_cast<u32>(disp));
++}
++
++// call qword ptr [rip + cell]
++static void CallCell(Xbyak::CodeGenerator& c, u32 cell) {
++    const s32 disp = CellDisplacement(c, cell, 6);
++    c.db(0xFF);
++    c.db(0x15);
++    c.dd(static_cast<u32>(disp));
++}
++
++#if defined(_WIN32)
++// For each register, a helper that loads the guest TCB into it, from this executable's static TLS
++// (tls.cpp), touching nothing else (no other register, no flags).
++static const std::array<const void*, 16>& TcbHelpers() {
++    static Xbyak::CodeGenerator code(4096);
++    static const std::array<const void*, 16> helpers = [] {
++        const auto location = GetGuestTcbTlsLocation();
++        std::array<const void*, 16> list{};
++        for (int i = 0; i < 16; ++i) {
++            const Xbyak::Reg64 reg(i);
++            code.align(16);
++            list[i] = code.getCurr();
++            // TEB.ThreadLocalStoragePointer, this executable's TLS block, the TCB.
++            code.putSeg(gs);
++            code.mov(reg, ptr[reinterpret_cast<void*>(0x58)]);
++            code.mov(reg, qword[reg + location.module_index * sizeof(void*)]);
++            code.mov(reg, qword[reg + location.offset]);
++            code.ret();
++        }
++        code.ready();
++        return list;
++    }();
++    return helpers;
++}
++
++static void RetrieveTcbPointer(Xbyak::Reg dst, Xbyak::CodeGenerator& c, ZyanI64 offset) {
++    ASSERT_MSG(dst.getIdx() != rsp.getIdx(), "TCB access into rsp cannot be patched");
++    // The call's return address must not land in the guest's red zone.
++    c.lea(rsp, ptr[rsp - 128]);
++    CallCell(c, CellTcbHelper + dst.getIdx());
++    c.lea(rsp, ptr[rsp + 128]);
+     if (offset > 0) {
+         // TCB starts with a pointer to self. Dereference this to get the correct data.
+         c.mov(dst, qword[dst + offset]);
+@@ -345,10 +399,8 @@ static void GenerateReciprocalInstruction(void* address, const ZydisDecodedInstr
+         }
+         src_reg = src_storage;
+     }
+-    void* index_table = rsqrt ? rsqrt_index_table.data() : rcp_index_table.data();
+-    const int* xor_table = rsqrt ? rsqrt_xor_values.data() : rcp_xor_values.data();
+-    c.mov(scratch1, reinterpret_cast<u64>(index_table));
+-    c.mov(scratch2, reinterpret_cast<u64>(xor_table));
++    LoadCell(c, scratch1, rsqrt ? CellRsqrtIndexTable : CellRcpIndexTable);
++    LoadCell(c, scratch2, rsqrt ? CellRsqrtXorTable : CellRcpXorTable);
+     // Find NaNs in source
+     // In non-VEX forms this will zero the top elements which will make the vblendvps
+     // pick from dst_reg, thus preserving the top bits
+@@ -822,7 +874,7 @@ struct PatchModule {
+     PatchModule(u8* module_ptr, const u64 module_size, u8* trampoline_ptr,
+                 const u64 trampoline_size)
+         : start(module_ptr), end(module_ptr + module_size), patch_gen(module_size, module_ptr),
+-          trampoline_gen(trampoline_size, trampoline_ptr) {}
++          trampoline_gen(trampoline_size - CellAreaSize, trampoline_ptr + CellAreaSize) {}
+ };
+ static std::map<u64, PatchModule> modules;
+ 
+@@ -2534,14 +2586,43 @@ static void PatchesInit() {
+ }
+ 
+ void RegisterPatchModule(void* module_ptr, u64 module_size, void* trampoline_area_ptr,
+-                         u64 trampoline_area_size) {
++                         u64 trampoline_area_size, u64 trampoline_used) {
+     std::call_once(init_flag, PatchesInit);
+ 
+     const auto module_addr = reinterpret_cast<u64>(module_ptr);
+-    modules.emplace(std::piecewise_construct, std::forward_as_tuple(module_addr),
+-                    std::forward_as_tuple(static_cast<u8*>(module_ptr), module_size,
+-                                          static_cast<u8*>(trampoline_area_ptr),
+-                                          trampoline_area_size));
++    const auto [it, inserted] = modules.emplace(
++        std::piecewise_construct, std::forward_as_tuple(module_addr),
++        std::forward_as_tuple(static_cast<u8*>(module_ptr), module_size,
++                              static_cast<u8*>(trampoline_area_ptr), trampoline_area_size));
++    // The cells (PatchCell): this executable's addresses for the patch code.
++    std::array<u64, CellCount> cells{};
++#if defined(_WIN32)
++    const auto& helpers = TcbHelpers();
++    for (u32 i = 0; i < 16; ++i) {
++        cells[CellTcbHelper + i] = reinterpret_cast<u64>(helpers[i]);
++    }
++#endif
++    if (FilterIntelCPU(nullptr)) {
++        // Read by the reciprocal patches, which only Intel processors get.
++        InitializeIndexTables();
++    }
++    cells[CellRcpIndexTable] = reinterpret_cast<u64>(rcp_index_table.data());
++    cells[CellRsqrtIndexTable] = reinterpret_cast<u64>(rsqrt_index_table.data());
++    cells[CellRcpXorTable] = reinterpret_cast<u64>(rcp_xor_values.data());
++    cells[CellRsqrtXorTable] = reinterpret_cast<u64>(rsqrt_xor_values.data());
++    std::memcpy(trampoline_area_ptr, cells.data(), sizeof(cells));
++    // Code already generated in the area (a module built ahead of time): continue after it.
++    if (trampoline_used > CellAreaSize) {
++        it->second.trampoline_gen.setSize(trampoline_used - CellAreaSize);
++    }
++}
++
++u64 GetPatchModuleTrampolineUsed(void* module_ptr) {
++    const auto it = modules.find(reinterpret_cast<u64>(module_ptr));
++    if (it == modules.end()) {
++        return 0;
++    }
++    return CellAreaSize + it->second.trampoline_gen.getSize();
+ }
+ 
+ void PrePatchInstructions(u64 segment_addr, u64 segment_size) {
+diff --git a/src/core/cpu_patches.h b/src/core/cpu_patches.h
+index 1af2eab0..41207c27 100644
+--- a/src/core/cpu_patches.h
++++ b/src/core/cpu_patches.h
+@@ -73,8 +73,13 @@ struct RedZonePatchResult {
+ };
+ 
+ /// Registers a module for patching, providing an area to generate trampoline code.
++/// trampoline_used: bytes of the area already holding generated code (a module built ahead of
++/// time, src/rb4/game_image.h), which new code is placed after.
+ void RegisterPatchModule(void* module_ptr, u64 module_size, void* trampoline_area_ptr,
+-                         u64 trampoline_area_size);
++                         u64 trampoline_area_size, u64 trampoline_used = 0);
++
++/// Bytes of the module's trampoline area in use (its start as given to RegisterPatchModule).
++u64 GetPatchModuleTrampolineUsed(void* module_ptr);
+ 
+ /// Applies CPU patches that need to be done before beginning executions.
+ void PrePatchInstructions(u64 segment_addr, u64 segment_size);
+diff --git a/src/core/file_sys/fs.cpp b/src/core/file_sys/fs.cpp
+index 4e196d73..a9dc45fb 100644
+--- a/src/core/file_sys/fs.cpp
++++ b/src/core/file_sys/fs.cpp
+@@ -13,6 +13,7 @@
+ #include "core/file_sys/devices/logger.h"
+ #include "core/file_sys/devices/nop_device.h"
+ #include "core/file_sys/fs.h"
++#include "rb4/embedded_game.h"
+ 
+ namespace Core::FileSys {
+ 
+@@ -137,6 +138,13 @@ void MntPoints::Mount(const std::filesystem::path& host_folder, const std::strin
+                                       std::string_view suffix) -> std::shared_ptr<IBackend> {
+         return CreateBackend(OverlayPath(base, suffix), /*ro=*/true);
+     };
++    // Rock Band 4's executable and libraries built into the emulator (src/rb4/embedded_game.h),
++    // ahead of everything else: the installed folder holds the game's data alone.
++    if (eligible_for_overlays) {
++        if (auto embedded = Rb4::EmbeddedGame::CreateBackend()) {
++            stack.push_back(std::move(embedded));
++        }
++    }
+     // check for mods , updates,patch
+     if (eligible_for_overlays) {
+         if (auto mods = probe_overlay(host_folder, "-mods")) {
+diff --git a/src/core/memory.cpp b/src/core/memory.cpp
+index 5cc2dc43..5cf7381b 100644
+--- a/src/core/memory.cpp
++++ b/src/core/memory.cpp
+@@ -11,6 +11,7 @@
+ #include "core/libraries/kernel/orbis_error.h"
+ #include "core/libraries/kernel/process.h"
+ #include "core/memory.h"
++#include "rb4/game_image.h"
+ #include "video_core/renderer_vulkan/vk_rasterizer.h"
+ 
+ namespace Core {
+@@ -1440,6 +1441,64 @@ s32 MemoryManager::IsStack(VAddr addr, void** start, void** end) {
+     return ORBIS_OK;
+ }
+ 
++void MemoryManager::AdoptPrebuiltAreas(std::span<const Rb4::GameImage::Area> areas) {
++    {
++        std::scoped_lock lk{unmap_mutex};
++        std::unique_lock lk2{mutex};
++        for (const auto& area : areas) {
++            const auto next = vma_map.lower_bound(area.base);
++            ASSERT_MSG(next == vma_map.end() || next->first >= area.base + area.size,
++                       "Prebuilt area {:#x} overlaps tracked memory", area.base);
++            if (next != vma_map.begin()) {
++                const auto& prev = std::prev(next)->second;
++                ASSERT_MSG(prev.base + prev.size <= area.base,
++                           "Prebuilt area {:#x} overlaps tracked memory", area.base);
++            }
++            VirtualMemoryArea vma{};
++            vma.base = area.base;
++            vma.size = area.size;
++            vma.type = VMAType::Code;
++            vma.prot = static_cast<MemoryProt>(area.prot);
++            vma.name = area.name;
++            vma.disallow_merge = true;
++            vma_map.emplace(area.base, std::move(vma));
++        }
++    }
++    for (const auto& area : areas) {
++        if (rasterizer && static_cast<MemoryProt>(area.prot) != MemoryProt::NoAccess) {
++            rasterizer->RegisterMemory(area.base, area.size);
++            if (IsValidGpuMapping(area.base, area.size)) {
++                rasterizer->MapMemory(area.base, area.size);
++            }
++        }
++    }
++}
++
++std::vector<VirtualMemoryArea> MemoryManager::AreasIn(VAddr begin, VAddr end) {
++    std::shared_lock lk{mutex};
++    std::vector<VirtualMemoryArea> out;
++    auto it = vma_map.upper_bound(begin);
++    if (it != vma_map.begin()) {
++        --it;
++    }
++    for (; it != vma_map.end() && it->first < end; ++it) {
++        const auto& vma = it->second;
++        const VAddr lo = std::max(vma.base, begin);
++        const VAddr hi = std::min(vma.base + vma.size, end);
++        if (lo >= hi) {
++            continue;
++        }
++        VirtualMemoryArea clipped{};
++        clipped.base = lo;
++        clipped.size = hi - lo;
++        clipped.type = vma.type;
++        clipped.prot = vma.prot;
++        clipped.name = vma.name;
++        out.push_back(std::move(clipped));
++    }
++    return out;
++}
++
+ s32 MemoryManager::GetMemoryPoolStats(::Libraries::Kernel::OrbisKernelMemoryPoolBlockStats* stats) {
+     std::shared_lock lk{mutex};
+ 
+diff --git a/src/core/memory.h b/src/core/memory.h
+index 84b84644..990c5911 100644
+--- a/src/core/memory.h
++++ b/src/core/memory.h
+@@ -4,6 +4,8 @@
+ #pragma once
+ 
+ #include <map>
++#include <span>
++#include <vector>
+ #include <mutex>
+ #include <string>
+ #include <string_view>
+@@ -22,6 +24,10 @@ namespace Libraries::Kernel {
+ struct OrbisQueryInfo;
+ }
+ 
++namespace Rb4::GameImage {
++struct Area;
++}
++
+ namespace Core::Devtools::Widget {
+ class MemoryMapViewer;
+ }
+@@ -302,6 +308,13 @@ public:
+ 
+     void NameVirtualRange(VAddr virtual_addr, u64 size, std::string_view name);
+ 
++    /// Rock Band 4's code built ahead of time (src/rb4/game_image.h): records the areas that
++    /// RB4Game.dll already maps, as code, so that nothing else is placed there.
++    void AdoptPrebuiltAreas(std::span<const Rb4::GameImage::Area> areas);
++
++    /// The tracked areas overlapping [begin, end), clipped to it.
++    std::vector<VirtualMemoryArea> AreasIn(VAddr begin, VAddr end);
++
+     s32 GetMemoryPoolStats(::Libraries::Kernel::OrbisKernelMemoryPoolBlockStats* stats);
+ 
+     void InvalidateMemory(VAddr addr, u64 size) const;
+diff --git a/src/core/module.cpp b/src/core/module.cpp
+index 36255a8b..099daaf7 100644
+--- a/src/core/module.cpp
++++ b/src/core/module.cpp
+@@ -1,6 +1,7 @@
+ // SPDX-FileCopyrightText: Copyright 2024-2026 shadPS4 Emulator Project
+ // SPDX-License-Identifier: GPL-2.0-or-later
+ 
++#include <mutex>
+ #include <fmt/format.h>
+ #include "common/alignment.h"
+ #include "common/arch.h"
+@@ -16,6 +17,7 @@
+ #include "core/memory.h"
+ #include "core/module.h"
+ #include "core/tls.h"
++#include "rb4/game_image.h"
+ 
+ namespace Core {
+ 
+@@ -94,6 +96,11 @@ Module::Module(Core::MemoryManager* memory_, const std::filesystem::path& file_,
+         LoadModuleToMemory(max_tls_index);
+         LoadDynamicInfo();
+         LoadSymbols();
++        // Built ahead of time: the relocations already applied in RB4Game.dll are skipped.
++        if (const auto* prebuilt = Rb4::GameImage::FindModule(file);
++            prebuilt && prebuilt->rela_bits.size() == rela_bits.size()) {
++            rela_bits = prebuilt->rela_bits;
++        }
+     }
+ }
+ 
+@@ -115,28 +122,54 @@ void Module::LoadModuleToMemory(u32& max_tls_index) {
+     const u64 base_size = CalculateBaseSize(elf_header, elf_pheader);
+     aligned_base_size = Common::AlignUp(base_size, BlockAlign);
+ 
+-    // Reserve memory area for module
+-    const bool is_executable =
+-        elf_header.e_type == ET_SCE_EXEC || elf_header.e_type == ET_SCE_DYNEXEC;
+-    const u64 load_base = is_executable   ? ExecutableLoadBase
+-                          : IsSystemLib() ? SystemModuleLoadBase
+-                                          : GameModuleLoadBase;
++    // Rock Band 4's code built ahead of time (src/rb4/game_image.h): the module is already in
++    // memory, linked and patched, where RB4Game.dll was loaded.
++    const auto* prebuilt = Rb4::GameImage::FindModule(file);
+     void** out_addr = reinterpret_cast<void**>(&base_virtual_addr);
+-    s32 result =
+-        memory->MapMemory(out_addr, load_base, aligned_base_size + TrampolineSize,
+-                          MemoryProt::NoAccess, MemoryMapFlags::NoFlags, VMAType::Reserved, name);
+-    ASSERT_MSG(result == ORBIS_OK, "Failed to reserve memory for module {}", name);
+-    LOG_INFO(Core_Linker, "Loading module {} to {}", name, fmt::ptr(*out_addr));
++    if (prebuilt) {
++        ASSERT_MSG(prebuilt->module_size == aligned_base_size &&
++                       prebuilt->trampoline_size == TrampolineSize,
++                   "RB4Game.dll does not match {}", name);
++        static std::once_flag adopt_flag;
++        std::call_once(adopt_flag, [this] {
++            memory->AdoptPrebuiltAreas(Rb4::GameImage::Loaded().areas);
++        });
++        base_virtual_addr = prebuilt->base;
++        LOG_INFO(Core_Linker, "Module {} is built in at {}", name, fmt::ptr(*out_addr));
++    } else {
++        // Reserve memory area for module
++        const bool is_executable =
++            elf_header.e_type == ET_SCE_EXEC || elf_header.e_type == ET_SCE_DYNEXEC;
++        u64 load_base = is_executable   ? ExecutableLoadBase
++                        : IsSystemLib() ? SystemModuleLoadBase
++                                        : GameModuleLoadBase;
++        auto flags = MemoryMapFlags::NoFlags;
++        // Building RB4Game.dll: the game's own modules go to fixed addresses, one after another.
++        if (Rb4::GameImage::Building() && !Rb4::GameImage::ModulePath(file).empty()) {
++            load_base = Rb4::GameImage::Allocate(aligned_base_size + TrampolineSize);
++            flags = MemoryMapFlags::Fixed;
++        }
++        s32 result =
++            memory->MapMemory(out_addr, load_base, aligned_base_size + TrampolineSize,
++                              MemoryProt::NoAccess, flags, VMAType::Reserved, name);
++        ASSERT_MSG(result == ORBIS_OK, "Failed to reserve memory for module {}", name);
++        LOG_INFO(Core_Linker, "Loading module {} to {}", name, fmt::ptr(*out_addr));
++    }
+ 
+ #ifdef ARCH_X86_64
+     // Initialize trampoline generator.
+     VAddr trampoline_vaddr = base_virtual_addr + aligned_base_size;
+     void* trampoline_addr = std::bit_cast<void*>(trampoline_vaddr);
+-    result = memory->MapMemory(&trampoline_addr, trampoline_vaddr, TrampolineSize,
+-                               MemoryProt::CpuReadWrite | MemoryProt::CpuExec,
+-                               MemoryMapFlags::Fixed, VMAType::Code, name);
+-    ASSERT_MSG(result == ORBIS_OK, "Failed to map trampoline area for module {}", name);
+-    RegisterPatchModule(*out_addr, aligned_base_size, trampoline_addr, TrampolineSize);
++    if (prebuilt) {
++        RegisterPatchModule(*out_addr, aligned_base_size, trampoline_addr, TrampolineSize,
++                            prebuilt->trampoline_used);
++    } else {
++        s32 result = memory->MapMemory(&trampoline_addr, trampoline_vaddr, TrampolineSize,
++                                       MemoryProt::CpuReadWrite | MemoryProt::CpuExec,
++                                       MemoryMapFlags::Fixed, VMAType::Code, name);
++        ASSERT_MSG(result == ORBIS_OK, "Failed to map trampoline area for module {}", name);
++        RegisterPatchModule(*out_addr, aligned_base_size, trampoline_addr, TrampolineSize);
++    }
+ #endif
+ 
+     LOG_INFO(Core_Linker, "======== Load Module to Memory ========");
+@@ -144,11 +177,12 @@ void Module::LoadModuleToMemory(u32& max_tls_index) {
+     LOG_INFO(Core_Linker, "base_size ..............: {:#018x}", base_size);
+     LOG_INFO(Core_Linker, "aligned_base_size ......: {:#018x}", aligned_base_size);
+ 
+-    const auto add_segment = [this](const elf_program_header& phdr, bool do_map = true) {
++    const auto add_segment = [this, prebuilt](const elf_program_header& phdr,
++                                              bool do_map = true) {
+         const VAddr segment_vaddr = base_virtual_addr + phdr.p_vaddr;
+         void* segment_addr = std::bit_cast<void*>(segment_vaddr);
+         const u64 segment_size = GetAlignedSize(phdr);
+-        if (do_map) {
++        if (do_map && !prebuilt) {
+             // Convert ELF flags to memory prot.
+             auto segment_prot = MemoryProt::NoAccess;
+             if ((phdr.p_flags & PF_READ) != 0) {
+@@ -184,7 +218,10 @@ void Module::LoadModuleToMemory(u32& max_tls_index) {
+     // useful because Windows uses it for guest red-zone protection, and macOS to apply its CPU
+     // patches, but now used on all OSes to patch 4-byte instructions
+ #if defined(_WIN32)
+-    const bool use_static_patching = WindowsGuestRedZoneProtection::IsStaticPatchingEnabled();
++    // Building RB4Game.dll (src/rb4/game_image.h), the CPU patches are always applied here, so
++    // that the game's code needs none when it runs.
++    const bool use_static_patching =
++        WindowsGuestRedZoneProtection::IsStaticPatchingEnabled() || Rb4::GameImage::Building();
+ #else
+     constexpr bool use_static_patching = true;
+ #endif
+@@ -213,7 +250,7 @@ void Module::LoadModuleToMemory(u32& max_tls_index) {
+ 
+             add_segment(elf_pheader[i]);
+ #ifdef ARCH_X86_64
+-            if (elf_pheader[i].p_flags & PF_EXEC) {
++            if ((elf_pheader[i].p_flags & PF_EXEC) && !prebuilt) {
+                 PrePatchInstructions(segment_addr, segment_file_size);
+                 if (use_static_patching) {
+                     executable_segments.emplace_back(segment_addr, segment_file_size);
+@@ -264,7 +301,7 @@ void Module::LoadModuleToMemory(u32& max_tls_index) {
+             Dwarf::EHHeaderInfo hdr_info;
+             if (Dwarf::DecodeEHHdr(eh_hdr_start, eh_hdr_end, hdr_info)) {
+ #ifdef ARCH_X86_64
+-                if (use_static_patching &&
++                if (use_static_patching && !prebuilt &&
+                     !Dwarf::DecodeEHHdrTable(hdr_info, eh_hdr_end, function_starts)) {
+                     LOG_ERROR(Core_Linker, "Failed to decode EH frame search table for {}", name);
+                 }
+@@ -295,14 +332,17 @@ void Module::LoadModuleToMemory(u32& max_tls_index) {
+             MemoryPatcher::g_eboot_address = base_virtual_addr;
+             MemoryPatcher::g_eboot_image_size = base_size;
+             MemoryPatcher::g_eboot_name = name;
+-            MemoryPatcher::OnGameLoaded();
++            if (!prebuilt) {
++                // Built ahead of time, the patches are already applied.
++                MemoryPatcher::OnGameLoaded();
++            }
+         }
+     }
+ 
+ #ifdef ARCH_X86_64
+     // The game's memory patches are applied first, so that the code decoded here is the code
+     // that executes.
+-    if (use_static_patching) {
++    if (use_static_patching && !prebuilt) {
+         const bool red_zone_protection = WindowsGuestRedZoneProtection::IsStaticPatchingEnabled();
+         RedZonePatchResult total{};
+         for (const auto& [segment_addr, segment_size] : executable_segments) {
+diff --git a/src/core/tls.cpp b/src/core/tls.cpp
+index 3960cd93..e6ead578 100644
+--- a/src/core/tls.cpp
++++ b/src/core/tls.cpp
+@@ -44,9 +44,26 @@ u32 GetTcbKey() {
+     return slot;
+ }
+ 
++// The guest TCB again, in this executable's own static TLS: patched code reads it from there
++// (GetGuestTcbTlsLocation), at offsets fixed when the executable is linked, unlike the slot number
++// TlsAlloc gives each run.
++static thread_local void* guest_tcb = nullptr;
++
++extern "C" unsigned long _tls_index;
++
+ void SetTcbBase(void* image_address) {
+     const BOOL result = TlsSetValue(GetTcbKey(), image_address);
+     ASSERT(result != 0);
++    guest_tcb = image_address;
++}
++
++GuestTcbTlsLocation GetGuestTcbTlsLocation() {
++    // TEB.ThreadLocalStoragePointer (gs:[0x58]) -> this module's TLS block -> guest_tcb.
++    auto* const* tls_blocks = *reinterpret_cast<u8* const* const*>(
++        reinterpret_cast<const u8*>(NtCurrentTeb()) + 0x58);
++    const u8* block = tls_blocks[_tls_index];
++    return {.module_index = static_cast<u32>(_tls_index),
++            .offset = static_cast<u32>(reinterpret_cast<const u8*>(&guest_tcb) - block)};
+ }
+ 
+ Tcb* GetTcbBase() {
+diff --git a/src/core/tls.h b/src/core/tls.h
+index 37f788d8..44779073 100644
+--- a/src/core/tls.h
++++ b/src/core/tls.h
+@@ -36,6 +36,14 @@ struct Tcb {
+ #ifdef _WIN32
+ /// Gets the thread local storage key for the TCB block.
+ u32 GetTcbKey();
++
++/// Where the calling module keeps the guest TCB in its static TLS: the block index
++/// (ThreadLocalStoragePointer[module_index]) and the offset in it. The same for every thread.
++struct GuestTcbTlsLocation {
++    u32 module_index;
++    u32 offset;
++};
++GuestTcbTlsLocation GetGuestTcbTlsLocation();
+ #endif
+ 
+ /// Sets the data pointer to the TCB block.
+diff --git a/src/emulator.cpp b/src/emulator.cpp
+index ccbb85ae..b1b5b084 100644
+--- a/src/emulator.cpp
++++ b/src/emulator.cpp
+@@ -46,6 +46,8 @@
+ #include "core/memory.h"
+ #include "core/user_settings.h"
+ #include "emulator.h"
++#include "rb4/game_image.h"
++#include "rb4/game_image_build.h"
+ #include "rb4/hooks.h"
+ #include "rb4/profiler.h"
+ #include "video_core/cache_storage.h"
+@@ -558,7 +560,24 @@ void Emulator::Run(std::filesystem::path file, std::vector<std::string> args,
+         WindowsGuestRedZoneProtection::SetActiveMode(
+             WindowsGuestRedZoneProtectionMode::StaticPatching);
+     }
++    // Rock Band 4's code built ahead of time (RB4Game.dll) is patched the way it was built.
++    if (Rb4::GameImage::Ready()) {
++        WindowsGuestRedZoneProtection::SetActiveMode(
++            static_cast<WindowsGuestRedZoneProtectionMode>(
++                Rb4::GameImage::Loaded().red_zone_mode));
++    }
+ #endif
++    switch (Rb4::GameImage::GetStatus()) {
++    case Rb4::GameImage::Status::Ready:
++        LOG_INFO(Loader, "rb4: the game's code is RB4Game.dll's (built for this PC)");
++        break;
++    case Rb4::GameImage::Status::NotBuilt:
++        LOG_INFO(Loader, "rb4: no RB4Game.dll; the game's code is loaded from its folder");
++        break;
++    default:
++        LOG_WARNING(Loader, "rb4: {}", Rb4::GameImage::StatusText());
++        break;
++    }
+ 
+     // Create stdin/stdout/stderr
+     Common::Singleton<FileSys::HandleTable>::Instance()->CreateStdHandles();
+@@ -690,8 +709,27 @@ void Emulator::Run(std::filesystem::path file, std::vector<std::string> args,
+     // Rock Band 4's functions replaced with C++ (src/rb4/replacements), before the game runs.
+     if (MemoryPatcher::g_eboot_address != 0) {
+         Rb4::Hooks::InstallAll(MemoryPatcher::g_eboot_address, mnt->GetHostPath(guest_eboot_path));
+-        // The game's image is under 32 MB.
+-        Rb4::Profiler::Start(MemoryPatcher::g_eboot_address, 32ull << 20);
++        if (!Rb4::GameImage::Building()) {
++            // The game's image is under 32 MB.
++            Rb4::Profiler::Start(MemoryPatcher::g_eboot_address, 32ull << 20);
++        }
++    }
++
++    // First-run setup (--build_game_code): link the game's libraries and write RB4Game.dll, then
++    // stop; none of the game's code runs.
++    if (Rb4::GameImage::Building()) {
++        std::string error;
++        const bool built = Rb4::GameImage::BuildImage(*linker, error);
++        if (built) {
++            LOG_INFO(Loader, "rb4: RB4Game.dll built");
++            std::fputs("built\n", stdout);
++        } else {
++            LOG_CRITICAL(Loader, "rb4: RB4Game.dll could not be built: {}", error);
++            std::fputs(("error " + error + "\n").c_str(), stdout);
++        }
++        std::fflush(stdout);
++        Common::Log::Shutdown();
++        std::quick_exit(built ? 0 : 1);
+     }
+ 
+ #ifdef ENABLE_DISCORD_RPC
+diff --git a/src/main.cpp b/src/main.cpp
+index a29bdf6f..96df699c 100644
+--- a/src/main.cpp
++++ b/src/main.cpp
+@@ -25,6 +25,7 @@
+ #include "core/user_settings.h"
+ #include "emulator.h"
+ #include "imgui/big_picture/big_picture.h"
++#include "rb4/game_image.h"
+ #include "rb4/game_install.h"
+ #include "rb4/launcher_mode.h"
+ 
+@@ -44,6 +45,15 @@ int main(int argc, char* argv[]) {
+         return exit_code;
+     }
+ 
++    // Rock Band 4's code: built for this PC (--build_game_code, the installer's last step), or
++    // taken from RB4Game.dll, loaded before anything else reserves memory (game_image.h).
++    const std::optional<std::filesystem::path> build_folder = Rb4::BuildRequest(argc, argv);
++    if (build_folder) {
++        Rb4::GameImage::BeginBuild();
++    } else {
++        Rb4::GameImage::LoadEarly();
++    }
++
+ #if defined(__APPLE__) && defined(ARCH_X86_64)
+     // KosmicKrisp only supports Apple Silicon. Check that we are not running on an Intel Mac.
+     int sysctl_ret = 0;
+@@ -198,6 +208,9 @@ int main(int argc, char* argv[]) {
+     if (!gamePath.has_value() && launcher_game) {
+         gamePath = launcher_game->string();
+     }
++    if (build_folder) {
++        gamePath = (*build_folder / "eboot.bin").string();
++    }
+     if (!gamePath.has_value()) {
+         if (!gameArgs.empty()) {
+             gamePath = gameArgs.front();
+diff --git a/src/rb4/embedded_game.cpp b/src/rb4/embedded_game.cpp
+new file mode 100644
+index 00000000..a5f8fe49
+--- /dev/null
++++ b/src/rb4/embedded_game.cpp
+@@ -0,0 +1,218 @@
++// SPDX-FileCopyrightText: Copyright 2026 shadPS4 Emulator Project
++// SPDX-License-Identifier: GPL-2.0-or-later
++
++#include "rb4/embedded_game.h"
++
++#include <algorithm>
++#include <cstring>
++#include <vector>
++
++#include "core/file_sys/ifile.h"
++#include "rb4/game_image.h"
++
++namespace Rb4::EmbeddedGame {
++
++namespace {
++
++using Core::FileSys::DirEntry;
++using Core::FileSys::FileStat;
++
++std::string Lower(std::string_view s) {
++    std::string out(s);
++    std::transform(out.begin(), out.end(), out.begin(),
++                   [](unsigned char c) { return char(std::tolower(c)); });
++    return out;
++}
++
++std::string Normalize(std::string_view path) {
++    std::string out = Lower(path);
++    std::replace(out.begin(), out.end(), '\\', '/');
++    while (out.starts_with("./")) {
++        out.erase(0, 2);
++    }
++    while (out.starts_with('/')) {
++        out.erase(0, 1);
++    }
++    while (out.ends_with('/')) {
++        out.pop_back();
++    }
++    return out;
++}
++
++const File* Find(std::string_view path) {
++    const auto key = Normalize(path);
++    for (const auto& file : Files()) {
++        if (Normalize(file.path) == key) {
++            return &file;
++        }
++    }
++    return nullptr;
++}
++
++// A folder of the embedded files: "" (the root) or "sce_module".
++bool IsFolder(std::string_view path) {
++    const auto key = Normalize(path);
++    if (key.empty()) {
++        return !Files().empty();
++    }
++    return std::any_of(Files().begin(), Files().end(), [&](const File& file) {
++        return Normalize(file.path).starts_with(key + "/");
++    });
++}
++
++class MemoryFile final : public Core::FileSys::IFile {
++public:
++    explicit MemoryFile(const File& file) : file{file} {}
++
++    s64 Read(void* dst, u64 size) override {
++        const u64 count = std::min<u64>(size, file.size - std::min<u64>(position, file.size));
++        std::memcpy(dst, file.data + position, count);
++        position += count;
++        return s64(count);
++    }
++    s64 Write(const void*, u64) override {
++        return -1;
++    }
++    bool Seek(s64 offset, Common::FS::SeekOrigin origin) override {
++        s64 base = 0;
++        if (origin == Common::FS::SeekOrigin::CurrentPosition) {
++            base = s64(position);
++        } else if (origin == Common::FS::SeekOrigin::End) {
++            base = s64(file.size);
++        }
++        if (base + offset < 0) {
++            return false;
++        }
++        position = u64(base + offset);
++        return true;
++    }
++    u64 Tell() const override {
++        return position;
++    }
++    u64 Size() const override {
++        return file.size;
++    }
++    bool Flush() override {
++        return true;
++    }
++    bool IsOpen() const override {
++        return true;
++    }
++
++private:
++    const File& file;
++    u64 position = 0;
++};
++
++class FolderListing final : public Core::FileSys::IDirectory {
++public:
++    explicit FolderListing(std::vector<DirEntry> entries) : entries{std::move(entries)} {}
++    bool Next(DirEntry& out) override {
++        if (index >= entries.size()) {
++            return false;
++        }
++        out = entries[index++];
++        return true;
++    }
++    void Rewind() override {
++        index = 0;
++    }
++
++private:
++    std::vector<DirEntry> entries;
++    size_t index = 0;
++};
++
++class Backend final : public Core::FileSys::IBackend {
++public:
++    bool Exists(std::string_view rel_path) override {
++        return Find(rel_path) || IsFolder(rel_path);
++    }
++    bool IsDirectory(std::string_view rel_path) override {
++        return !Find(rel_path) && IsFolder(rel_path);
++    }
++    std::unique_ptr<Core::FileSys::IFile> Open(std::string_view rel_path,
++                                               Common::FS::FileAccessMode mode) override {
++        const File* file = Find(rel_path);
++        if (!file || mode != Common::FS::FileAccessMode::Read) {
++            return nullptr;
++        }
++        return std::make_unique<MemoryFile>(*file);
++    }
++    std::unique_ptr<Core::FileSys::IDirectory> OpenDir(std::string_view rel_path) override {
++        const auto key = Normalize(rel_path);
++        const auto prefix = key.empty() ? key : key + "/";
++        std::vector<DirEntry> entries;
++        for (const auto& file : Files()) {
++            const std::string_view path = file.path;
++            if (!Normalize(path).starts_with(prefix)) {
++                continue;
++            }
++            const auto rest = path.substr(prefix.size());
++            const auto slash = rest.find('/');
++            DirEntry entry{.name = std::string(rest.substr(0, slash)),
++                           .is_directory = slash != std::string_view::npos,
++                           .size = slash == std::string_view::npos ? file.size : 0};
++            if (std::none_of(entries.begin(), entries.end(),
++                             [&](const DirEntry& e) { return e.name == entry.name; })) {
++                entries.push_back(std::move(entry));
++            }
++        }
++        return std::make_unique<FolderListing>(std::move(entries));
++    }
++    bool Stat(std::string_view rel_path, FileStat& out) override {
++        if (const File* file = Find(rel_path)) {
++            out = FileStat{};
++            out.size = file->size;
++            return true;
++        }
++        if (IsFolder(rel_path)) {
++            out = FileStat{};
++            out.is_directory = true;
++            return true;
++        }
++        return false;
++    }
++    bool IsReadOnly() const override {
++        return true;
++    }
++    std::filesystem::path RootPath() const override {
++        return "RB4Recomp.exe";
++    }
++    std::optional<std::vector<u8>> ReadFile(std::string_view rel_path) const override {
++        if (const File* file = Find(rel_path)) {
++            return std::vector<u8>(file->data, file->data + file->size);
++        }
++        return std::nullopt;
++    }
++};
++
++} // namespace
++
++std::span<const File> Files() {
++    // The modules' files as RB4Game.dll keeps them (GameImage::TrimmedElf), once it is loaded.
++    static const std::vector<File> files = [] {
++        std::vector<File> list;
++        if (GameImage::Ready()) {
++            for (const auto& module : GameImage::Loaded().modules) {
++                list.push_back({module.path.c_str(), module.elf.data(), module.elf.size()});
++            }
++        }
++        return list;
++    }();
++    return files;
++}
++
++bool Has(std::string_view path) {
++    return Find(path) != nullptr;
++}
++
++std::shared_ptr<Core::FileSys::IBackend> CreateBackend() {
++    if (Files().empty()) {
++        return nullptr;
++    }
++    return std::make_shared<Backend>();
++}
++
++
++} // namespace Rb4::EmbeddedGame
+diff --git a/src/rb4/embedded_game.h b/src/rb4/embedded_game.h
+new file mode 100644
+index 00000000..abc246cc
+--- /dev/null
++++ b/src/rb4/embedded_game.h
+@@ -0,0 +1,39 @@
++// SPDX-FileCopyrightText: Copyright 2026 shadPS4 Emulator Project
++// SPDX-License-Identifier: GPL-2.0-or-later
++
++// The game's executable and libraries as /app0 files, served from RB4Game.dll (game_image.h): what
++// the loader reads of them (their headers, dynamic data and parameters), ahead of the installed
++// folder, which no longer has them. Their code and data are already in the DLL's memory.
++
++#pragma once
++
++#include <memory>
++#include <optional>
++#include <span>
++#include <string>
++#include <string_view>
++
++#include "common/types.h"
++
++namespace Core::FileSys {
++class IBackend;
++}
++
++namespace Rb4::EmbeddedGame {
++
++struct File {
++    const char* path; // relative to /app0: "eboot.bin", "sce_module/libc.prx"
++    const u8* data;
++    size_t size;
++};
++
++// The files; empty unless RB4Game.dll is loaded.
++std::span<const File> Files();
++
++// Whether /app0/<path> is embedded (case-insensitive, as /app0 is).
++bool Has(std::string_view path);
++
++// The backend serving them, to mount first on /app0; null without them.
++std::shared_ptr<Core::FileSys::IBackend> CreateBackend();
++
++} // namespace Rb4::EmbeddedGame
+diff --git a/src/rb4/game_image.cpp b/src/rb4/game_image.cpp
+new file mode 100644
+index 00000000..2e2a819f
+--- /dev/null
++++ b/src/rb4/game_image.cpp
+@@ -0,0 +1,629 @@
++// SPDX-FileCopyrightText: Copyright 2026 shadPS4 Emulator Project
++// SPDX-License-Identifier: GPL-2.0-or-later
++
++#include "rb4/game_image.h"
++
++#include <algorithm>
++#include <cctype>
++#include <cstring>
++#include <fstream>
++#include <mutex>
++
++#ifdef _WIN32
++#ifndef WIN32_LEAN_AND_MEAN
++#define WIN32_LEAN_AND_MEAN
++#endif
++#include <intrin.h>
++#include <windows.h>
++#elif defined(__x86_64__)
++#include <cpuid.h>
++#endif
++
++namespace Rb4::GameImage {
++
++namespace {
++
++constexpr u64 kPage = 0x1000;
++constexpr u64 kGranularity = 0x10000; // Windows' allocation granularity
++constexpr u32 kFileAlignment = 0x200;
++constexpr char kMagic[8] = {'R', 'B', '4', 'G', 'A', 'M', 'E', '\0'};
++constexpr char kTableSection[8] = {'.', 'r', 'b', '4', 'g', 'a', 'm', 'e'};
++
++constexpr u64 AlignUp(u64 value, u64 alignment) {
++    return (value + alignment - 1) & ~(alignment - 1);
++}
++
++std::string Lower(std::string text) {
++    std::ranges::transform(text, text.begin(), [](unsigned char c) { return std::tolower(c); });
++    return text;
++}
++
++// ---- Tables: a flat little-endian stream ----
++
++class Writer {
++public:
++    void U32(u32 v) {
++        Raw(&v, sizeof(v));
++    }
++    void U64(u64 v) {
++        Raw(&v, sizeof(v));
++    }
++    void Bytes(std::span<const u8> bytes) {
++        U64(bytes.size());
++        Raw(bytes.data(), bytes.size());
++    }
++    void String(const std::string& text) {
++        Bytes({reinterpret_cast<const u8*>(text.data()), text.size()});
++    }
++    void Raw(const void* data, size_t size) {
++        const auto* p = static_cast<const u8*>(data);
++        out.insert(out.end(), p, p + size);
++    }
++    std::vector<u8> out;
++};
++
++class Reader {
++public:
++    explicit Reader(std::span<const u8> in) : in{in} {}
++    bool U32(u32& v) {
++        return Raw(&v, sizeof(v));
++    }
++    bool U64(u64& v) {
++        return Raw(&v, sizeof(v));
++    }
++    bool Bytes(std::vector<u8>& bytes) {
++        u64 size;
++        if (!U64(size) || size > in.size() - pos) {
++            return false;
++        }
++        bytes.assign(in.begin() + pos, in.begin() + pos + size);
++        pos += size;
++        return true;
++    }
++    bool String(std::string& text) {
++        std::vector<u8> bytes;
++        if (!Bytes(bytes)) {
++            return false;
++        }
++        text.assign(bytes.begin(), bytes.end());
++        return true;
++    }
++    bool Raw(void* data, size_t size) {
++        if (size > in.size() - pos) {
++            return false;
++        }
++        std::memcpy(data, in.data() + pos, size);
++        pos += size;
++        return true;
++    }
++
++private:
++    std::span<const u8> in;
++    size_t pos = 0;
++};
++
++std::vector<u8> SerializeTables(const Image& image, const Fingerprint& fingerprint) {
++    Writer w;
++    w.Raw(kMagic, sizeof(kMagic));
++    w.U32(kFormatVersion);
++    w.U32(image.red_zone_mode);
++    w.U64(fingerprint.runtime);
++    w.U64(fingerprint.cpu);
++    w.U64(kBase);
++    w.U64(image.end);
++    w.U64(image.areas.size());
++    for (const auto& area : image.areas) {
++        w.U64(area.base);
++        w.U64(area.size);
++        w.U32(area.prot);
++        w.String(area.name);
++    }
++    w.U64(image.modules.size());
++    for (const auto& module : image.modules) {
++        w.String(module.path);
++        w.U64(module.base);
++        w.U64(module.module_size);
++        w.U64(module.trampoline);
++        w.U64(module.trampoline_size);
++        w.U64(module.trampoline_used);
++        w.Bytes(module.elf);
++        w.Bytes(module.rela_bits);
++    }
++    w.U64(image.hooks.size());
++    for (const auto& hook : image.hooks) {
++        w.String(hook.name);
++        w.U64(hook.address);
++        w.U64(hook.stub);
++        w.U64(hook.original);
++    }
++    return std::move(w.out);
++}
++
++bool ParseTablesWithFingerprint(std::span<const u8> bytes, Image& image, Fingerprint& fingerprint,
++                                std::string& error) {
++    Reader r{bytes};
++    char magic[8];
++    u32 version;
++    u64 base;
++    if (!r.Raw(magic, sizeof(magic)) || std::memcmp(magic, kMagic, sizeof(magic)) != 0) {
++        error = "it is not a Rock Band 4 code file";
++        return false;
++    }
++    if (!r.U32(version) || version != kFormatVersion) {
++        error = "it was built by a different version of RB4Recomp";
++        return false;
++    }
++    u64 count;
++    bool ok = r.U32(image.red_zone_mode) && r.U64(fingerprint.runtime) &&
++              r.U64(fingerprint.cpu) && r.U64(base) && r.U64(image.end) && r.U64(count);
++    if (ok && base != kBase) {
++        error = "it was built for another address";
++        return false;
++    }
++    for (u64 i = 0; ok && i < count; ++i) {
++        Area area;
++        ok = r.U64(area.base) && r.U64(area.size) && r.U32(area.prot) && r.String(area.name);
++        image.areas.push_back(std::move(area));
++    }
++    ok = ok && r.U64(count);
++    for (u64 i = 0; ok && i < count; ++i) {
++        ModuleImage module;
++        ok = r.String(module.path) && r.U64(module.base) && r.U64(module.module_size) &&
++             r.U64(module.trampoline) && r.U64(module.trampoline_size) &&
++             r.U64(module.trampoline_used) && r.Bytes(module.elf) && r.Bytes(module.rela_bits);
++        image.modules.push_back(std::move(module));
++    }
++    ok = ok && r.U64(count);
++    for (u64 i = 0; ok && i < count; ++i) {
++        HookImage hook;
++        ok = r.String(hook.name) && r.U64(hook.address) && r.U64(hook.stub) &&
++             r.U64(hook.original);
++        image.hooks.push_back(std::move(hook));
++    }
++    if (!ok) {
++        error = "its tables are damaged";
++    }
++    return ok;
++}
++
++// ---- PE writer ----
++
++template <typename T>
++void Put(std::vector<u8>& out, size_t offset, T value) {
++    std::memcpy(out.data() + offset, &value, sizeof(value));
++}
++
++struct PeSection {
++    char name[8];
++    u64 address; // absolute
++    u64 size;    // multiple of kPage
++    u32 characteristics;
++    const u8* data;
++    u64 data_size; // bytes of data to write (trailing zeros dropped)
++};
++
++constexpr u32 kScnCode = 0x00000020;
++constexpr u32 kScnInitializedData = 0x00000040;
++constexpr u32 kScnUninitializedData = 0x00000080;
++constexpr u32 kScnExecute = 0x20000000;
++constexpr u32 kScnRead = 0x40000000;
++constexpr u32 kScnWrite = 0x80000000;
++
++u64 TrimmedSize(const u8* data, u64 size) {
++    if (!data) {
++        return 0;
++    }
++    while (size > 0 && data[size - 1] == 0) {
++        --size;
++    }
++    return size;
++}
++
++std::vector<u8> BuildPe(u64 image_base, std::span<const PeSection> sections) {
++    constexpr size_t kPeOffset = 0x40;
++    constexpr size_t kFileHeaderSize = 20;
++    constexpr size_t kOptionalHeaderSize = 240;
++    constexpr size_t kSectionHeaderSize = 40;
++    const size_t headers_end =
++        kPeOffset + 4 + kFileHeaderSize + kOptionalHeaderSize + kSectionHeaderSize * sections.size();
++    const u64 size_of_headers = AlignUp(headers_end, kFileAlignment);
++
++    // Raw data, one section after the other.
++    std::vector<u64> raw_offsets(sections.size());
++    u64 file_size = size_of_headers;
++    for (size_t i = 0; i < sections.size(); ++i) {
++        raw_offsets[i] = file_size;
++        file_size += AlignUp(sections[i].data_size, kFileAlignment);
++    }
++    std::vector<u8> out(file_size, 0);
++
++    // DOS header: only "MZ" and the offset of the PE header are read.
++    out[0] = 'M';
++    out[1] = 'Z';
++    Put<u32>(out, 0x3C, kPeOffset);
++    std::memcpy(out.data() + kPeOffset, "PE\0\0", 4);
++
++    u32 size_of_code = 0, size_of_data = 0, size_of_bss = 0, base_of_code = 0;
++    for (const auto& s : sections) {
++        if (s.characteristics & kScnCode) {
++            size_of_code += u32(AlignUp(s.data_size, kFileAlignment));
++            if (!base_of_code) {
++                base_of_code = u32(s.address - image_base);
++            }
++        } else if (s.characteristics & kScnInitializedData) {
++            size_of_data += u32(AlignUp(s.data_size, kFileAlignment));
++        } else {
++            size_of_bss += u32(s.size);
++        }
++    }
++    const auto& last = sections.back();
++    const u64 size_of_image = last.address + last.size - image_base;
++
++    // COFF file header.
++    const size_t fh = kPeOffset + 4;
++    Put<u16>(out, fh + 0, 0x8664);                       // AMD64
++    Put<u16>(out, fh + 2, u16(sections.size()));         // NumberOfSections
++    Put<u32>(out, fh + 4, 0);                            // TimeDateStamp
++    Put<u16>(out, fh + 16, u16(kOptionalHeaderSize));    // SizeOfOptionalHeader
++    Put<u16>(out, fh + 18, 0x0001 | 0x0002 | 0x0020 | 0x2000); // relocs stripped, executable,
++                                                               // large address aware, DLL
++    // PE32+ optional header.
++    const size_t oh = fh + kFileHeaderSize;
++    Put<u16>(out, oh + 0, 0x020B);
++    out[oh + 2] = 14; // linker version
++    Put<u32>(out, oh + 4, size_of_code);
++    Put<u32>(out, oh + 8, size_of_data);
++    Put<u32>(out, oh + 12, size_of_bss);
++    Put<u32>(out, oh + 16, 0); // no entry point: nothing runs when Windows loads it
++    Put<u32>(out, oh + 20, base_of_code);
++    Put<u64>(out, oh + 24, image_base);
++    Put<u32>(out, oh + 32, u32(kPage));          // SectionAlignment
++    Put<u32>(out, oh + 36, kFileAlignment);      // FileAlignment
++    Put<u16>(out, oh + 40, 6);                   // OS version 6.0
++    Put<u16>(out, oh + 48, 6);                   // subsystem version 6.0
++    Put<u32>(out, oh + 56, u32(size_of_image));  // SizeOfImage
++    Put<u32>(out, oh + 60, u32(size_of_headers));
++    Put<u16>(out, oh + 68, 2);                   // Windows GUI subsystem
++    Put<u16>(out, oh + 70, 0x0100);              // NX compatible; no dynamic base
++    Put<u64>(out, oh + 72, 0x100000);            // stack reserve
++    Put<u64>(out, oh + 80, 0x1000);              // stack commit
++    Put<u64>(out, oh + 88, 0x100000);            // heap reserve
++    Put<u64>(out, oh + 96, 0x1000);              // heap commit
++    Put<u32>(out, oh + 108, 16);                 // NumberOfRvaAndSizes (all empty)
++
++    // Section headers and raw data.
++    const size_t sh = oh + kOptionalHeaderSize;
++    for (size_t i = 0; i < sections.size(); ++i) {
++        const auto& s = sections[i];
++        const size_t h = sh + i * kSectionHeaderSize;
++        std::memcpy(out.data() + h, s.name, 8);
++        Put<u32>(out, h + 8, u32(s.size));
++        Put<u32>(out, h + 12, u32(s.address - image_base));
++        const u64 raw_size = AlignUp(s.data_size, kFileAlignment);
++        Put<u32>(out, h + 16, u32(raw_size));
++        Put<u32>(out, h + 20, raw_size ? u32(raw_offsets[i]) : 0);
++        Put<u32>(out, h + 36, s.characteristics);
++        if (s.data_size) {
++            std::memcpy(out.data() + raw_offsets[i], s.data, s.data_size);
++        }
++    }
++    return out;
++}
++
++// ---- State ----
++
++struct State {
++    std::mutex mutex;
++    bool building = false;
++    u64 next = kBase;
++    Status status = Status::NotBuilt;
++    std::string status_text;
++    Image image;
++};
++
++State& GetState() {
++    static State state;
++    return state;
++}
++
++std::filesystem::path ExecutableFolder() {
++#ifdef _WIN32
++    std::wstring buffer(MAX_PATH, L'\0');
++    for (;;) {
++        const DWORD n = GetModuleFileNameW(nullptr, buffer.data(), DWORD(buffer.size()));
++        if (n < buffer.size()) {
++            buffer.resize(n);
++            break;
++        }
++        buffer.resize(buffer.size() * 2);
++    }
++    return std::filesystem::path{buffer}.parent_path();
++#else
++    return std::filesystem::current_path();
++#endif
++}
++
++u64 Fnv(u64 hash, const void* data, size_t size) {
++    const auto* p = static_cast<const u8*>(data);
++    for (size_t i = 0; i < size; ++i) {
++        hash = (hash ^ p[i]) * 0x100000001B3ULL;
++    }
++    return hash;
++}
++
++} // namespace
++
++std::filesystem::path ImagePath() {
++    return ExecutableFolder() / kFileName;
++}
++
++std::vector<std::string> CodeFiles() {
++    std::vector<std::string> files{"eboot.bin"};
++    files.insert(files.end(), kLibraries.begin(), kLibraries.end());
++    return files;
++}
++
++std::string ModulePath(const std::filesystem::path& guest_path) {
++    std::string path = Lower(guest_path.generic_string());
++    for (const std::string_view prefix : {"/app0/", "/hostapp/"}) {
++        if (path.starts_with(prefix)) {
++            return path.substr(prefix.size());
++        }
++    }
++    return {};
++}
++
++Fingerprint CurrentFingerprint() {
++    Fingerprint fingerprint;
++    u64 hash = 0xCBF29CE484222325ULL;
++    fingerprint.runtime = kRuntimeVersion;
++    // The CPU: the patches applied to the game's code depend on its vendor and features.
++    u32 regs[4]{};
++    const auto cpuid = [&](u32 leaf, u32 subleaf) {
++#ifdef _WIN32
++        int r[4];
++        __cpuidex(r, int(leaf), int(subleaf));
++        std::memcpy(regs, r, sizeof(r));
++#elif defined(__x86_64__)
++        __cpuid_count(leaf, subleaf, regs[0], regs[1], regs[2], regs[3]);
++#else
++        (void)leaf;
++        (void)subleaf;
++#endif
++    };
++    // What the patches look at: the vendor (Intel processors get the reciprocal patches) and
++    // SSE4a (processors without it get the EXTRQ and INSERTQ patches).
++    cpuid(0, 0);
++    hash = Fnv(hash, &regs[1], 3 * sizeof(u32));
++    cpuid(0x80000001, 0);
++    const u32 sse4a = (regs[2] >> 6) & 1;
++    hash = Fnv(hash, &sse4a, sizeof(sse4a));
++    fingerprint.cpu = hash;
++    return fingerprint;
++}
++
++std::vector<u8> TrimmedElf(std::span<const u8> elf_header, std::span<const u8> program_headers,
++                           const std::function<void(u64, u64, u8*)>& read) {
++    constexpr size_t kEhdrSize = 64;
++    constexpr size_t kPhdrSize = 56;
++    const size_t count = program_headers.size() / kPhdrSize;
++    std::vector<u8> out(kEhdrSize + count * kPhdrSize);
++    std::memcpy(out.data(), elf_header.data(), kEhdrSize);
++    Put<u64>(out, 32, kEhdrSize); // e_phoff
++    Put<u64>(out, 40, 0);         // e_shoff
++    Put<u16>(out, 54, kPhdrSize); // e_phentsize
++    Put<u16>(out, 56, u16(count));
++    Put<u16>(out, 60, 0); // e_shnum
++    Put<u16>(out, 62, 0); // e_shstrndx
++    std::memcpy(out.data() + kEhdrSize, program_headers.data(), count * kPhdrSize);
++    for (size_t i = 0; i < count; ++i) {
++        const size_t h = kEhdrSize + i * kPhdrSize;
++        u32 type;
++        u64 offset, file_size;
++        std::memcpy(&type, out.data() + h, 4);
++        std::memcpy(&offset, out.data() + h + 8, 8);
++        std::memcpy(&file_size, out.data() + h + 32, 8);
++        // What the loader reads from the file: the dynamic section, the dynamic library data,
++        // and the process and module parameters. Everything else is in the DLL's memory.
++        const bool kept = type == 0x2 /*PT_DYNAMIC*/ || type == 0x61000000 /*PT_SCE_DYNLIBDATA*/ ||
++                          type == 0x61000001 /*PT_SCE_PROCPARAM*/ ||
++                          type == 0x61000002 /*PT_SCE_MODULE_PARAM*/;
++        if (!kept || file_size == 0) {
++            Put<u64>(out, h + 8, 0);
++            continue;
++        }
++        const size_t at = AlignUp(out.size(), 16);
++        out.resize(at + file_size);
++        read(offset, file_size, out.data() + at);
++        Put<u64>(out, h + 8, at);
++    }
++    return out;
++}
++
++bool ParseTables(std::span<const u8> bytes, Image& image, std::string& error) {
++    Fingerprint ignored;
++    return ParseTablesWithFingerprint(bytes, image, ignored, error);
++}
++
++bool Write(const std::filesystem::path& path, const Image& image,
++           std::span<const Section> sections, std::string& error) {
++    if (sections.empty() || sections.front().address != kBase) {
++        error = "the game's memory does not start at the base address";
++        return false;
++    }
++    std::vector<PeSection> pe;
++    const auto tables = SerializeTables(image, CurrentFingerprint());
++    // The tables go first, just below kBase; the image starts on a 64 KiB boundary.
++    const u64 table_span = AlignUp(kPage + tables.size(), kGranularity);
++    const u64 image_base = kBase - table_span;
++    PeSection table{};
++    std::memcpy(table.name, kTableSection, 8);
++    table.address = image_base + kPage;
++    table.size = kBase - table.address;
++    table.characteristics = kScnInitializedData | kScnRead;
++    table.data = tables.data();
++    table.data_size = tables.size();
++    pe.push_back(table);
++
++    u64 expected = kBase;
++    int index = 0;
++    for (const auto& s : sections) {
++        if (s.address != expected || s.size == 0 || s.size % kPage != 0) {
++            error = "the game's memory is not contiguous";
++            return false;
++        }
++        expected += s.size;
++        PeSection p{};
++        std::snprintf(p.name, sizeof(p.name), ".rb4_%02d", index++ % 100);
++        p.address = s.address;
++        p.size = s.size;
++        if (s.execute) {
++            p.characteristics |= kScnCode | kScnExecute;
++        }
++        if (s.read) {
++            p.characteristics |= kScnRead;
++        }
++        if (s.write) {
++            p.characteristics |= kScnWrite;
++        }
++        p.data = s.read ? s.data : nullptr;
++        p.data_size = TrimmedSize(p.data, s.size);
++        if (!(p.characteristics & kScnCode)) {
++            p.characteristics |= p.data_size ? kScnInitializedData : kScnUninitializedData;
++        }
++        pe.push_back(p);
++    }
++    if (expected != image.end || image.end % kGranularity != 0) {
++        error = "the game's memory does not end where its tables say";
++        return false;
++    }
++    if (pe.size() > 90) {
++        error = "the game's memory has too many areas for one file";
++        return false;
++    }
++    const auto bytes = BuildPe(image_base, pe);
++    std::ofstream file{path, std::ios::binary | std::ios::trunc};
++    file.write(reinterpret_cast<const char*>(bytes.data()), std::streamsize(bytes.size()));
++    file.close();
++    if (!file) {
++        error = "it could not be written to " + path.string();
++        return false;
++    }
++    return true;
++}
++
++// ---- Build mode ----
++
++void BeginBuild() {
++    auto& state = GetState();
++    std::scoped_lock lock{state.mutex};
++    state.building = true;
++    state.next = kBase;
++}
++
++bool Building() {
++    return GetState().building;
++}
++
++u64 Allocate(u64 size) {
++    auto& state = GetState();
++    std::scoped_lock lock{state.mutex};
++    const u64 address = state.next;
++    state.next = AlignUp(state.next + size, kGranularity);
++    return address;
++}
++
++u64 AllocatedEnd() {
++    return GetState().next;
++}
++
++// ---- Running from the DLL ----
++
++void LoadEarly() {
++    auto& state = GetState();
++    const auto path = ImagePath();
++    std::error_code ec;
++    if (!std::filesystem::exists(path, ec)) {
++        state.status = Status::NotBuilt;
++        return;
++    }
++    const auto fail = [&](Status status, std::string text) {
++        state.status = status;
++        state.status_text = "Rock Band 4's code (" + std::string{kFileName} + ") " + text + ".";
++    };
++#ifdef _WIN32
++    HMODULE module = LoadLibraryExW(path.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
++    if (!module) {
++        fail(Status::Failed, "could not be loaded at its address (Windows error " +
++                                 std::to_string(GetLastError()) + ")");
++        return;
++    }
++    const auto* base = reinterpret_cast<const u8*>(module);
++    const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(
++        base + reinterpret_cast<const IMAGE_DOS_HEADER*>(base)->e_lfanew);
++    const auto* section = IMAGE_FIRST_SECTION(nt);
++    std::span<const u8> tables;
++    for (u16 i = 0; i < nt->FileHeader.NumberOfSections; ++i, ++section) {
++        if (std::memcmp(section->Name, kTableSection, 8) == 0) {
++            tables = {base + section->VirtualAddress, section->Misc.VirtualSize};
++        }
++    }
++    Image image;
++    Fingerprint fingerprint;
++    std::string error;
++    if (tables.empty()) {
++        error = "has no tables";
++    } else if (ParseTablesWithFingerprint(tables, image, fingerprint, error)) {
++        const auto current = CurrentFingerprint();
++        if (fingerprint.runtime != current.runtime) {
++            fail(Status::Stale, "was built by a version of RB4Recomp that builds it differently; "
++                                "run setup again");
++        } else if (fingerprint.cpu != current.cpu) {
++            fail(Status::Stale, "was built on a different processor; run setup again");
++        } else if (image.modules.empty() || image.modules.front().base != kBase) {
++            fail(Status::Failed, "has no eboot.bin");
++        } else {
++            state.image = std::move(image);
++            state.status = Status::Ready;
++            return; // stays loaded for the life of the process
++        }
++        FreeLibrary(module);
++        return;
++    }
++    FreeLibrary(module);
++    fail(Status::Failed, "cannot be used: " + error);
++#else
++    fail(Status::Failed, "can only be used on Windows");
++#endif
++}
++
++Status GetStatus() {
++    return GetState().status;
++}
++
++const std::string& StatusText() {
++    return GetState().status_text;
++}
++
++bool Ready() {
++    return GetState().status == Status::Ready;
++}
++
++const Image& Loaded() {
++    return GetState().image;
++}
++
++const ModuleImage* FindModule(const std::filesystem::path& guest_path) {
++    if (!Ready()) {
++        return nullptr;
++    }
++    const auto path = ModulePath(guest_path);
++    for (const auto& module : GetState().image.modules) {
++        if (module.path == path) {
++            return &module;
++        }
++    }
++    return nullptr;
++}
++
++} // namespace Rb4::GameImage
+diff --git a/src/rb4/game_image.h b/src/rb4/game_image.h
+new file mode 100644
+index 00000000..df90fd37
+--- /dev/null
++++ b/src/rb4/game_image.h
+@@ -0,0 +1,150 @@
++// SPDX-FileCopyrightText: Copyright 2026 shadPS4 Emulator Project
++// SPDX-License-Identifier: GPL-2.0-or-later
++
++// Rock Band 4's code, built once on the player's PC into RB4Game.dll next to RB4Recomp.exe.
++//
++// Nothing of the game ships with RB4Recomp: at first-run setup the launcher installs the player's
++// own copy, then runs `RB4Recomp.exe --build_game_code=<game folder>`. That loads the game's
++// executable and libraries at fixed addresses, links them (relocations and imports), applies the
++// CPU patches and the replacements (src/rb4/replacements), and writes the result as a Windows DLL
++// whose sections are the game's memory, with no relocations, so Windows maps it at those same
++// addresses. Afterwards eboot.bin and the .prx files are deleted.
++//
++// When the game runs, RB4Game.dll is loaded before anything else reserves memory, and the game's
++// modules are taken from it as they are: nothing is read from eboot.bin, mapped, relocated or
++// patched. What still happens at run time is only what depends on this run: the imports that the
++// runtime implements itself (its functions' addresses), stubs for functions it does not implement,
++// TLS module ids, and the TLS slot of the guest TCB that patched code reads.
++//
++// Nothing in the DLL points into RB4Recomp.exe: what the game's code needs of it (the runtime's
++// functions, the replacements, the helpers of the CPU patches) is reached through pointers set
++// when the game runs. So the DLL keeps working when RB4Recomp is updated, unless kRuntimeVersion
++// changes. It is tied to the CPU, since the CPU patches depend on it.
++
++#pragma once
++
++#include <array>
++#include <filesystem>
++#include <functional>
++#include <span>
++#include <string>
++#include <vector>
++
++#include "common/types.h"
++
++namespace Rb4::GameImage {
++
++/// Where the game's first module (eboot.bin) is placed; the others follow it.
++inline constexpr u64 kBase = 0x40000000ULL;
++inline constexpr const char* kFileName = "RB4Game.dll";
++inline constexpr u32 kFormatVersion = 1;
++
++/// The game's libraries, by path under /app0, in the order the game loads them after eboot.bin.
++inline constexpr std::array<const char*, 5> kLibraries = {
++    "sce_module/libSceFios2.prx", "sce_module/libc.prx", "sce_module/libSceNpToolkit2.prx",
++    "libfmod.prx", "libfmodstudio.prx"};
++
++/// The executable and the libraries: what the installer can delete once the DLL is built.
++std::vector<std::string> CodeFiles();
++
++/// A memory area as the memory manager tracks it (VirtualMemoryArea).
++struct Area {
++    u64 base = 0;
++    u64 size = 0;
++    u32 prot = 0; // Core::MemoryProt
++    std::string name;
++};
++
++struct ModuleImage {
++    std::string path; // under /app0, lower case, '/' separated
++    u64 base = 0;
++    u64 module_size = 0; // aligned_base_size
++    u64 trampoline = 0;
++    u64 trampoline_size = 0;
++    u64 trampoline_used = 0;
++    std::vector<u8> elf;       // headers and the non-loaded segments (see TrimmedElf)
++    std::vector<u8> rela_bits; // relocations already applied in the image
++};
++
++struct HookImage {
++    std::string name;
++    u64 address = 0;  // in eboot.bin
++    u64 stub = 0;     // FF 25 00000000 + the 8-byte target, set when the game runs
++    u64 original = 0; // the trampoline that runs the original function
++};
++
++struct Image {
++    u32 red_zone_mode = 0;
++    u64 end = 0; // end of the game's memory (64 KiB aligned)
++    std::vector<Area> areas;
++    std::vector<ModuleImage> modules;
++    std::vector<HookImage> hooks;
++};
++
++/// RB4Game.dll next to the executable.
++std::filesystem::path ImagePath();
++
++/// Normalizes a guest path (/app0/sce_module/libc.prx) to a module path (sce_module/libc.prx);
++/// empty if it is not under /app0 or /hostapp.
++std::string ModulePath(const std::filesystem::path& guest_path);
++
++// ---- Running from the DLL -------------------------------------------------------------------
++
++enum class Status { NotBuilt, Ready, Stale, Failed };
++
++/// Loads RB4Game.dll from the executable's folder if it is there and current. Call it first
++/// thing, before anything reserves memory.
++void LoadEarly();
++Status GetStatus();
++/// Why the DLL is not used, for the player (empty when Ready or NotBuilt).
++const std::string& StatusText();
++bool Ready();
++const Image& Loaded();
++const ModuleImage* FindModule(const std::filesystem::path& guest_path);
++
++// ---- Building it ----------------------------------------------------------------------------
++
++/// Puts this run in build mode: modules are placed at fixed addresses from kBase.
++void BeginBuild();
++bool Building();
++/// The next fixed address for a block of `size` bytes (64 KiB aligned), in build mode.
++u64 Allocate(u64 size);
++/// The end of what Allocate handed out.
++u64 AllocatedEnd();
++
++/// A range of the game's memory as Windows maps it.
++struct Section {
++    u64 address = 0;
++    u64 size = 0;
++    bool read = false;
++    bool write = false;
++    bool execute = false;
++    const u8* data = nullptr; // null: not readable, written as zeros
++};
++
++/// Writes the DLL: the sections (contiguous from kBase to image.end) and the image's tables.
++bool Write(const std::filesystem::path& path, const Image& image,
++           std::span<const Section> sections, std::string& error);
++
++/// Reads the tables back from the bytes of the DLL's table section (also used by tests).
++bool ParseTables(std::span<const u8> bytes, Image& image, std::string& error);
++
++/// What the DLL is tied to: the way RB4Recomp builds and runs it (kRuntimeVersion), not one
++/// build of the executable, and this CPU.
++struct Fingerprint {
++    u64 runtime = 0;
++    u64 cpu = 0;
++};
++
++/// Raised when a new RB4Recomp builds the game's code differently, or needs something of it the
++/// DLL does not have; until then, a DLL keeps working across updates of RB4Recomp.
++inline constexpr u64 kRuntimeVersion = 1;
++Fingerprint CurrentFingerprint();
++
++/// A plain ELF with the module's headers and its non-loaded segments (dynamic data, process
++/// parameters), which is what the loader still reads; `read(offset, size, out)` reads the original
++/// file's contents at an ELF offset.
++std::vector<u8> TrimmedElf(std::span<const u8> elf_header, std::span<const u8> program_headers,
++                           const std::function<void(u64, u64, u8*)>& read);
++
++} // namespace Rb4::GameImage
+diff --git a/src/rb4/game_image_build.cpp b/src/rb4/game_image_build.cpp
+new file mode 100644
+index 00000000..8de59a21
+--- /dev/null
++++ b/src/rb4/game_image_build.cpp
+@@ -0,0 +1,222 @@
++// SPDX-FileCopyrightText: Copyright 2026 shadPS4 Emulator Project
++// SPDX-License-Identifier: GPL-2.0-or-later
++
++// Building RB4Game.dll (game_image.h): run at first-run setup, in a process that loaded eboot.bin
++// with the game's modules at fixed addresses (module.cpp, in build mode) and installed the
++// replacements (hooks.cpp). This loads the libraries the way the game will, links everything, and
++// writes the game's memory to the DLL. No game code runs.
++
++#include "rb4/game_image_build.h"
++
++#include <bit>
++#include <cstring>
++#include <filesystem>
++#include <fmt/format.h>
++
++#include "common/logging/log.h"
++#include "core/cpu_patches.h"
++#include "core/emulator_settings.h"
++#include "core/libraries/libc_internal/libc_internal.h"
++#include "core/linker.h"
++#include "core/memory.h"
++#include "core/module.h"
++#include "rb4/game_image.h"
++#include "rb4/hooks.h"
++
++#ifdef _WIN32
++#ifndef WIN32_LEAN_AND_MEAN
++#define WIN32_LEAN_AND_MEAN
++#endif
++#include <windows.h>
++#endif
++
++namespace Rb4::GameImage {
++
++namespace {
++
++// Which relocations the DLL keeps as applied: those whose value is the module's own address or
++// another of the game's modules (all in the DLL, at fixed addresses). Imports of the runtime's own
++// functions, stubs and TLS module ids are applied again when the game runs, since they depend on
++// that run.
++std::vector<u8> AppliedRelocations(Core::Module& module, u64 image_end) {
++    std::vector<u8> bits = module.rela_bits;
++    const u32 num_relocs = module.dynamic_info.relocation_table_size / sizeof(elf_relocation);
++    module.ForEachRelocation([&](elf_relocation* rel, u32 i, bool is_jmp_rel) {
++        const u32 bit = (is_jmp_rel ? num_relocs : 0) + i;
++        if (!module.TestRelaBit(bit)) {
++            return;
++        }
++        bool keep = false;
++        switch (rel->GetType()) {
++        case R_X86_64_RELATIVE:
++            keep = true;
++            break;
++        case R_X86_64_64:
++        case R_X86_64_GLOB_DAT:
++        case R_X86_64_JUMP_SLOT: {
++            const auto& sym = module.dynamic_info.symbol_table[rel->GetSymbol()];
++            if (sym.GetBind() == STB_LOCAL) {
++                keep = true;
++                break;
++            }
++            u64 value;
++            std::memcpy(&value, reinterpret_cast<void*>(module.GetBaseAddress() + rel->rel_offset),
++                        sizeof(value));
++            const s64 addend = rel->GetType() == R_X86_64_64 ? rel->rel_addend : 0;
++            const u64 target = value - u64(addend);
++            keep = target >= kBase && target < image_end;
++            break;
++        }
++        default:
++            break; // DTPMOD64 and anything else: applied at run time
++        }
++        if (!keep) {
++            bits[bit >> 3] &= u8(~(1u << (bit & 7)));
++        }
++    });
++    return bits;
++}
++
++std::vector<u8> ModuleElf(Core::Module& module) {
++    const auto header = module.elf.GetElfHeader();
++    const auto phdrs = module.elf.GetProgramHeader();
++    return TrimmedElf({reinterpret_cast<const u8*>(&header), sizeof(header)},
++                      {reinterpret_cast<const u8*>(phdrs.data()), phdrs.size_bytes()},
++                      [&](u64 offset, u64 size, u8* out) {
++                          module.elf.LoadSegment(reinterpret_cast<u64>(out), offset, size);
++                      });
++}
++
++// The game's memory as Windows maps it, in ranges of one protection.
++std::vector<Section> Sections(u64 begin, u64 end) {
++    std::vector<Section> sections;
++    u64 address = begin;
++    while (address < end) {
++        Section s;
++        s.address = address;
++#ifdef _WIN32
++        MEMORY_BASIC_INFORMATION info{};
++        if (!VirtualQuery(reinterpret_cast<void*>(address), &info, sizeof(info))) {
++            return {};
++        }
++        const u64 region_end =
++            std::min<u64>(reinterpret_cast<u64>(info.BaseAddress) + info.RegionSize, end);
++        s.size = region_end - address;
++        if (info.State == MEM_COMMIT && !(info.Protect & (PAGE_GUARD | PAGE_NOACCESS))) {
++            const DWORD p = info.Protect & 0xFF;
++            s.execute = p == PAGE_EXECUTE_READ || p == PAGE_EXECUTE_READWRITE ||
++                        p == PAGE_EXECUTE_WRITECOPY || p == PAGE_EXECUTE;
++            s.read = p != PAGE_EXECUTE;
++            s.write = p == PAGE_READWRITE || p == PAGE_WRITECOPY || p == PAGE_EXECUTE_READWRITE ||
++                      p == PAGE_EXECUTE_WRITECOPY;
++            s.data = s.read ? reinterpret_cast<const u8*>(address) : nullptr;
++        }
++#else
++        s.size = end - address;
++#endif
++        // Merge with the previous range when the protection is the same.
++        if (!sections.empty()) {
++            auto& last = sections.back();
++            if (last.read == s.read && last.write == s.write && last.execute == s.execute &&
++                (last.data == nullptr) == (s.data == nullptr)) {
++                last.size += s.size;
++                address += s.size;
++                continue;
++            }
++        }
++        sections.push_back(s);
++        address += s.size;
++    }
++    return sections;
++}
++
++} // namespace
++
++bool BuildImage(Core::Linker& linker, std::string& error) {
++    auto* memory = Core::Memory::Instance();
++
++    // As Linker::Execute does before the game starts: the C library's internals, then eboot.bin's
++    // imports.
++    const auto libc_internal_path =
++        EmulatorSettings.GetSysModulesDir() / "libSceLibcInternal.sprx";
++    if (std::filesystem::exists(libc_internal_path)) {
++        linker.LoadModule(libc_internal_path);
++    } else {
++        Libraries::LibcInternal::RegisterLib(&linker.GetHLESymbols());
++    }
++    linker.RelocateAllImports();
++
++    // The libraries, in the order the game loads them, each linked as it would be then.
++    for (const char* library : kLibraries) {
++        const std::string guest = std::string{"/app0/"} + library;
++        const s32 handle = linker.LoadModule(guest, true);
++        if (handle < 0) {
++            error = fmt::format("{} could not be loaded", library);
++            return false;
++        }
++        linker.RelocateAnyImports(linker.GetModule(handle));
++    }
++
++    Image image;
++    image.end = AllocatedEnd();
++#ifdef _WIN32
++    image.red_zone_mode = u32(Core::WindowsGuestRedZoneProtection::GetActiveMode());
++#endif
++    for (s32 i = 0; auto* module = linker.GetModule(i); ++i) {
++        const VAddr base = module->GetBaseAddress();
++        if (base < kBase || base >= image.end) {
++            continue; // not one of the game's (libSceLibcInternal from the system's modules)
++        }
++        ModuleImage m;
++        m.path = ModulePath(module->file);
++        m.base = base;
++        m.module_size = module->aligned_base_size;
++        m.trampoline = base + module->aligned_base_size;
++        m.trampoline_size = 8ull << 20;
++        m.trampoline_used = Core::GetPatchModuleTrampolineUsed(reinterpret_cast<void*>(base));
++        m.elf = ModuleElf(*module);
++        m.rela_bits = AppliedRelocations(*module, image.end);
++        LOG_INFO(Loader, "RB4Game.dll: {} at {:#x}, {} of {} relocations kept, {} KiB of patches",
++                 m.path, m.base,
++                 [&] {
++                     size_t n = 0;
++                     for (const u8 b : m.rela_bits) {
++                         n += std::popcount(b);
++                     }
++                     return n;
++                 }(),
++                 module->rela_bits.size() * 8, m.trampoline_used / 1024);
++        image.modules.push_back(std::move(m));
++    }
++    if (image.modules.size() != 1 + kLibraries.size()) {
++        error = "not all of the game's modules were placed";
++        return false;
++    }
++    for (const auto& vma : memory->AreasIn(kBase, image.end)) {
++        image.areas.push_back({vma.base, vma.size, u32(vma.prot), vma.name});
++    }
++    for (const auto& hook : Hooks::Installed()) {
++        image.hooks.push_back({hook.name, hook.address, reinterpret_cast<u64>(hook.stub),
++                               reinterpret_cast<u64>(hook.trampoline)});
++    }
++
++    const auto sections = Sections(kBase, image.end);
++    const auto path = ImagePath();
++    auto temporary = path;
++    temporary += ".part";
++    if (!Write(temporary, image, sections, error)) {
++        return false;
++    }
++    std::error_code ec;
++    std::filesystem::rename(temporary, path, ec);
++    if (ec) {
++        error = fmt::format("{} could not be replaced: {}", path.string(), ec.message());
++        return false;
++    }
++    LOG_INFO(Loader, "RB4Game.dll written: {} modules, {} areas, {} replacements, {} MiB of memory",
++             image.modules.size(), image.areas.size(), image.hooks.size(),
++             (image.end - kBase) >> 20);
++    return true;
++}
++
++} // namespace Rb4::GameImage
+diff --git a/src/rb4/game_image_build.h b/src/rb4/game_image_build.h
+new file mode 100644
+index 00000000..86f7a1fb
+--- /dev/null
++++ b/src/rb4/game_image_build.h
+@@ -0,0 +1,18 @@
++// SPDX-FileCopyrightText: Copyright 2026 shadPS4 Emulator Project
++// SPDX-License-Identifier: GPL-2.0-or-later
++
++#pragma once
++
++#include <string>
++
++namespace Core {
++class Linker;
++}
++
++namespace Rb4::GameImage {
++
++/// In build mode, after eboot.bin is loaded and the replacements are installed: loads and links the
++/// game's libraries and writes RB4Game.dll next to the executable (game_image.h).
++bool BuildImage(Core::Linker& linker, std::string& error);
++
++} // namespace Rb4::GameImage
+diff --git a/src/rb4/game_install.cpp b/src/rb4/game_install.cpp
+index 1ce40586..82ae2357 100644
+--- a/src/rb4/game_install.cpp
++++ b/src/rb4/game_install.cpp
+@@ -14,6 +14,7 @@
+ 
+ #include "common/path_util.h"
+ #include "core/file_format/psf.h"
++#include "rb4/game_image.h"
+ #include "rb4/game_install.h"
+ #include "rb4/pkg_extractor.h"
+ 
+@@ -384,6 +385,82 @@ std::optional<std::string> Sha256Hex(const std::filesystem::path& path) {
+     return hex;
+ }
+ 
++// Runs `this executable --build_game_code=<folder>` (a separate process, so that the game's
++// modules can be placed at their fixed addresses) and waits for its result line.
++std::optional<Failure> BuildGameCode(const std::filesystem::path& folder) {
++    Line("total 3");
++    Line("file 0 Building Rock Band 4's code for this PC");
++#ifdef _WIN32
++    std::wstring executable(32768, L'\0');
++    executable.resize(GetModuleFileNameW(nullptr, executable.data(), DWORD(executable.size())));
++    std::wstring command =
++        L"\"" + executable + L"\" \"--build_game_code=" + folder.wstring() + L"\"";
++    SECURITY_ATTRIBUTES security{sizeof(security), nullptr, TRUE};
++    HANDLE read_end = nullptr;
++    HANDLE write_end = nullptr;
++    if (!CreatePipe(&read_end, &write_end, &security, 0)) {
++        return Failure{"build", "the build could not be started"};
++    }
++    SetHandleInformation(read_end, HANDLE_FLAG_INHERIT, 0);
++    STARTUPINFOW startup{};
++    startup.cb = sizeof(startup);
++    startup.dwFlags = STARTF_USESTDHANDLES;
++    startup.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
++    startup.hStdOutput = write_end;
++    startup.hStdError = write_end;
++    PROCESS_INFORMATION process{};
++    const auto working_folder = std::filesystem::path{executable}.parent_path();
++    if (!CreateProcessW(executable.c_str(), command.data(), nullptr, nullptr, TRUE,
++                        CREATE_NO_WINDOW, nullptr, working_folder.c_str(), &startup, &process)) {
++        CloseHandle(read_end);
++        CloseHandle(write_end);
++        return Failure{"build", "the build could not be started"};
++    }
++    CloseHandle(write_end);
++    CloseHandle(process.hThread);
++    std::string output;
++    char buffer[4096];
++    DWORD read = 0;
++    while (ReadFile(read_end, buffer, sizeof(buffer), &read, nullptr) && read > 0) {
++        output.append(buffer, read);
++    }
++    CloseHandle(read_end);
++    WaitForSingleObject(process.hProcess, INFINITE);
++    DWORD exit_code = 1;
++    GetExitCodeProcess(process.hProcess, &exit_code);
++    CloseHandle(process.hProcess);
++    // Its last "built" or "error <why>" line.
++    std::string result;
++    size_t start = 0;
++    while (start < output.size()) {
++        size_t end = output.find('\n', start);
++        if (end == std::string::npos) {
++            end = output.size();
++        }
++        std::string line = output.substr(start, end - start);
++        if (!line.empty() && line.back() == '\r') {
++            line.pop_back();
++        }
++        if (line == "built" || line.starts_with("error ")) {
++            result = line;
++        }
++        start = end + 1;
++    }
++    std::error_code ec;
++    if (exit_code == 0 && result == "built" &&
++        std::filesystem::is_regular_file(GameImage::ImagePath(), ec)) {
++        Line("file 2 Rock Band 4's code is built");
++        return std::nullopt;
++    }
++    return Failure{"build", result.starts_with("error ") ? result.substr(6)
++                                                         : "the build stopped (code " +
++                                                               std::to_string(exit_code) + ")"};
++#else
++    (void)folder;
++    return Failure{"build", "building the game's code needs Windows"};
++#endif
++}
++
+ bool RunInstallToolIfRequested(int argc, char* argv[], int& exit_code) {
+     std::optional<std::string> source_arg;
+     std::optional<std::string> destination_arg;
+@@ -455,6 +532,19 @@ bool RunInstallToolIfRequested(int argc, char* argv[], int& exit_code) {
+     if (!failure) {
+         failure = CheckInstalled(destination);
+     }
++    // Rock Band 4's code, built for this PC into RB4Game.dll (game_image.h); then the installed
++    // copy of the executable and the libraries is no longer needed, and the installed game is its
++    // data alone.
++    if (!failure) {
++        failure = BuildGameCode(destination);
++    }
++    if (!failure) {
++        for (const auto& file : GameImage::CodeFiles()) {
++            std::filesystem::remove(destination / Utf8Path(file), ec);
++        }
++        std::filesystem::remove(destination / "sce_module", ec); // only when it is empty
++        Line("file 3 Rock Band 4's code is built");
++    }
+     return finish(failure);
+ }
+ 
+diff --git a/src/rb4/hooks.cpp b/src/rb4/hooks.cpp
+index ba72d2d7..73d7f4a6 100644
+--- a/src/rb4/hooks.cpp
++++ b/src/rb4/hooks.cpp
+@@ -10,6 +10,7 @@
+ 
+ #include <Zydis/Zydis.h>
+ 
++#include "rb4/game_image.h"
+ #include "rb4/hooks.h"
+ 
+ #ifdef RB4_HOOKS_IN_EMULATOR
+@@ -84,6 +85,11 @@ Mode GetMode() {
+     return mode;
+ }
+ 
++std::vector<InstalledReplacement>& Installed() {
++    static std::vector<InstalledReplacement> list;
++    return list;
++}
++
+ std::vector<Definition>& Registry() {
+     static std::vector<Definition> registry;
+     return registry;
+@@ -206,6 +212,8 @@ InstallResult Install(u8* target, void* replacement, void** original,
+     if (original) {
+         *original = trampoline;
+     }
++    result.stub = stub;
++    result.trampoline = trampoline;
+     result.ok = true;
+     result.displaced = displaced;
+     return result;
+@@ -268,13 +276,19 @@ u8* AllocateNear(size_t size, uintptr_t near_address) {
+     size = (size + 15) & ~size_t(15);
+     if (!block || used + size > kBlockSize) {
+         void* address = nullptr;
+-        // Above the game and its patch trampolines, well within reach of a rel32 jump.
+-        const uintptr_t hint = (near_address & ~uintptr_t(0xFFFFFF)) + 0x10000000;
++        // Above the game and its patch trampolines, well within reach of a rel32 jump. When
++        // RB4Game.dll is being built, right after the game's modules, as part of it.
++        uintptr_t hint = (near_address & ~uintptr_t(0xFFFFFF)) + 0x10000000;
++        auto flags = Core::MemoryMapFlags::NoFlags;
++        if (GameImage::Building()) {
++            hint = GameImage::Allocate(kBlockSize);
++            flags = Core::MemoryMapFlags::Fixed;
++        }
+         auto* memory = Core::Memory::Instance();
+         if (memory->MapMemory(
+                 &address, hint, kBlockSize,
+                 Core::MemoryProt::CpuRead | Core::MemoryProt::CpuWrite | Core::MemoryProt::CpuExec,
+-                Core::MemoryMapFlags::NoFlags, Core::VMAType::Code, "rb4 replacements") != 0) {
++                flags, Core::VMAType::Code, "rb4 replacements") != 0) {
+             return nullptr;
+         }
+         block = static_cast<u8*>(address);
+@@ -332,7 +346,53 @@ void InstallAll(uintptr_t eboot_base, const std::filesystem::path& eboot_path) {
+     if (registry.empty()) {
+         return;
+     }
+-    if (GetMode() == Mode::kOff) {
++    // Built ahead of time (game_image.h): the jumps to the replacements are already in the game's
++    // code, each through a stub whose target is a pointer in the stub. Those pointers, and the
++    // pointers to the originals, are set here, for this executable: to the replacement, or to the
++    // original (its trampoline) when replacements are off or this executable no longer has it.
++    if (GameImage::Ready()) {
++        const bool off = GetMode() == Mode::kOff;
++        size_t active = 0;
++        for (const auto& hook : GameImage::Loaded().hooks) {
++            const Definition* definition = nullptr;
++            for (const auto& d : registry) {
++                if (hook.name == d.name && hook.address == d.address) {
++                    definition = &d;
++                }
++            }
++            const u64 target = definition && !off ? reinterpret_cast<u64>(definition->replacement)
++                                                  : hook.original;
++            std::memcpy(reinterpret_cast<void*>(hook.stub + 6), &target, sizeof(target));
++            if (definition && definition->original) {
++                *definition->original = reinterpret_cast<void*>(hook.original);
++            }
++            active += definition && !off;
++        }
++        Log(fmt::format("{} of {} replacements built in (RB4Game.dll), mode {}", active,
++                        GameImage::Loaded().hooks.size(),
++                        off ? "off" : GetMode() == Mode::kShadow ? "shadow" : "on"));
++        // Replacements this executable has that the DLL was built without: installed now.
++        for (const auto& definition : registry) {
++            bool built_in = false;
++            for (const auto& hook : GameImage::Loaded().hooks) {
++                built_in |= hook.name == definition.name && hook.address == definition.address;
++            }
++            if (built_in || off) {
++                continue;
++            }
++            auto* target = reinterpret_cast<u8*>(eboot_base + definition.address);
++            WritableCode writable{target, kJumpRel32Size + kMaxInstruction};
++            const auto result = writable.ok ? Install(target, definition.replacement,
++                                                      definition.original, AllocateNear)
++                                            : InstallResult{};
++            Log(fmt::format("{} at {:#x}: not in RB4Game.dll, {}", definition.name,
++                            definition.address,
++                            result.ok ? "installed now" : "not installed: " + result.error));
++        }
++        return;
++    }
++    // Building RB4Game.dll, they are always built in; the mode is applied when the game runs.
++    if (GetMode() == Mode::kOff && !GameImage::Building()) {
+         Log(fmt::format("replacements off (RB4_HOOKS or rb4_hooks.txt): {} not installed",
+                         registry.size()));
+         return;
+@@ -359,6 +419,7 @@ void InstallAll(uintptr_t eboot_base, const std::filesystem::path& eboot_path) {
+             continue;
+         }
+         ++installed;
++        Installed().push_back({definition.name, definition.address, result.stub, result.trampoline});
+         Log(fmt::format("{} at {:#x} installed ({} bytes moved)", definition.name,
+                         definition.address, result.displaced));
+     }
+diff --git a/src/rb4/hooks.h b/src/rb4/hooks.h
+index 83581bea..5c8e5ec9 100644
+--- a/src/rb4/hooks.h
++++ b/src/rb4/hooks.h
+@@ -51,6 +51,15 @@ struct Definition {
+ 
+ std::vector<Definition>& Registry();
+ 
++// The replacements InstallAll installed.
++struct InstalledReplacement {
++    std::string name;
++    u64 address; // in eboot.bin
++    u8* stub;       // FF 25 00000000, then the 8-byte target
++    u8* trampoline; // the original's first instructions, then a jump back
++};
++std::vector<InstalledReplacement>& Installed();
++
+ struct Registrar {
+     explicit Registrar(const Definition& definition) {
+         Registry().push_back(definition);
+@@ -89,6 +98,8 @@ struct InstallResult {
+     bool ok = false;
+     std::string error;
+     size_t displaced = 0; // bytes of the function moved to its trampoline
++    u8* stub = nullptr;
++    u8* trampoline = nullptr;
+ };
+ 
+ // Replaces the function at `target` (writable at the time of the call) with `replacement`.
+diff --git a/src/rb4/launcher_mode.cpp b/src/rb4/launcher_mode.cpp
+index ab9d2fc7..76673457 100644
+--- a/src/rb4/launcher_mode.cpp
++++ b/src/rb4/launcher_mode.cpp
+@@ -9,9 +9,14 @@
+ 
+ #include "common/logging/log.h"
+ #include "core/emulator_settings.h"
++#include "rb4/game_image.h"
++
++#include <SDL3/SDL_messagebox.h>
+ 
+ #ifdef _WIN32
+ #include <windows.h>
++// windows.h first
++#include <shellapi.h>
+ #endif
+ 
+ namespace Rb4 {
+@@ -59,16 +64,69 @@ std::unordered_map<std::string, std::string> ReadOptions(const std::filesystem::
+ 
+ } // namespace
+ 
++std::optional<std::filesystem::path> BuildRequest(int argc, char* argv[]) {
++    constexpr std::string_view kOption = "--build_game_code=";
++    bool requested = false;
++    for (int i = 1; i < argc; ++i) {
++        requested |= std::string_view{argv[i]}.starts_with(kOption);
++    }
++    if (!requested) {
++        return std::nullopt;
++    }
++#ifdef _WIN32
++    // argv is in the system's code page: the folder from the wide command line.
++    int wargc = 0;
++    LPWSTR* wargv = CommandLineToArgvW(GetCommandLineW(), &wargc);
++    std::optional<std::filesystem::path> folder;
++    for (int i = 1; wargv && i < wargc; ++i) {
++        const std::wstring_view arg{wargv[i]};
++        if (arg.starts_with(L"--build_game_code=")) {
++            folder = std::filesystem::path{std::wstring{arg.substr(18)}};
++        }
++    }
++    LocalFree(wargv);
++    return folder;
++#else
++    for (int i = 1; i < argc; ++i) {
++        const std::string_view arg{argv[i]};
++        if (arg.starts_with(kOption)) {
++            return std::filesystem::path{std::string{arg.substr(kOption.size())}};
++        }
++    }
++    return std::nullopt;
++#endif
++}
++
+ std::optional<std::filesystem::path> LauncherGame(int argc) {
++    if (GameImage::Building()) {
++        return std::nullopt; // main.cpp passes the build's folder
++    }
+     if (argc != 1) {
+         return std::nullopt;
+     }
+-    const auto eboot = ExecutableFolder() / "assets" / "eboot.bin";
++    const auto assets = ExecutableFolder() / "assets";
+     std::error_code ec;
+-    if (!std::filesystem::is_regular_file(eboot, ec)) {
+-        return std::nullopt;
++    if (std::filesystem::is_regular_file(assets / "eboot.bin", ec)) {
++        return assets / "eboot.bin";
++    }
++    // The game's code is in RB4Game.dll: the installed folder has the data alone. The folder is
++    // the game; /app0/eboot.bin comes from the DLL.
++    if (std::filesystem::is_regular_file(assets / "main_ps4.hdr", ec)) {
++        if (GameImage::Ready()) {
++            return assets;
++        }
++        const std::string text =
++            GameImage::GetStatus() == GameImage::Status::NotBuilt
++                ? std::string{"Rock Band 4's code has not been built for this PC (RB4Game.dll is "
++                              "missing). Open Rock Band 4 Launcher and install the game again "
++                              "from your packages."}
++                : GameImage::StatusText() +
++                      "\n\nOpen Rock Band 4 Launcher and install the game again from your "
++                      "packages.";
++        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Rock Band 4", text.c_str(), nullptr);
++        std::exit(1);
+     }
+-    return eboot;
++    return std::nullopt;
+ }
+ 
+ void ApplyLauncherOptions() {
+diff --git a/src/rb4/launcher_mode.h b/src/rb4/launcher_mode.h
+index e94eefb9..0f8e5d49 100644
+--- a/src/rb4/launcher_mode.h
++++ b/src/rb4/launcher_mode.h
+@@ -3,7 +3,8 @@
+ 
+ // RB4Recomp.exe started by its launcher ("Rock Band 4 Launcher.exe", RecompLauncher): Play runs it
+ // with no arguments, in its own folder, where the launcher's first run installed the game:
+-//     assets\eboot.bin ...                  the game, its update merged in
++//     assets\                              the game, its update merged in (its data alone when the executable
++//                                           has the game's code built in, rb4/embedded_game.h)
+ //     addcont\CUSA02084\RBEXPANSIONPACK1\   its add-ons
+ //     rb4_options.toml                      the launcher's options (display mode, window size,
+ //     vsync) user\                                 the emulator's own data (config, saves, shader
+@@ -16,10 +17,16 @@
+ 
+ namespace Rb4 {
+ 
+-// The game the launcher installed (assets\eboot.bin beside the executable), when the executable is
+-// started with no arguments; nullopt otherwise.
++// The game the launcher installed, when the executable is started with no arguments: its folder
++// (assets\ beside the executable) when its code is in RB4Game.dll, or assets\eboot.bin when the
++// folder still has it. With --build_game_code=<folder> (the installer's last step), that folder's
++// eboot.bin. nullopt otherwise; when RB4Game.dll is there but cannot be used, this shows why and
++// exits.
+ std::optional<std::filesystem::path> LauncherGame(int argc);
+ 
++// The folder of --build_game_code=<folder>, if given: build RB4Game.dll from it (game_image.h).
++std::optional<std::filesystem::path> BuildRequest(int argc, char* argv[]);
++
+ // Applies what the launcher chose: its add-on folder, and the display options from
+ // rb4_options.toml. For this run only: nothing is saved to the emulator's config.
+ void ApplyLauncherOptions();
+diff --git a/src/sdl_window.cpp b/src/sdl_window.cpp
+index 46587370..162745a2 100644
+--- a/src/sdl_window.cpp
++++ b/src/sdl_window.cpp
+@@ -29,6 +29,7 @@
+ #include "input/input_handler.h"
+ #include "input/input_mouse.h"
+ #include "sdl_window.h"
++#include "rb4/game_image.h"
+ #include "video_core/renderdoc.h"
+ 
+ #ifdef __APPLE__
+@@ -123,7 +124,10 @@ WindowSDL::WindowSDL(s32 width_, s32 height_, Input::GameControllers* controller
+     // transition on startup. SDL sizes the window to the display and keeps the requested
+     // width/height as the windowed size to restore when leaving fullscreen.
+     SDL_SetBooleanProperty(props, SDL_PROP_WINDOW_CREATE_FULLSCREEN_BOOLEAN,
+-                           EmulatorSettings.IsFullScreen());
++                           EmulatorSettings.IsFullScreen() && !Rb4::GameImage::Building());
++    // Building Rock Band 4's code at setup (game_image.h): the window is never shown.
++    SDL_SetBooleanProperty(props, SDL_PROP_WINDOW_CREATE_HIDDEN_BOOLEAN,
++                           Rb4::GameImage::Building());
+     window = SDL_CreateWindowWithProperties(props);
+     SDL_DestroyProperties(props);
+     if (window == nullptr) {
+-- 
+2.43.0
+

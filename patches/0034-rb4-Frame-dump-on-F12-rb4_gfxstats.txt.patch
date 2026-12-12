@@ -1,0 +1,587 @@
+From c34d98c32eba8bcc0025cf96ac79f2a867134b1f Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sun, 6 Dec 2026 14:52:04 -0500
+Subject: [PATCH] rb4: Frame dump on F12 (rb4_gfxstats.txt)
+
+With rb4_gfxstats.txt beside the executable, F12 dumps the next frame
+instead of taking a screenshot: each time the draws move to other
+color targets, the targets drawn so far are copied off the GPU, and so
+are the textures read by post-processing passes (a draw or two), once
+each. At the frame's end they are written as PNG files to
+user\framedump\<time>\ with passes.txt (each pass's targets, size,
+format, draw count, pixel shaders and the textures it reads). For
+graphics bugs the logs cannot place, such as the black shapes over the
+results screen and the pause menu.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Jnri5zWEn2N7sPHcLwG3Bc
+---
+ CMakeLists.txt                                |   1 +
+ src/sdl_window.cpp                            |   7 +-
+ .../renderer_vulkan/rb4_frame_dump.cpp        | 386 ++++++++++++++++++
+ .../renderer_vulkan/vk_presenter.cpp          |   3 +
+ .../renderer_vulkan/vk_rasterizer.cpp         |   6 +
+ .../renderer_vulkan/vk_rasterizer.h           |  37 ++
+ 6 files changed, 439 insertions(+), 1 deletion(-)
+ create mode 100644 src/video_core/renderer_vulkan/rb4_frame_dump.cpp
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 0ccb2d40..972c9a28 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -1039,6 +1039,7 @@ set(VIDEO_CORE src/video_core/amdgpu/cb_db_extent.h
+                src/video_core/renderer_vulkan/vk_presenter.cpp
+                src/video_core/renderer_vulkan/vk_presenter.h
+                src/video_core/renderer_vulkan/vk_rasterizer.cpp
++               src/video_core/renderer_vulkan/rb4_frame_dump.cpp
+                src/video_core/renderer_vulkan/vk_rasterizer.h
+                src/video_core/renderer_vulkan/vk_resource_pool.cpp
+                src/video_core/renderer_vulkan/vk_resource_pool.h
+diff --git a/src/sdl_window.cpp b/src/sdl_window.cpp
+index 32e1023a..7fd03411 100644
+--- a/src/sdl_window.cpp
++++ b/src/sdl_window.cpp
+@@ -29,6 +29,8 @@
+ #include "input/input_handler.h"
+ #include "input/input_mouse.h"
+ #include "sdl_window.h"
++#include "rb4/gfx_stats.h"
++#include "video_core/renderer_vulkan/vk_rasterizer.h"
+ #include "rb4/game_image.h"
+ #include "video_core/renderdoc.h"
+ 
+@@ -320,7 +322,10 @@ void WindowSDL::WaitEvent() {
+         }
+         break;
+     case SDL_EVENT_RDOC_CAPTURE:
+-        if (VideoCore::IsRenderDocLoaded()) {
++        if (Rb4::GfxStats::Enabled()) {
++            // rb4: a frame dump of each pass's color targets (rb4_frame_dump.cpp).
++            Vulkan::Rasterizer::RequestFrameDump();
++        } else if (VideoCore::IsRenderDocLoaded()) {
+             VideoCore::TriggerCapture();
+         } else {
+             VideoCore::RequestScreenshot(VideoCore::ScreenshotRequest::GameOnly);
+diff --git a/src/video_core/renderer_vulkan/rb4_frame_dump.cpp b/src/video_core/renderer_vulkan/rb4_frame_dump.cpp
+new file mode 100644
+index 00000000..4609312c
+--- /dev/null
++++ b/src/video_core/renderer_vulkan/rb4_frame_dump.cpp
+@@ -0,0 +1,386 @@
++// SPDX-FileCopyrightText: Copyright 2026 RB4Recomp contributors
++// SPDX-License-Identifier: GPL-2.0-or-later
++
++// rb4: a frame dump (F12 while rb4_gfxstats.txt is beside the executable). Through one whole frame,
++// each time the draws move to other color targets, the targets drawn so far are copied off the GPU;
++// at the frame's end they are written as PNG files, with a list of the passes (their targets, draw
++// count and pixel shaders), to user\framedump\<time>\. For graphics bugs that the logs cannot
++// place, such as Rock Band 4's black shapes over the results screen and the pause menu.
++
++#include <algorithm>
++#include <atomic>
++#include <chrono>
++#include <cmath>
++#include <cstdio>
++#include <cstring>
++#include <ctime>
++
++#include <fmt/format.h>
++#include <stb_image_write.h>
++
++#include "common/logging/log.h"
++#include "common/path_util.h"
++#include "video_core/amdgpu/liverpool.h"
++#include "video_core/renderer_vulkan/vk_rasterizer.h"
++#include "video_core/renderer_vulkan/vk_runtime.h"
++#include "video_core/texture_cache/texture_cache.h"
++
++namespace Vulkan {
++
++namespace {
++
++std::atomic<bool> g_dump_requested{false};
++
++float Half(u16 h) {
++    const u32 sign = (h >> 15) & 1;
++    const u32 exponent = (h >> 10) & 0x1F;
++    const u32 mantissa = h & 0x3FF;
++    float value;
++    if (exponent == 0) {
++        value = std::ldexp(float(mantissa), -24);
++    } else if (exponent == 31) {
++        value = mantissa ? 0.0f : 65504.0f;
++    } else {
++        value = std::ldexp(float(mantissa | 0x400), int(exponent) - 25);
++    }
++    return sign ? -value : value;
++}
++
++// Unsigned float of `bits` mantissa bits and 5 exponent bits (B10G11R11).
++float SmallFloat(u32 v, u32 mantissa_bits) {
++    const u32 exponent = v >> mantissa_bits;
++    const u32 mantissa = v & ((1u << mantissa_bits) - 1);
++    if (exponent == 0) {
++        return std::ldexp(float(mantissa), -14 - int(mantissa_bits));
++    }
++    if (exponent == 31) {
++        return 65504.0f;
++    }
++    return std::ldexp(float(mantissa | (1u << mantissa_bits)), int(exponent) - 15 - int(mantissa_bits));
++}
++
++u8 Unit(float v) {
++    return u8(std::clamp(v, 0.0f, 1.0f) * 255.0f + 0.5f);
++}
++
++// Bytes per pixel of the formats the dump converts; 0 for the others.
++u32 BytesPerPixel(vk::Format format) {
++    switch (format) {
++    case vk::Format::eR8Unorm:
++        return 1;
++    case vk::Format::eR8G8Unorm:
++    case vk::Format::eR16Sfloat:
++        return 2;
++    case vk::Format::eR8G8B8A8Unorm:
++    case vk::Format::eR8G8B8A8Srgb:
++    case vk::Format::eB8G8R8A8Unorm:
++    case vk::Format::eB8G8R8A8Srgb:
++    case vk::Format::eA2B10G10R10UnormPack32:
++    case vk::Format::eA2R10G10B10UnormPack32:
++    case vk::Format::eB10G11R11UfloatPack32:
++    case vk::Format::eR16G16Sfloat:
++    case vk::Format::eR32Sfloat:
++        return 4;
++    case vk::Format::eR16G16B16A16Sfloat:
++        return 8;
++    case vk::Format::eR32G32B32A32Sfloat:
++        return 16;
++    default:
++        return 0;
++    }
++}
++
++// One pixel as RGBA8; alpha kept (a layer drawn over others shows where it covers).
++void ToRgba8(vk::Format format, const u8* p, u8* out) {
++    u32 w = 0;
++    std::memcpy(&w, p, std::min<u32>(4, BytesPerPixel(format)));
++    switch (format) {
++    case vk::Format::eR8Unorm:
++        out[0] = out[1] = out[2] = p[0];
++        out[3] = 255;
++        return;
++    case vk::Format::eR8G8Unorm:
++        out[0] = p[0];
++        out[1] = p[1];
++        out[2] = 0;
++        out[3] = 255;
++        return;
++    case vk::Format::eR16Sfloat: {
++        u16 h;
++        std::memcpy(&h, p, 2);
++        out[0] = out[1] = out[2] = Unit(Half(h));
++        out[3] = 255;
++        return;
++    }
++    case vk::Format::eR8G8B8A8Unorm:
++    case vk::Format::eR8G8B8A8Srgb:
++        std::memcpy(out, p, 4);
++        return;
++    case vk::Format::eB8G8R8A8Unorm:
++    case vk::Format::eB8G8R8A8Srgb:
++        out[0] = p[2];
++        out[1] = p[1];
++        out[2] = p[0];
++        out[3] = p[3];
++        return;
++    case vk::Format::eA2B10G10R10UnormPack32:
++        out[0] = u8((w & 0x3FF) >> 2);
++        out[1] = u8(((w >> 10) & 0x3FF) >> 2);
++        out[2] = u8(((w >> 20) & 0x3FF) >> 2);
++        out[3] = u8((w >> 30) * 85);
++        return;
++    case vk::Format::eA2R10G10B10UnormPack32:
++        out[2] = u8((w & 0x3FF) >> 2);
++        out[1] = u8(((w >> 10) & 0x3FF) >> 2);
++        out[0] = u8(((w >> 20) & 0x3FF) >> 2);
++        out[3] = u8((w >> 30) * 85);
++        return;
++    case vk::Format::eB10G11R11UfloatPack32:
++        out[0] = Unit(SmallFloat(w & 0x7FF, 6));
++        out[1] = Unit(SmallFloat((w >> 11) & 0x7FF, 6));
++        out[2] = Unit(SmallFloat((w >> 22) & 0x3FF, 5));
++        out[3] = 255;
++        return;
++    case vk::Format::eR16G16Sfloat: {
++        u16 h[2];
++        std::memcpy(h, p, 4);
++        out[0] = Unit(Half(h[0]));
++        out[1] = Unit(Half(h[1]));
++        out[2] = 0;
++        out[3] = 255;
++        return;
++    }
++    case vk::Format::eR32Sfloat: {
++        float f;
++        std::memcpy(&f, p, 4);
++        out[0] = out[1] = out[2] = Unit(f);
++        out[3] = 255;
++        return;
++    }
++    case vk::Format::eR16G16B16A16Sfloat: {
++        u16 h[4];
++        std::memcpy(h, p, 8);
++        for (int i = 0; i < 4; ++i) {
++            out[i] = Unit(Half(h[i]));
++        }
++        return;
++    }
++    case vk::Format::eR32G32B32A32Sfloat: {
++        float f[4];
++        std::memcpy(f, p, 16);
++        for (int i = 0; i < 4; ++i) {
++            out[i] = Unit(f[i]);
++        }
++        return;
++    }
++    default:
++        std::memset(out, 0, 4);
++        return;
++    }
++}
++
++void WritePngFile(const std::filesystem::path& path, const std::vector<u8>& rgba, u32 width,
++                  u32 height) {
++    std::FILE* file = nullptr;
++#ifdef _WIN32
++    _wfopen_s(&file, path.c_str(), L"wb");
++#else
++    file = std::fopen(path.c_str(), "wb");
++#endif
++    if (!file) {
++        return;
++    }
++    stbi_write_png_to_func(
++        [](void* context, void* data, int size) {
++            std::fwrite(data, 1, size_t(size), static_cast<std::FILE*>(context));
++        },
++        file, int(width), int(height), 4, rgba.data(), int(width * 4));
++    std::fclose(file);
++}
++
++} // namespace
++
++void Rasterizer::RequestFrameDump() {
++    g_dump_requested = true;
++}
++
++void Rasterizer::FrameDumpFlip() {
++    if (dump_active_) {
++        DumpPass();
++        FinishFrameDump();
++        dump_active_ = false;
++    }
++    if (g_dump_requested.exchange(false)) {
++        const std::time_t now = std::time(nullptr);
++        char stamp[32];
++        std::strftime(stamp, sizeof(stamp), "%Y%m%d-%H%M%S", std::localtime(&now));
++        dump_dir_ = Common::FS::GetUserPath(Common::FS::PathType::UserDir) / "framedump" / stamp;
++        std::error_code ec;
++        std::filesystem::create_directories(dump_dir_, ec);
++        dump_active_ = true;
++        dump_pass_ = 0;
++        dump_dispatch_ = 0;
++        dump_draws_ = 0;
++        dump_targets_.clear();
++        dump_shaders_.clear();
++        dump_pass_textures_.clear();
++        dump_saved_textures_.clear();
++        dump_list_.clear();
++        LOG_WARNING(Render_Vulkan, "rb4 frame dump: this frame, into {}", dump_dir_.string());
++    }
++}
++
++void Rasterizer::FrameDumpTargets(const GraphicsPipeline* pipeline) {
++    if (!dump_active_) {
++        return;
++    }
++    std::vector<VideoCore::ImageId> targets;
++    const auto& key = pipeline->GetGraphicsKey();
++    const u32 count = std::bit_width(key.mrt_mask);
++    for (u32 cb = 0; cb < count; ++cb) {
++        if (cb_descs[cb].image_id) {
++            targets.push_back(cb_descs[cb].image_id);
++        }
++    }
++    if (targets != dump_targets_) {
++        DumpPass();
++        dump_targets_ = std::move(targets);
++        dump_draws_ = 0;
++        dump_shaders_.clear();
++        dump_pass_textures_.clear();
++    }
++}
++
++void Rasterizer::FrameDumpDraw(const GraphicsPipeline* pipeline) {
++    if (!dump_active_) {
++        return;
++    }
++    ++dump_draws_;
++    // The textures that post-processing passes (a draw or two) read: what they combine.
++    if (dump_draws_ <= 2) {
++        for (const auto id : bound_images) {
++            if (std::find(dump_targets_.begin(), dump_targets_.end(), id) == dump_targets_.end() &&
++                std::find(dump_pass_textures_.begin(), dump_pass_textures_.end(), id) ==
++                    dump_pass_textures_.end()) {
++                dump_pass_textures_.push_back(id);
++            }
++        }
++    }
++    const auto& hashes = pipeline->GetGraphicsKey().stage_hashes;
++    dump_shaders_.insert(hashes[static_cast<size_t>(Shader::SwStage::Fragment)]);
++}
++
++void Rasterizer::FrameDumpDispatch(const ComputePipeline* pipeline) {
++    if (!dump_active_) {
++        return;
++    }
++    // The draws before it make a pass of their own; the next draw starts another.
++    DumpPass();
++    dump_targets_.clear();
++    dump_draws_ = 0;
++    dump_shaders_.clear();
++    dump_pass_textures_.clear();
++    const auto& cs = liverpool->GetCsRegs();
++    const u64 hash = pipeline->GetStage(Shader::SwStage::Compute).pgm_hash;
++    dump_list_ += fmt::format("dispatch{:03} after pass{:03}: compute {:#x}, {}x{}x{} groups\n",
++                              dump_dispatch_, dump_pass_, hash, cs.dim_x, cs.dim_y, cs.dim_z);
++    for (size_t i = 0; i < bound_images.size(); ++i) {
++        auto& image = texture_cache.GetImage(bound_images[i]);
++        const std::string name = fmt::format("dispatch{:03}_img{}_{:x}", dump_dispatch_, i,
++                                             image.info.guest_address);
++        dump_list_ += fmt::format("  uses {} {}x{} {}{}\n", name, image.info.size.width,
++                                  image.info.size.height, vk::to_string(image.info.pixel_format),
++                                  image.binding.force_general ? " (written)" : "");
++        DumpImage(bound_images[i], name);
++    }
++    ++dump_dispatch_;
++}
++
++void Rasterizer::DumpPass() {
++    if (dump_targets_.empty() || dump_draws_ == 0) {
++        return;
++    }
++    std::string shaders;
++    for (const u64 hash : dump_shaders_) {
++        shaders += fmt::format(" {:#x}", hash);
++    }
++    for (size_t i = 0; i < dump_targets_.size(); ++i) {
++        auto& image = texture_cache.GetImage(dump_targets_[i]);
++        const std::string name = fmt::format("pass{:03}_rt{}_{:x}", dump_pass_, i,
++                                             image.info.guest_address);
++        dump_list_ += fmt::format("{} {}x{} {} draws {} pixel shaders{}\n", name,
++                                  image.info.size.width, image.info.size.height,
++                                  vk::to_string(image.info.pixel_format), dump_draws_, shaders);
++        DumpImage(dump_targets_[i], name);
++    }
++    if (dump_draws_ <= 2) {
++        for (size_t i = 0; i < dump_pass_textures_.size(); ++i) {
++            auto& image = texture_cache.GetImage(dump_pass_textures_[i]);
++            const std::string name = fmt::format("pass{:03}_tex{}_{:x}", dump_pass_, i,
++                                                 image.info.guest_address);
++            dump_list_ += fmt::format("  reads {} {}x{} {}\n", name, image.info.size.width,
++                                      image.info.size.height,
++                                      vk::to_string(image.info.pixel_format));
++            if (dump_saved_textures_.insert(image.info.guest_address).second) {
++                DumpImage(dump_pass_textures_[i], name);
++            }
++        }
++    }
++    ++dump_pass_;
++}
++
++void Rasterizer::DumpImage(VideoCore::ImageId image_id, const std::string& name) {
++    auto& image = texture_cache.GetImage(image_id);
++    const u32 width = image.info.size.width;
++    const u32 height = image.info.size.height;
++    const vk::Format format = image.info.pixel_format;
++    const u32 bpp = BytesPerPixel(format);
++    if (bpp == 0 || width == 0 || height == 0 || width > 8192 || height > 8192 ||
++        (image.info.props.is_depth)) {
++        return;
++    }
++    auto copy = std::make_unique<DumpCopy>();
++    copy->buffer = std::make_unique<VideoCore::Buffer>(instance, 0, u64(width) * height * bpp,
++                                                       VideoCore::MemoryType::HostCached);
++    copy->width = width;
++    copy->height = height;
++    copy->format = format;
++    copy->name = name;
++    const vk::BufferImageCopy region = {
++        .bufferOffset = 0,
++        .bufferRowLength = 0,
++        .bufferImageHeight = 0,
++        .imageSubresource{
++            .aspectMask = vk::ImageAspectFlagBits::eColor,
++            .mipLevel = 0,
++            .baseArrayLayer = 0,
++            .layerCount = 1,
++        },
++        .imageOffset = {0, 0, 0},
++        .imageExtent = {width, height, 1},
++    };
++    runtime.DownloadImage(&image, copy->buffer.get(), std::span{&region, 1});
++    dump_copies_.push_back(std::move(copy));
++}
++
++void Rasterizer::FinishFrameDump() {
++    scheduler.Finish();
++    for (const auto& copy : dump_copies_) {
++        const auto data = copy->buffer->mapped_data;
++        const u32 bpp = BytesPerPixel(copy->format);
++        std::vector<u8> rgba(size_t(copy->width) * copy->height * 4);
++        for (size_t i = 0; i < size_t(copy->width) * copy->height; ++i) {
++            ToRgba8(copy->format, data.data() + i * bpp, rgba.data() + i * 4);
++        }
++        WritePngFile(dump_dir_ / (copy->name + ".png"), rgba, copy->width, copy->height);
++    }
++    if (std::FILE* list = std::fopen((dump_dir_ / "passes.txt").string().c_str(), "w")) {
++        std::fputs(dump_list_.c_str(), list);
++        std::fclose(list);
++    }
++    LOG_WARNING(Render_Vulkan, "rb4 frame dump: {} passes, {} pictures in {}", dump_pass_,
++                dump_copies_.size(), dump_dir_.string());
++    dump_copies_.clear();
++}
++
++} // namespace Vulkan
+diff --git a/src/video_core/renderer_vulkan/vk_presenter.cpp b/src/video_core/renderer_vulkan/vk_presenter.cpp
+index daec351d..c5d4629d 100644
+--- a/src/video_core/renderer_vulkan/vk_presenter.cpp
++++ b/src/video_core/renderer_vulkan/vk_presenter.cpp
+@@ -707,6 +707,9 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup&
+     const vk::Extent2D image_size = {image.info.size.width, image.info.size.height};
+     expected_ratio = static_cast<float>(image_size.width) / static_cast<float>(image_size.height);
+ 
++    // rb4: a frame dump (F12 with rb4_gfxstats.txt) ends and starts at the flip.
++    rasterizer->FrameDumpFlip();
++
+     const u32 capture_game_only_count = VideoCore::ConsumeGameOnlyScreenshotRequests();
+     std::optional<ScreenshotReadback> pending_screenshot;
+ 
+diff --git a/src/video_core/renderer_vulkan/vk_rasterizer.cpp b/src/video_core/renderer_vulkan/vk_rasterizer.cpp
+index 9cfbe05c..e85becf3 100644
+--- a/src/video_core/renderer_vulkan/vk_rasterizer.cpp
++++ b/src/video_core/renderer_vulkan/vk_rasterizer.cpp
+@@ -247,6 +247,7 @@ void Rasterizer::Draw(bool is_indexed, u32 index_offset) {
+                     instance_offset);
+     }
+     DebugState.IncDrawCall();
++    FrameDumpDraw(pipeline);
+ 
+     ResetBindings(false);
+ }
+@@ -318,6 +319,7 @@ void Rasterizer::DrawIndirect(bool is_indexed, VAddr arg_address, u32 offset, u3
+             cmdbuf.drawIndexedIndirect(buffer->Handle(), base, max_count, stride);
+         }
+         DebugState.IncDrawCall();
++        FrameDumpDraw(pipeline);
+     } else {
+         ASSERT(sizeof(VkDrawIndirectCommand) == stride);
+ 
+@@ -328,6 +330,7 @@ void Rasterizer::DrawIndirect(bool is_indexed, VAddr arg_address, u32 offset, u3
+             cmdbuf.drawIndirect(buffer->Handle(), base, max_count, stride);
+         }
+         DebugState.IncDrawCall();
++        FrameDumpDraw(pipeline);
+     }
+ 
+     ResetBindings(false);
+@@ -364,6 +367,7 @@ void Rasterizer::DispatchDirect() {
+     cmdbuf.bindPipeline(vk::PipelineBindPoint::eCompute, pipeline->Handle());
+     cmdbuf.dispatch(cs_program.dim_x, cs_program.dim_y, cs_program.dim_z);
+     DebugState.IncDispatch();
++    FrameDumpDispatch(pipeline);
+ 
+     ResetBindings(true);
+ }
+@@ -398,6 +402,7 @@ void Rasterizer::DispatchIndirect(VAddr address, u32 offset, u32 size) {
+     cmdbuf.bindPipeline(vk::PipelineBindPoint::eCompute, pipeline->Handle());
+     cmdbuf.dispatchIndirect(buffer->Handle(), base);
+     DebugState.IncDispatch();
++    FrameDumpDispatch(pipeline);
+ 
+     ResetBindings(true);
+ }
+@@ -1063,6 +1068,7 @@ void Rasterizer::BindTextures(const Shader::Info& stage, Shader::Backend::Bindin
+ }
+ 
+ RenderState Rasterizer::BeginRendering(const GraphicsPipeline* pipeline) {
++    FrameDumpTargets(pipeline);
+     attachment_feedback_loop = false;
+     const auto& regs = liverpool->regs;
+     const auto& key = pipeline->GetGraphicsKey();
+diff --git a/src/video_core/renderer_vulkan/vk_rasterizer.h b/src/video_core/renderer_vulkan/vk_rasterizer.h
+index e01715c5..1173f23b 100644
+--- a/src/video_core/renderer_vulkan/vk_rasterizer.h
++++ b/src/video_core/renderer_vulkan/vk_rasterizer.h
+@@ -3,6 +3,12 @@
+ 
+ #pragma once
+ 
++#include <filesystem>
++#include <memory>
++#include <set>
++#include <string>
++#include <vector>
++
+ #include "common/recursive_lock.h"
+ #include "common/shared_first_mutex.h"
+ #include "video_core/buffer_cache/buffer_cache.h"
+@@ -102,6 +108,11 @@ public:
+     u32 GetGpuCommandProcessorThreadId();
+ #endif
+ 
++    // rb4 frame dump (rb4_frame_dump.cpp): F12 while rb4_gfxstats.txt is beside the executable.
++    static void RequestFrameDump();
++    // At each flip, on the GPU's thread: ends a frame being dumped, starts one when asked for.
++    void FrameDumpFlip();
++
+ private:
+     void PrepareRenderState(const GraphicsPipeline* pipeline);
+     RenderState BeginRendering(const GraphicsPipeline* pipeline);
+@@ -175,6 +186,32 @@ private:
+ 
+     bool attachment_feedback_loop{};
+     bool needs_barrier{};
++
++    // rb4 frame dump (rb4_frame_dump.cpp).
++    struct DumpCopy {
++        std::unique_ptr<VideoCore::Buffer> buffer;
++        u32 width = 0;
++        u32 height = 0;
++        vk::Format format{};
++        std::string name;
++    };
++    void FrameDumpTargets(const GraphicsPipeline* pipeline);
++    void FrameDumpDraw(const GraphicsPipeline* pipeline);
++    void FrameDumpDispatch(const ComputePipeline* pipeline);
++    u32 dump_dispatch_ = 0;
++    void DumpPass();
++    void DumpImage(VideoCore::ImageId image_id, const std::string& name);
++    void FinishFrameDump();
++    bool dump_active_ = false;
++    u32 dump_pass_ = 0;
++    u32 dump_draws_ = 0;
++    std::vector<VideoCore::ImageId> dump_targets_;
++    std::set<u64> dump_shaders_;
++    std::vector<VideoCore::ImageId> dump_pass_textures_; // read by the pass's first draws
++    std::set<u64> dump_saved_textures_;                  // by guest address, once a frame
++    std::vector<std::unique_ptr<DumpCopy>> dump_copies_;
++    std::string dump_list_;
++    std::filesystem::path dump_dir_;
+ };
+ 
+ } // namespace Vulkan
+-- 
+2.43.0
+

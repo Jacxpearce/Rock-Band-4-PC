@@ -1,0 +1,288 @@
+From 26bd66969f3d943098b4e7ac95a6fa23bad7ca8b Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 5 Dec 2026 10:21:25 -0500
+Subject: [PATCH] rb4: Replace three functions the profiler finds busy during
+ songs
+
+Found with rb4_profile.txt and written from their disassembly; each only
+reads memory, so shadow mode can compare every call:
+
+- 0x25AB60 ChannelDelta: an entry's start minus one of two other doubles,
+  as a float (0x704C50 calls it for four channels per update).
+- 0x21C970 FindChildByKey: the first child of type 0x10 whose list starts
+  with a key (708 callers).
+- 0x17F610 ResolveHandle: a handle's object through a two-level table
+  (198 callers).
+
+The installer now moves a short conditional jump (70-7F rel8) at a function's
+start by widening it to rel32 in the trampoline; 0x17F610 starts with one.
+
+Checked against the game's own machine code run natively: 100,000, 20,000 and
+50,000 random cases, all equal; the hooked copy of 0x17F610 still gives the
+game's results through its trampoline. The earlier hook test still passes.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Jnri5zWEn2N7sPHcLwG3Bc
+---
+ CMakeLists.txt                   |   1 +
+ src/rb4/hooks.cpp                |  53 +++++++++---
+ src/rb4/replacements/lookups.cpp | 144 +++++++++++++++++++++++++++++++
+ 3 files changed, 186 insertions(+), 12 deletions(-)
+ create mode 100644 src/rb4/replacements/lookups.cpp
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 1deff4d3..27b1ac2d 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -1350,6 +1350,7 @@ add_executable(shadps4
+     src/rb4/hooks.h
+     src/rb4/profiler.cpp
+     src/rb4/profiler.h
++    src/rb4/replacements/lookups.cpp
+     src/rb4/replacements/math.cpp
+     src/sdl_window.h
+     src/sdl_window.cpp
+diff --git a/src/rb4/hooks.cpp b/src/rb4/hooks.cpp
+index 51637a75..ba72d2d7 100644
+--- a/src/rb4/hooks.cpp
++++ b/src/rb4/hooks.cpp
+@@ -123,7 +123,10 @@ InstallResult Install(u8* target, void* replacement, void** original,
+                 instruction.raw.imm[0].is_relative && instruction.raw.imm[0].size == 32;
+             const bool rip_displacement =
+                 instruction.raw.disp.size == 32 && !instruction.raw.imm[0].is_relative;
+-            if (!rel32_immediate && !rip_displacement) {
++            // A short conditional jump (70-7F rel8) becomes its rel32 form (0F 80-8F) in the
++            // trampoline.
++            const bool short_jcc = instruction.length == 2 && (target[displaced] & 0xF0) == 0x70;
++            if (!rel32_immediate && !rip_displacement && !short_jcc) {
+                 result.error = "a short relative jump at the function's start";
+                 return result;
+             }
+@@ -133,8 +136,15 @@ InstallResult Install(u8* target, void* replacement, void** original,
+     }
+ 
+     // The stub (a jump to the replacement, which can be anywhere) and the trampoline (the moved
+-    // instructions, then a jump back), near the function.
+-    const size_t trampoline_size = displaced + kJumpAbsSize;
++    // instructions, then a jump back), near the function. A short conditional jump grows by 4.
++    const auto is_short_jcc = [&](const Moved& m) {
++        return m.instruction.length == 2 && (target[m.offset] & 0xF0) == 0x70;
++    };
++    size_t moved_size = 0;
++    for (const auto& m : moved) {
++        moved_size += is_short_jcc(m) ? 6 : m.instruction.length;
++    }
++    const size_t trampoline_size = moved_size + kJumpAbsSize;
+     u8* stub = allocate(kJumpAbsSize + trampoline_size, uintptr_t(target));
+     if (!stub || !FitsRel32(intptr_t(stub) - intptr_t(target))) {
+         result.error = "no memory near the game for the jump";
+@@ -143,28 +153,47 @@ InstallResult Install(u8* target, void* replacement, void** original,
+     u8* trampoline = stub + kJumpAbsSize;
+     WriteJumpAbs(stub, uintptr_t(replacement));
+ 
+-    std::memcpy(trampoline, target, displaced);
++    size_t out = 0;
+     for (const auto& m : moved) {
++        const u8* from = target + m.offset;
++        u8* to = trampoline + out;
++        const intptr_t old_next = intptr_t(from + m.instruction.length);
++        if (is_short_jcc(m)) {
++            // jcc rel8 -> 0F 8x rel32, to the same target.
++            const intptr_t destination = old_next + s8(from[1]);
++            const intptr_t new_rel = destination - intptr_t(to + 6);
++            if (!FitsRel32(new_rel)) {
++                result.error = "a relative operand does not reach from the trampoline";
++                return result;
++            }
++            to[0] = 0x0F;
++            to[1] = u8(0x80 | (from[0] & 0x0F));
++            const s32 rel = s32(new_rel);
++            std::memcpy(to + 2, &rel, 4);
++            out += 6;
++            continue;
++        }
++        std::memcpy(to, from, m.instruction.length);
++        out += m.instruction.length;
++        if ((m.instruction.attributes & ZYDIS_ATTRIB_IS_RELATIVE) == 0) {
++            continue;
++        }
+         // The relative operand's new value: the same target, from the instruction's new place.
+         const auto& raw = m.instruction.raw;
+         const bool immediate = raw.imm[0].is_relative;
+         const size_t field = immediate ? raw.imm[0].offset : raw.disp.offset;
+-        if ((m.instruction.attributes & ZYDIS_ATTRIB_IS_RELATIVE) == 0) {
+-            continue;
+-        }
+         s32 old_rel;
+-        std::memcpy(&old_rel, target + m.offset + field, 4);
+-        const intptr_t old_next = intptr_t(target + m.offset + m.instruction.length);
+-        const intptr_t new_next = intptr_t(trampoline + m.offset + m.instruction.length);
++        std::memcpy(&old_rel, from + field, 4);
++        const intptr_t new_next = intptr_t(to + m.instruction.length);
+         const intptr_t new_rel = old_next + old_rel - new_next;
+         if (!FitsRel32(new_rel)) {
+             result.error = "a relative operand does not reach from the trampoline";
+             return result;
+         }
+         const s32 rel = s32(new_rel);
+-        std::memcpy(trampoline + m.offset + field, &rel, 4);
++        std::memcpy(to + field, &rel, 4);
+     }
+-    WriteJumpAbs(trampoline + displaced, uintptr_t(target + displaced));
++    WriteJumpAbs(trampoline + out, uintptr_t(target + displaced));
+ 
+     // The entry: a jump to the stub, the rest of the moved bytes int3 (nothing should jump into
+     // them).
+diff --git a/src/rb4/replacements/lookups.cpp b/src/rb4/replacements/lookups.cpp
+new file mode 100644
+index 00000000..4de3e2a9
+--- /dev/null
++++ b/src/rb4/replacements/lookups.cpp
+@@ -0,0 +1,144 @@
++// SPDX-FileCopyrightText: Copyright 2026 shadPS4 Emulator Project
++// SPDX-License-Identifier: GPL-2.0-or-later
++
++// Small pure functions that run during songs, found with the sampling profiler
++// (rb4_profile.txt) and written from their disassembly in eboot.bin 2.21. Each one only reads
++// memory, so shadow mode can run the game's own copy too and compare.
++
++#include <bit>
++#include <cstring>
++#include <fmt/format.h>
++
++#include "rb4/hooks.h"
++
++#pragma clang fp contract(off)
++
++namespace Rb4::Replacements {
++
++using Hooks::Counter;
++using Hooks::GetMode;
++using Hooks::Mode;
++
++template <typename T>
++static T Load(const void* base, size_t offset) {
++    T value;
++    std::memcpy(&value, static_cast<const u8*>(base) + offset, sizeof(T));
++    return value;
++}
++
++// --- 0x25AB60: one channel's elapsed value as a float ---
++// The object's first field points to 32-byte entries of doubles. The result is entry.start
++// minus entry.b, or minus entry.c when the object's mode (at 0x20) is 1, rounded to float.
++// 0x704C50 calls it for channels 0 to 3 on every update.
++
++float ChannelDelta(const void* self, s32 channel) {
++    const u8* entry = Load<const u8*>(self, 0) + s64(channel) * 32;
++    const double start = Load<double>(entry, 0);
++    const double other =
++        Load<s32>(self, 0x20) == 1 ? Load<double>(entry, 0x10) : Load<double>(entry, 0x8);
++    return static_cast<float>(start - other);
++}
++
++static float(PS4_SYSV_ABI* original_channel_delta)(const void* self, s32 channel);
++static Counter channel_delta_counter{"ChannelDelta (0x25ab60)"};
++
++static float PS4_SYSV_ABI ChannelDeltaHook(const void* self, s32 channel) {
++    const float mine = ChannelDelta(self, channel);
++    if (GetMode() != Mode::kShadow) {
++        return mine;
++    }
++    channel_delta_counter.Call();
++    const float game = original_channel_delta(self, channel);
++    if (std::bit_cast<u32>(game) != std::bit_cast<u32>(mine)) {
++        channel_delta_counter.Mismatch([&] {
++            return fmt::format("channel {}: game {:#010x}, replacement {:#010x}", channel,
++                               std::bit_cast<u32>(game), std::bit_cast<u32>(mine));
++        });
++    }
++    return game;
++}
++RB4_REPLACE(0x25AB60, "ChannelDelta", ChannelDeltaHook, &original_channel_delta);
++
++// --- 0x21C970: a child of type 0x10 whose first key matches ---
++// The object holds an array of 16-byte entries {pointer, type} and their signed 16-bit count at
++// 0x14. The first entry of type 0x10 whose object has a non-empty list (count at 0x14) starting
++// with `key` is returned; null if none.
++
++const void* FindChildByKey(const void* self, u64 key) {
++    const s64 count = Load<s16>(self, 0x14);
++    if (count <= 0) {
++        return nullptr;
++    }
++    const u8* entry = Load<const u8*>(self, 0);
++    const u8* const end = entry + count * 16;
++    for (; entry < end; entry += 16) {
++        if (Load<u32>(entry, 8) != 0x10) {
++            continue;
++        }
++        const u8* child = Load<const u8*>(entry, 0);
++        if (Load<u16>(child, 0x14) == 0) {
++            continue;
++        }
++        if (Load<u64>(Load<const u8*>(child, 0), 0) == key) {
++            return child;
++        }
++    }
++    return nullptr;
++}
++
++static const void*(PS4_SYSV_ABI* original_find_child)(const void* self, u64 key);
++static Counter find_child_counter{"FindChildByKey (0x21c970)"};
++
++static const void* PS4_SYSV_ABI FindChildHook(const void* self, u64 key) {
++    const void* mine = FindChildByKey(self, key);
++    if (GetMode() != Mode::kShadow) {
++        return mine;
++    }
++    find_child_counter.Call();
++    const void* game = original_find_child(self, key);
++    if (game != mine) {
++        find_child_counter.Mismatch(
++            [&] { return fmt::format("key {:#x}: game {}, replacement {}", key, game, mine); });
++    }
++    return game;
++}
++RB4_REPLACE(0x21C970, "FindChildByKey", FindChildHook, &original_find_child);
++
++// --- 0x17F610: a handle's object through a two-level table ---
++// A handle is an index: bits 12-15 pick one of the table's 48-byte pages (the page list at 0xB0
++// of `table`, its slot array at 8 of each page), bits 0-11 the slot. Null for a null table or
++// the invalid handle 0xFFFFFFFF.
++
++u64 ResolveHandle(const u32* handle, const void* table) {
++    if (table == nullptr) {
++        return 0;
++    }
++    const u32 value = *handle;
++    if (value == 0xFFFFFFFF) {
++        return 0;
++    }
++    const u8* pages = Load<const u8*>(table, 0xB0);
++    const u8* slots = Load<const u8*>(pages, size_t((value >> 12) & 0xF) * 48 + 8);
++    return Load<u64>(slots, size_t(value & 0xFFF) * 8);
++}
++
++static u64(PS4_SYSV_ABI* original_resolve_handle)(const u32* handle, const void* table);
++static Counter resolve_handle_counter{"ResolveHandle (0x17f610)"};
++
++static u64 PS4_SYSV_ABI ResolveHandleHook(const u32* handle, const void* table) {
++    const u64 mine = ResolveHandle(handle, table);
++    if (GetMode() != Mode::kShadow) {
++        return mine;
++    }
++    resolve_handle_counter.Call();
++    const u64 game = original_resolve_handle(handle, table);
++    if (game != mine) {
++        resolve_handle_counter.Mismatch([&] {
++            return fmt::format("handle {:#x}: game {:#x}, replacement {:#x}", *handle, game, mine);
++        });
++    }
++    return game;
++}
++RB4_REPLACE(0x17F610, "ResolveHandle", ResolveHandleHook, &original_resolve_handle);
++
++} // namespace Rb4::Replacements
+-- 
+2.43.0
+

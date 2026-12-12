@@ -1,0 +1,84 @@
+started 12/10/2026 23:28:30
+[1/6] Finding Visual Studio and its Clang compiler   (00:00 so far)
+Visual Studio: C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools
+clang version 22.1.3 (https://github.com/llvm/llvm-project e9846648fd6183ee6d8cbdb4502213fcf902a211); cmake version 4.4.4
+[2/6] Preparing the source and applying the patches   (00:01 so far)
+    1/66  0001-kernel-Make-posix_unlink-safe-on-Windows-and-support.patch
+    2/66  0002-instruments-Read-whammy-from-the-right-trigger-on-ga.patch
+    3/66  0003-rb4-Install-the-game-from-a-fake-package-or-a-dump-f.patch
+    4/66  0004-rb4-Replace-the-game-s-functions-with-C.patch
+    5/66  0005-rb4-Build-the-installer-and-the-replacements-on-Wind.patch
+    6/66  0006-rb4-Log-the-replacements-to-rb4.log-and-read-their-m.patch
+    7/66  0007-video_core-Give-vertex-inputs-without-data-a-format-.patch
+    8/66  0008-video_core-Survive-refused-pipelines-and-rebuild-an-.patch
+    9/66  0009-shader_recompiler-NaN-safe-min-max-and-the-missing-f.patch
+   10/66  0010-rb4-Log-replacement-calls-from-the-first-one.patch
+   11/66  0011-video_core-Drop-a-command-buffer-s-rest-at-a-garbage.patch
+   12/66  0012-shader_recompiler-Zero-a-bad-descriptor-table-for-on.patch
+   13/66  0013-video_core-Stop-on-a-lost-GPU-device-instead-of-wait.patch
+   14/66  0014-video_core-Destroy-a-collected-sampler-once-the-GPU-.patch
+   15/66  0015-rb4-Sample-where-the-game-spends-its-time-rb4_profil.patch
+   16/66  0016-rb4-Replace-three-functions-the-profiler-finds-busy-.patch
+   17/66  0017-rb4-Tell-the-game-its-updates-and-its-add-ons-apart-.patch
+   18/66  0018-rb4-Start-the-installed-game-when-the-launcher-runs-.patch
+   19/66  0019-rb4-Build-Rock-Band-4-s-code-for-this-PC-into-RB4Gam.patch
+   20/66  0020-rb4-Drop-the-PS4-libraries-Rock-Band-4-never-uses.patch
+   21/66  0021-rb4-RB4Recomp.exe-runs-Rock-Band-4-only.patch
+   22/66  0022-rb4-Call-the-runtime-Rock-Band-4-not-shadPS4.patch
+   23/66  0023-rb4-No-patch-files-or-cheats.patch
+   24/66  0024-rb4-Measure-how-the-game-drives-the-GPU-rb4_gfxstats.patch
+   25/66  0025-rb4-Take-the-frame-rate-from-the-launcher-rb4_frame_.patch
+   26/66  0026-rb4-Read-the-launcher-s-songs-folder-in-place-rb4_ad.patch
+   27/66  0027-rb4-Trophies-without-the-console-s-trophy-key.patch
+   28/66  0028-rb4-No-console-window-when-the-game-starts.patch
+   29/66  0029-rb4-Name-Rock-Band-4-s-trophies.patch
+   30/66  0030-rb4-Read-guitars-that-show-up-as-a-controller-CRKD-i.patch
+   31/66  0031-rb4-Honour-IT_SET_PREDICATION-for-occlusion-queries.patch
+   32/66  0032-rb4-Install-an-add-on-package-on-its-own-install_add.patch
+   33/66  0033-rb4-Log-how-the-game-clears-fast-clear-metadata-rb4_.patch
+   34/66  0034-rb4-Frame-dump-on-F12-rb4_gfxstats.txt.patch
+   35/66  0035-rb4-Open-the-game-s-window-on-the-launcher-s-monitor.patch
+   36/66  0036-rb4-Each-player-s-instrument-from-the-launcher.patch
+   37/66  0037-rb4-Each-controller-s-layout-and-whammy-calibration-.patch
+   38/66  0038-rb4-The-launcher-s-profile-name-as-player-1-s-name-i.patch
+   39/66  0039-rb4-Frame-dump-of-depth-16-bit-and-integer-formats.patch
+   40/66  0040-rb4-Frame-dump-of-stencil-and-each-pass-s-depth-sten.patch
+   41/66  0041-rb4-An-HTILE-clear-clears-the-stencil-too-the-black-.patch
+   42/66  0042-rb4-RB4Native.exe-the-game-s-code-on-the-native-runt.patch
+   43/66  0043-rb4-RB4Native-starts-without-RB4Game.dll-it-reads-th.patch
+   44/66  0044-rb4-RB4Native-does-not-need-app0-eboot.bin-the-SDK-v.patch
+   45/66  0045-rb4-shadPS4-s-own-threads-start-in-RB4Native-the-lin.patch
+   46/66  0046-rb4-shadPS4-s-helper-threads-are-host-threads-in-RB4.patch
+   47/66  0047-rb4-the-installer-keeps-the-game-s-code-in-game_code.patch
+   48/66  0048-rb4native-the-runtime-s-own-save-data-trophies-and-a.patch
+   49/66  0049-rb4native-shorter-audio-latency-one-buffer-queued-25.patch
+   50/66  0050-rb4native-Quit-the-game-with-Circle-on-the-main-menu.patch
+   51/66  0051-rb4native-no-gaps-in-the-sound-a-device-period-queue.patch
+   52/66  0052-rb4native-the-quit-prompt-checks-RBMetaState-s-vtabl.patch
+   53/66  0053-rb4native-the-quit-prompt-opens-on-the-main-menu-no-.patch
+   54/66  0054-rb4native-the-runtime-s-own-pad-library-reading-the-.patch
+   55/66  0055-rb4native-the-quit-prompt-looks-like-the-launcher-s-.patch
+   56/66  0056-rb4native-the-keyboard-plays-with-the-launcher-s-key.patch
+   57/66  0057-rb4-the-launcher-s-render-resolution-as-the-game-s-o.patch
+   58/66  0058-rb4-every-log-in-logs-next-to-the-executable.patch
+   59/66  0059-rb4native-keep-compiled-shaders-between-runs-log-eac.patch
+   60/66  0060-rb4native-a-larger-gpu-heap-above-1920x1080.patch
+   61/66  0061-core-back-only-the-memory-the-console-can-have-not-a.patch
+   62/66  0062-shader-read-a-quad-permute-s-whole-quad-helper-pixel.patch
+   63/66  0063-rb4-ultrawide-the-render-resolution-as-wide-as-the-s.patch
+   64/66  0064-rb4native-the-keyboard-as-a-guitar-with-Overdrive-an.patch
+   65/66  0065-rb4-the-strum-on-a-stick-D-pad-up-and-down-in-the-co.patch
+   66/66  0066-rb4native-RB4Native.exe-installs-the-game-itself-wit.patch
+Updating the submodules...
+OpenAL fix applied
+[3/6] Compiling RB4Native.exe (20-60 minutes the first time, less after)   (00:25 so far)
+RB4Native.exe built
+[4/6] Compiling the launcher   (03:02 so far)
+launcher built
+[5/6] Writing the package folder ..\RB4Recomp   (03:03 so far)
+ForgeTool copied from D:\LibForge-RE\LibForge\LibForge\ForgeTool\bin\Release
+package written to D:\Rock-Band-4-PC\RB4Recomp
+[6/6] Writing the release folder and its zip   (03:04 so far)
+release written to D:\Rock-Band-4-PC\Releases\RB4Recomp-0.1.4-build15 (and RB4Recomp-0.1.4-build15.zip)
+Rock Band 4 PC 0.1.4 (build 15) is built: ..\RB4Recomp to play, ..\Releases\RB4Recomp-0.1.4-build15.zip to share (00:03:08)
+finished 12/10/2026 23:31:39 exit code 0

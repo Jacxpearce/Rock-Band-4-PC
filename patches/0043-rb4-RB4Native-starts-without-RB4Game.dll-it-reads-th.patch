@@ -1,0 +1,37 @@
+From f95aa368ffdaded9fc527a304b476c181ee9dcfe Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Mon, 7 Dec 2026 14:01:05 -0500
+Subject: [PATCH] rb4: RB4Native starts without RB4Game.dll (it reads the
+ game's code itself)
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Jnri5zWEn2N7sPHcLwG3Bc
+---
+ src/rb4/launcher_mode.cpp | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/src/rb4/launcher_mode.cpp b/src/rb4/launcher_mode.cpp
+index fd15f542..774c48bd 100644
+--- a/src/rb4/launcher_mode.cpp
++++ b/src/rb4/launcher_mode.cpp
+@@ -14,6 +14,7 @@
+ #include "core/emulator_settings.h"
+ #include "core/user_settings.h"
+ #include "rb4/game_image.h"
++#include "rb4/native_hooks.h"
+ 
+ #include <SDL3/SDL_messagebox.h>
+ 
+@@ -127,7 +128,8 @@ std::optional<std::filesystem::path> LauncherGame() {
+     // The game's code is in RB4Game.dll: the installed folder has the data alone. The folder is
+     // the game; /app0/eboot.bin comes from the DLL.
+     if (std::filesystem::is_regular_file(assets / "main_ps4.hdr", ec)) {
+-        if (GameImage::Ready()) {
++        // RB4Native.exe reads the game's own code itself (rb4native/host/runtime.cpp).
++        if (GameImage::Ready() || Native::Get().enabled) {
+             return assets;
+         }
+         const std::string text =
+-- 
+2.43.0
+

@@ -1,0 +1,107 @@
+From 4b69f9045114fb76bc39086ce368beec2683f63a Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 8 Dec 2026 15:16:09 -0500
+Subject: [PATCH] core: back only the memory the console can have, not a dev
+ PS4 Pro's
+
+At 3840x2160 the game no longer started: patch 0060 adds 2 GiB of direct
+memory, and Windows refused to commit the larger backing ("Insufficient
+system resources", address_space.cpp:204, on a PC with 24 GB of RAM).
+
+The physical memory's backing was always a development PS4 Pro's 7936
+MiB plus the flexible memory, committed in full, though a retail PS4 run
+is cut to 5248 MiB as it starts (SetupMemoryRegions). It is now
+MaxTotalMemory(): a retail PS4's or PS4 Pro's, or a development kit's,
+by the settings, plus the config's extra. 2.6 GiB less is committed on
+every run; at 3840x2160 it is 7.6 GiB, still less than 1080p took before.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Jnri5zWEn2N7sPHcLwG3Bc
+---
+ src/core/address_space.cpp         |  5 ++++-
+ src/core/libraries/kernel/memory.h |  6 ++++++
+ src/core/memory.cpp                | 14 +++++++++++++-
+ 3 files changed, 23 insertions(+), 2 deletions(-)
+
+diff --git a/src/core/address_space.cpp b/src/core/address_space.cpp
+index 10b0bc3a..3b4cec2c 100644
+--- a/src/core/address_space.cpp
++++ b/src/core/address_space.cpp
+@@ -61,7 +61,8 @@ static constexpr u64 SystemReservedSize = SYSTEM_RESERVED_MAX - SYSTEM_RESERVED_
+ static constexpr u64 UserSize = USER_MAX - USER_MIN + 1;
+ 
+ // Required backing file size for mapping physical address space.
+-static u64 BackingSize = ORBIS_KERNEL_TOTAL_MEM_DEV_PRO + ORBIS_KERNEL_FLEXIBLE_MEMORY_SIZE;
++// (MaxTotalMemory() and the flexible memory, set when the address space is made.)
++static u64 BackingSize = 0;
+ 
+ #ifdef _WIN32
+ 
+@@ -193,6 +194,7 @@ struct AddressSpace::Impl {
+         user_size = supported_user_max - USER_MIN - 1;
+ 
+         // Increase BackingSize to account for config options.
++        BackingSize = MaxTotalMemory() + ORBIS_KERNEL_FLEXIBLE_MEMORY_SIZE;
+         BackingSize += EmulatorSettings.GetExtraDmemInMBytes() * 1_MB +
+                        EmulatorSettings.GetExtraFmemInMBytes() * 1_MB;
+ 
+@@ -671,6 +673,7 @@ enum PosixPageProtection {
+ 
+ struct AddressSpace::Impl {
+     Impl() {
++        BackingSize = MaxTotalMemory() + ORBIS_KERNEL_FLEXIBLE_MEMORY_SIZE;
+         BackingSize += EmulatorSettings.GetExtraDmemInMBytes() * 1_MB +
+                        EmulatorSettings.GetExtraFmemInMBytes() * 1_MB;
+         // Allocate virtual address placeholder for our address space.
+diff --git a/src/core/libraries/kernel/memory.h b/src/core/libraries/kernel/memory.h
+index 2cda15c8..e5749a55 100644
+--- a/src/core/libraries/kernel/memory.h
++++ b/src/core/libraries/kernel/memory.h
+@@ -12,6 +12,12 @@ constexpr u64 ORBIS_KERNEL_TOTAL_MEM_DEV = 6656_MB;
+ // TODO: This value needs confirmation
+ constexpr u64 ORBIS_KERNEL_TOTAL_MEM_DEV_PRO = 7936_MB;
+ 
++// The most memory the console this run plays as can have (before the extra the config adds):
++// a retail PS4's or PS4 Pro's, or a development kit's. The backing of the physical memory is this
++// size, not always the development PS4 Pro's, so Windows does not have to commit memory the game
++// can never be given.
++u64 MaxTotalMemory();
++
+ constexpr u64 ORBIS_KERNEL_FLEXIBLE_MEMORY_BASE = 64_MB;
+ constexpr u64 ORBIS_KERNEL_FLEXIBLE_MEMORY_SIZE = 512_MB;
+ 
+diff --git a/src/core/memory.cpp b/src/core/memory.cpp
+index 5cf7381b..26b03afe 100644
+--- a/src/core/memory.cpp
++++ b/src/core/memory.cpp
+@@ -29,7 +29,7 @@ MemoryManager::MemoryManager() {
+     }
+ 
+     // Pre-initialize direct backing
+-    auto total_size = ORBIS_KERNEL_TOTAL_MEM_DEV_PRO;
++    auto total_size = MaxTotalMemory();
+     s32 extra_dmem = EmulatorSettings.GetExtraDmemInMBytes();
+     if (extra_dmem != 0) {
+         total_size += extra_dmem * 1_MB;
+@@ -53,6 +53,18 @@ MemoryManager::MemoryManager() {
+ 
+ MemoryManager::~MemoryManager() = default;
+ 
++} // namespace Core
++
++u64 MaxTotalMemory() {
++    const bool neo = EmulatorSettings.IsNeo();
++    if (EmulatorSettings.IsDevKit()) {
++        return neo ? ORBIS_KERNEL_TOTAL_MEM_DEV_PRO : ORBIS_KERNEL_TOTAL_MEM_DEV;
++    }
++    return neo ? ORBIS_KERNEL_TOTAL_MEM_PRO : ORBIS_KERNEL_TOTAL_MEM;
++}
++
++namespace Core {
++
+ void MemoryManager::SetupMemoryRegions(u64 flexible_size, bool use_extended_mem1,
+                                        bool use_extended_mem2) {
+     // Calculate actual direct and flexible memory sizes
+-- 
+2.43.0
+

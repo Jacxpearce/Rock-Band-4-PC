@@ -1,0 +1,634 @@
+From 7d9e48e0a4d1cb0c048c74a6c430976365da1dfc Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sun, 6 Dec 2026 20:26:32 -0500
+Subject: [PATCH] rb4: Each controller's layout and whammy calibration from the
+ launcher
+
+The launcher's Controls tab keeps each controller's layout as the other
+recompilations' SDK reads it (gamepad_remap, a section per type of
+controller; gamepad_device_remap, a section per controller by its
+serial number or GUID) and its whammy bar and tilt calibration
+(gamepad_whammy_calibration, gamepad_tilt_calibration). Rb4::Remap
+reads them from rb4_options.toml and applies them to every controller:
+the menus' buttons and triggers as rewritten SDL events, a guitar's
+frets, whammy and tilt in input/instruments.cpp. Without a layout of
+the launcher's nothing changes.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Jnri5zWEn2N7sPHcLwG3Bc
+---
+ CMakeLists.txt               |   2 +
+ src/input/instruments.cpp    |  20 +-
+ src/rb4/controller_remap.cpp | 416 +++++++++++++++++++++++++++++++++++
+ src/rb4/controller_remap.h   |  43 ++++
+ src/rb4/launcher_mode.cpp    |  11 +
+ src/sdl_window.cpp           |  14 +-
+ 6 files changed, 502 insertions(+), 4 deletions(-)
+ create mode 100644 src/rb4/controller_remap.cpp
+ create mode 100644 src/rb4/controller_remap.h
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 972c9a28..74197367 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -1187,6 +1187,8 @@ add_executable(shadps4
+     src/rb4/game_image_build.h
+     src/rb4/gfx_stats.cpp
+     src/rb4/trophy_list.cpp
++    src/rb4/controller_remap.cpp
++    src/rb4/controller_remap.h
+     src/rb4/trophy_list.h
+     src/rb4/gfx_stats.h
+     src/rb4/game_install.cpp
+diff --git a/src/input/instruments.cpp b/src/input/instruments.cpp
+index eb5c7739..524006d1 100644
+--- a/src/input/instruments.cpp
++++ b/src/input/instruments.cpp
+@@ -10,6 +10,7 @@
+ #include <SDL3/SDL_gamepad.h>
+ #include <SDL3/SDL_joystick.h>
+ 
++#include "rb4/controller_remap.h"
+ #include "common/singleton.h"
+ #include "core/emulator_settings.h"
+ #include "core/libraries/pad/pad.h"
+@@ -53,12 +54,17 @@ class ControllerState {
+ public:
+     explicit ControllerState(SDL_Gamepad* gamepad) : gamepad{gamepad} {}
+ 
++    // As the controller's layout from the launcher presses them (rb4/controller_remap.h).
+     bool Button(SDL_GamepadButton button) const {
+-        return SDL_GetGamepadButton(gamepad, button);
++        return Rb4::Remap::Button(gamepad, button);
+     }
+ 
+     int Axis(SDL_GamepadAxis axis) const {
+-        return SDL_GetGamepadAxis(gamepad, axis);
++        return Rb4::Remap::Axis(gamepad, axis);
++    }
++
++    SDL_Gamepad* Gamepad() const {
++        return gamepad;
+     }
+ 
+     // Whether the controller is a real guitar, such as an Xbox 360 guitar, rather than a gamepad
+@@ -96,6 +102,10 @@ static u8 Scale(int value) {
+ // the whammy on a trigger (the CRKD on the left one) and tilt on the d-pad's left: for them the
+ // whammy is the trigger pressed furthest, tilt is also d-pad left, and there is no pickup switch.
+ static u8 GuitarWhammy(const ControllerState& controller) {
++    // Calibrated on the launcher's Controls tab: its axis, rest and full positions.
++    if (const auto whammy = Rb4::Remap::Whammy(controller.Gamepad())) {
++        return *whammy;
++    }
+     if (controller.IsGuitar()) {
+         return Scale((controller.Axis(SDL_GAMEPAD_AXIS_RIGHTX) + 32768) >> 8);
+     }
+@@ -106,6 +116,12 @@ static u8 GuitarWhammy(const ControllerState& controller) {
+ }
+ 
+ static u8 GuitarTilt(const ControllerState& controller) {
++    if (const auto tilt = Rb4::Remap::Tilt(controller.Gamepad())) {
++        return std::max(*tilt, u8(!controller.IsGuitar() &&
++                                          controller.Button(SDL_GAMEPAD_BUTTON_DPAD_LEFT)
++                                      ? 255
++                                      : 0));
++    }
+     if (!controller.IsGuitar() && controller.Button(SDL_GAMEPAD_BUTTON_DPAD_LEFT)) {
+         return 255;
+     }
+diff --git a/src/rb4/controller_remap.cpp b/src/rb4/controller_remap.cpp
+new file mode 100644
+index 00000000..27a45a90
+--- /dev/null
++++ b/src/rb4/controller_remap.cpp
+@@ -0,0 +1,416 @@
++// SPDX-FileCopyrightText: Copyright 2026 RB4Recomp contributors
++// SPDX-License-Identifier: GPL-2.0-or-later
++
++#include <algorithm>
++#include <array>
++#include <cctype>
++#include <cstdio>
++#include <mutex>
++#include <string_view>
++#include <unordered_map>
++
++#include <SDL3/SDL_joystick.h>
++
++#include "common/logging/log.h"
++#include "rb4/controller_remap.h"
++
++namespace Rb4::Remap {
++
++namespace {
++
++// --- The layout, as the launcher's page_controls.cpp writes it ---
++
++constexpr int kInputLeftTrigger = 32;
++constexpr int kInputRightTrigger = 33;
++constexpr u64 Bit(int input) {
++    return u64(1) << input;
++}
++constexpr int kControls = 13;
++enum Control : int { kA, kB, kX, kY, kLB, kRB, kLT, kRT, kLS, kRS, kStart, kBack, kGuide };
++constexpr const char* kControlNames[kControls] = {"a",  "b",  "x",  "y",     "lb",   "rb",   "lt",
++                                                  "rt", "ls", "rs", "start", "back", "guide"};
++// The standard button each control is (the triggers are axes).
++constexpr std::array<int, kControls> kControlButton = {
++    SDL_GAMEPAD_BUTTON_SOUTH,          SDL_GAMEPAD_BUTTON_EAST,
++    SDL_GAMEPAD_BUTTON_WEST,           SDL_GAMEPAD_BUTTON_NORTH,
++    SDL_GAMEPAD_BUTTON_LEFT_SHOULDER,  SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER,
++    -1,                                -1,
++    SDL_GAMEPAD_BUTTON_LEFT_STICK,     SDL_GAMEPAD_BUTTON_RIGHT_STICK,
++    SDL_GAMEPAD_BUTTON_START,          SDL_GAMEPAD_BUTTON_BACK,
++    SDL_GAMEPAD_BUTTON_GUIDE,
++};
++struct InputName {
++    const char* name;
++    int input;
++};
++constexpr InputName kInputNames[] = {
++    {"south", SDL_GAMEPAD_BUTTON_SOUTH},
++    {"east", SDL_GAMEPAD_BUTTON_EAST},
++    {"west", SDL_GAMEPAD_BUTTON_WEST},
++    {"north", SDL_GAMEPAD_BUTTON_NORTH},
++    {"back", SDL_GAMEPAD_BUTTON_BACK},
++    {"guide", SDL_GAMEPAD_BUTTON_GUIDE},
++    {"start", SDL_GAMEPAD_BUTTON_START},
++    {"ls", SDL_GAMEPAD_BUTTON_LEFT_STICK},
++    {"rs", SDL_GAMEPAD_BUTTON_RIGHT_STICK},
++    {"lb", SDL_GAMEPAD_BUTTON_LEFT_SHOULDER},
++    {"rb", SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER},
++    {"dpup", SDL_GAMEPAD_BUTTON_DPAD_UP},
++    {"dpdown", SDL_GAMEPAD_BUTTON_DPAD_DOWN},
++    {"dpleft", SDL_GAMEPAD_BUTTON_DPAD_LEFT},
++    {"dpright", SDL_GAMEPAD_BUTTON_DPAD_RIGHT},
++    {"misc1", SDL_GAMEPAD_BUTTON_MISC1},
++    {"paddle1", SDL_GAMEPAD_BUTTON_RIGHT_PADDLE1},
++    {"paddle2", SDL_GAMEPAD_BUTTON_LEFT_PADDLE1},
++    {"paddle3", SDL_GAMEPAD_BUTTON_RIGHT_PADDLE2},
++    {"paddle4", SDL_GAMEPAD_BUTTON_LEFT_PADDLE2},
++    {"touchpad", SDL_GAMEPAD_BUTTON_TOUCHPAD},
++    {"misc2", SDL_GAMEPAD_BUTTON_MISC2},
++    {"misc3", SDL_GAMEPAD_BUTTON_MISC3},
++    {"misc4", SDL_GAMEPAD_BUTTON_MISC4},
++    {"misc5", SDL_GAMEPAD_BUTTON_MISC5},
++    {"misc6", SDL_GAMEPAD_BUTTON_MISC6},
++    {"lt", kInputLeftTrigger},
++    {"rt", kInputRightTrigger},
++};
++using Sources = std::array<u64, kControls>;
++constexpr Sources kDefaultSources = {
++    Bit(SDL_GAMEPAD_BUTTON_SOUTH) | Bit(SDL_GAMEPAD_BUTTON_LEFT_PADDLE2),
++    Bit(SDL_GAMEPAD_BUTTON_EAST) | Bit(SDL_GAMEPAD_BUTTON_LEFT_PADDLE1),
++    Bit(SDL_GAMEPAD_BUTTON_WEST) | Bit(SDL_GAMEPAD_BUTTON_RIGHT_PADDLE2),
++    Bit(SDL_GAMEPAD_BUTTON_NORTH) | Bit(SDL_GAMEPAD_BUTTON_RIGHT_PADDLE1),
++    Bit(SDL_GAMEPAD_BUTTON_LEFT_SHOULDER),
++    Bit(SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER),
++    Bit(kInputLeftTrigger),
++    Bit(kInputRightTrigger),
++    Bit(SDL_GAMEPAD_BUTTON_LEFT_STICK),
++    Bit(SDL_GAMEPAD_BUTTON_RIGHT_STICK),
++    Bit(SDL_GAMEPAD_BUTTON_START),
++    Bit(SDL_GAMEPAD_BUTTON_BACK),
++    Bit(SDL_GAMEPAD_BUTTON_GUIDE) | Bit(SDL_GAMEPAD_BUTTON_MISC1) | Bit(SDL_GAMEPAD_BUTTON_TOUCHPAD),
++};
++
++std::string_view Trim(std::string_view s) {
++    while (!s.empty() && std::isspace(static_cast<unsigned char>(s.front()))) {
++        s.remove_prefix(1);
++    }
++    while (!s.empty() && std::isspace(static_cast<unsigned char>(s.back()))) {
++        s.remove_suffix(1);
++    }
++    return s;
++}
++
++template <typename F>
++void ForEachPiece(std::string_view s, char separator, F f) {
++    while (true) {
++        const size_t end = s.find(separator);
++        f(Trim(s.substr(0, end)));
++        if (end == std::string_view::npos) {
++            return;
++        }
++        s.remove_prefix(end + 1);
++    }
++}
++
++bool EqualsCI(std::string_view a, std::string_view b) {
++    return a.size() == b.size() && std::equal(a.begin(), a.end(), b.begin(), [](char x, char y) {
++               return std::tolower(static_cast<unsigned char>(x)) ==
++                      std::tolower(static_cast<unsigned char>(y));
++           });
++}
++
++std::string_view SectionType(std::string_view section) {
++    const size_t colon = section.find(':');
++    return colon == std::string_view::npos ? std::string_view() : Trim(section.substr(0, colon));
++}
++
++void ApplyEntries(std::string_view entries, Sources& sources) {
++    ForEachPiece(entries, ',', [&](std::string_view entry) {
++        const size_t equals = entry.find('=');
++        if (equals == std::string_view::npos) {
++            return;
++        }
++        const std::string_view control = Trim(entry.substr(0, equals));
++        const auto c = std::find_if(std::begin(kControlNames), std::end(kControlNames),
++                                    [&](const char* name) { return EqualsCI(control, name); });
++        if (c == std::end(kControlNames)) {
++            return;
++        }
++        u64 mask = 0;
++        ForEachPiece(entry.substr(equals + 1), '|', [&](std::string_view input) {
++            const auto i = std::find_if(std::begin(kInputNames), std::end(kInputNames),
++                                        [&](const InputName& n) { return EqualsCI(input, n.name); });
++            if (i != std::end(kInputNames)) {
++                mask |= Bit(i->input);
++            }
++        });
++        sources[size_t(c - std::begin(kControlNames))] = mask;
++    });
++}
++
++// The standard layout, then gamepad_remap's "*" sections, then its sections of `type`, then the
++// controller's own section of gamepad_device_remap.
++Sources DeviceSources(std::string_view text, std::string_view device_text, std::string_view type,
++                      std::string_view key) {
++    Sources sources = kDefaultSources;
++    for (int pass = 0; pass < 2; ++pass) {
++        ForEachPiece(text, ';', [&](std::string_view section) {
++            const std::string_view section_type = SectionType(section);
++            if (section_type.empty() ||
++                !(pass == 0 ? section_type == "*" : EqualsCI(section_type, type))) {
++                return;
++            }
++            ApplyEntries(section.substr(section.find(':') + 1), sources);
++        });
++    }
++    ForEachPiece(device_text, ';', [&](std::string_view section) {
++        const size_t colon = section.rfind(':');
++        if (colon != std::string_view::npos && EqualsCI(Trim(section.substr(0, colon)), key)) {
++            ApplyEntries(section.substr(colon + 1), sources);
++        }
++    });
++    return sources;
++}
++
++// --- The whammy bar's and tilt's calibration ---
++
++constexpr const char* kAxisNames[] = {"lx", "ly", "rx", "ry", "lt", "rt"};
++// The tilt reaches its end a fifth short of the position held, as the launcher calibrates it.
++constexpr double kTiltReachedAt = 0.8;
++
++struct Calibration {
++    int axis = -1; // -1: none
++    int rest = 0;
++    int full = 0;
++};
++
++Calibration CalibrationOf(std::string_view text, std::string_view key) {
++    Calibration found;
++    ForEachPiece(text, ',', [&](std::string_view entry) {
++        const size_t equals = entry.rfind('=');
++        if (equals == std::string_view::npos || !EqualsCI(Trim(entry.substr(0, equals)), key)) {
++            return;
++        }
++        const std::string value(Trim(entry.substr(equals + 1)));
++        char axis[3] = {};
++        Calibration c;
++        if (std::sscanf(value.c_str(), "%2[a-z]:%d:%d", axis, &c.rest, &c.full) != 3 ||
++            c.rest == c.full) {
++            return;
++        }
++        for (int i = 0; i < int(std::size(kAxisNames)); ++i) {
++            if (std::string_view(axis) == kAxisNames[i]) {
++                c.axis = i;
++            }
++        }
++        if (c.axis >= 0) {
++            found = c;
++        }
++    });
++    return found;
++}
++
++// --- Per controller ---
++
++struct Device {
++    Sources sources = kDefaultSources;
++    bool custom = false; // its layout differs from the standard one
++    Calibration whammy;
++    Calibration tilt;
++    std::array<bool, kControls> pressed{}; // the controls' states as last sent to the game
++    std::array<int, 2> triggers{};         // the triggers' values as last sent
++};
++
++std::mutex g_mutex;
++std::string g_remap, g_device_remap, g_whammy, g_tilt;
++std::unordered_map<SDL_JoystickID, Device> g_devices;
++
++std::string KeyOf(SDL_Gamepad* gamepad) {
++    if (const char* serial = SDL_GetGamepadSerial(gamepad); serial && *serial) {
++        return serial;
++    }
++    char guid[33] = {};
++    SDL_GUIDToString(SDL_GetJoystickGUID(SDL_GetGamepadJoystick(gamepad)), guid, int(sizeof(guid)));
++    return guid;
++}
++
++Device& DeviceOf(SDL_Gamepad* gamepad) {
++    const SDL_JoystickID id = SDL_GetGamepadID(gamepad);
++    auto it = g_devices.find(id);
++    if (it != g_devices.end()) {
++        return it->second;
++    }
++    Device device;
++    const std::string key = KeyOf(gamepad);
++    const char* type = SDL_GetGamepadStringForType(SDL_GetGamepadType(gamepad));
++    device.sources = DeviceSources(g_remap, g_device_remap, type ? type : "standard", key);
++    device.custom = device.sources != kDefaultSources;
++    device.whammy = CalibrationOf(g_whammy, key);
++    device.tilt = CalibrationOf(g_tilt, key);
++    if (device.custom || device.whammy.axis >= 0 || device.tilt.axis >= 0) {
++        LOG_INFO(Input, "rb4: controller {} ({}) uses the launcher's layout{}{}", key,
++                 type ? type : "standard", device.whammy.axis >= 0 ? ", whammy calibrated" : "",
++                 device.tilt.axis >= 0 ? ", tilt calibrated" : "");
++    }
++    return g_devices.emplace(id, device).first->second;
++}
++
++bool InputPressed(SDL_Gamepad* gamepad, int input) {
++    if (input == kInputLeftTrigger || input == kInputRightTrigger) {
++        const auto axis =
++            input == kInputLeftTrigger ? SDL_GAMEPAD_AXIS_LEFT_TRIGGER : SDL_GAMEPAD_AXIS_RIGHT_TRIGGER;
++        return SDL_GetGamepadAxis(gamepad, axis) > 16384;
++    }
++    return SDL_GetGamepadButton(gamepad, static_cast<SDL_GamepadButton>(input));
++}
++
++bool ControlPressed(SDL_Gamepad* gamepad, const Device& device, int control) {
++    for (int input = 0; input < 64; ++input) {
++        if ((device.sources[control] & Bit(input)) && InputPressed(gamepad, input)) {
++            return true;
++        }
++    }
++    return false;
++}
++
++int TriggerValue(SDL_Gamepad* gamepad, const Device& device, int control) {
++    int value = 0;
++    for (int input = 0; input < 64; ++input) {
++        if (!(device.sources[control] & Bit(input))) {
++            continue;
++        }
++        if (input == kInputLeftTrigger || input == kInputRightTrigger) {
++            value = std::max<int>(value, SDL_GetGamepadAxis(gamepad, input == kInputLeftTrigger
++                                                                         ? SDL_GAMEPAD_AXIS_LEFT_TRIGGER
++                                                                         : SDL_GAMEPAD_AXIS_RIGHT_TRIGGER));
++        } else if (SDL_GetGamepadButton(gamepad, static_cast<SDL_GamepadButton>(input))) {
++            value = 32767;
++        }
++    }
++    return value;
++}
++
++int ControlOfButton(SDL_GamepadButton button) {
++    for (int c = 0; c < kControls; ++c) {
++        if (kControlButton[c] == button) {
++            return c;
++        }
++    }
++    return -1;
++}
++
++std::optional<u8> Calibrated(SDL_Gamepad* gamepad, const Calibration& c, double reached_at) {
++    if (c.axis < 0) {
++        return std::nullopt;
++    }
++    const int raw = SDL_GetGamepadAxis(gamepad, static_cast<SDL_GamepadAxis>(c.axis));
++    double t = double(raw - c.rest) / double(c.full - c.rest) / reached_at;
++    t = std::clamp(t, 0.0, 1.0);
++    return static_cast<u8>(t * 255.0 + 0.5);
++}
++
++} // namespace
++
++void SetOptions(std::string remap, std::string device_remap, std::string whammy,
++                std::string tilt) {
++    std::scoped_lock lock{g_mutex};
++    g_remap = std::move(remap);
++    g_device_remap = std::move(device_remap);
++    g_whammy = std::move(whammy);
++    g_tilt = std::move(tilt);
++    g_devices.clear();
++}
++
++bool Button(SDL_Gamepad* gamepad, SDL_GamepadButton target) {
++    std::scoped_lock lock{g_mutex};
++    const int control = ControlOfButton(target);
++    const Device& device = DeviceOf(gamepad);
++    if (control < 0 || !device.custom) {
++        return SDL_GetGamepadButton(gamepad, target);
++    }
++    return ControlPressed(gamepad, device, control);
++}
++
++int Axis(SDL_Gamepad* gamepad, SDL_GamepadAxis target) {
++    std::scoped_lock lock{g_mutex};
++    const Device& device = DeviceOf(gamepad);
++    if (!device.custom ||
++        (target != SDL_GAMEPAD_AXIS_LEFT_TRIGGER && target != SDL_GAMEPAD_AXIS_RIGHT_TRIGGER)) {
++        return SDL_GetGamepadAxis(gamepad, target);
++    }
++    return TriggerValue(gamepad, device, target == SDL_GAMEPAD_AXIS_LEFT_TRIGGER ? kLT : kRT);
++}
++
++std::optional<u8> Whammy(SDL_Gamepad* gamepad) {
++    std::scoped_lock lock{g_mutex};
++    return Calibrated(gamepad, DeviceOf(gamepad).whammy, 1.0);
++}
++
++std::optional<u8> Tilt(SDL_Gamepad* gamepad) {
++    std::scoped_lock lock{g_mutex};
++    return Calibrated(gamepad, DeviceOf(gamepad).tilt, kTiltReachedAt);
++}
++
++bool RewriteEvent(const SDL_Event& event, std::vector<SDL_Event>& out) {
++    SDL_JoystickID id;
++    if (event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN || event.type == SDL_EVENT_GAMEPAD_BUTTON_UP) {
++        id = event.gbutton.which;
++    } else if (event.type == SDL_EVENT_GAMEPAD_AXIS_MOTION &&
++               (event.gaxis.axis == SDL_GAMEPAD_AXIS_LEFT_TRIGGER ||
++                event.gaxis.axis == SDL_GAMEPAD_AXIS_RIGHT_TRIGGER)) {
++        id = event.gaxis.which;
++    } else {
++        return false;
++    }
++    SDL_Gamepad* gamepad = SDL_GetGamepadFromID(id);
++    if (!gamepad) {
++        return false;
++    }
++    std::scoped_lock lock{g_mutex};
++    Device& device = DeviceOf(gamepad);
++    if (!device.custom) {
++        return false;
++    }
++    // A button no control is on (a D-pad direction) passes as it is.
++    if (event.type != SDL_EVENT_GAMEPAD_AXIS_MOTION) {
++        bool source = false;
++        for (const u64 mask : device.sources) {
++            source = source || (mask & Bit(event.gbutton.button));
++        }
++        if (!source && ControlOfButton(static_cast<SDL_GamepadButton>(event.gbutton.button)) < 0) {
++            return false;
++        }
++    }
++    // Every control again from the controller's state: an event for each that changed.
++    for (int c = 0; c < kControls; ++c) {
++        if (c == kLT || c == kRT) {
++            const int value = TriggerValue(gamepad, device, c);
++            int& sent = device.triggers[c == kLT ? 0 : 1];
++            if (value != sent) {
++                sent = value;
++                SDL_Event e{};
++                e.type = SDL_EVENT_GAMEPAD_AXIS_MOTION;
++                e.gaxis.which = id;
++                e.gaxis.timestamp = event.common.timestamp;
++                e.gaxis.axis = c == kLT ? SDL_GAMEPAD_AXIS_LEFT_TRIGGER : SDL_GAMEPAD_AXIS_RIGHT_TRIGGER;
++                e.gaxis.value = static_cast<Sint16>(value);
++                out.push_back(e);
++            }
++            continue;
++        }
++        const bool pressed = ControlPressed(gamepad, device, c);
++        if (pressed != device.pressed[c]) {
++            device.pressed[c] = pressed;
++            SDL_Event e{};
++            e.type = pressed ? SDL_EVENT_GAMEPAD_BUTTON_DOWN : SDL_EVENT_GAMEPAD_BUTTON_UP;
++            e.gbutton.which = id;
++            e.gbutton.timestamp = event.common.timestamp;
++            e.gbutton.button = static_cast<Uint8>(kControlButton[c]);
++            e.gbutton.down = pressed;
++            out.push_back(e);
++        }
++    }
++    return true;
++}
++
++} // namespace Rb4::Remap
+diff --git a/src/rb4/controller_remap.h b/src/rb4/controller_remap.h
+new file mode 100644
+index 00000000..eb1bb5b4
+--- /dev/null
++++ b/src/rb4/controller_remap.h
+@@ -0,0 +1,43 @@
++// SPDX-FileCopyrightText: Copyright 2026 RB4Recomp contributors
++// SPDX-License-Identifier: GPL-2.0-or-later
++
++#pragma once
++
++#include <optional>
++#include <string>
++#include <vector>
++
++#include <SDL3/SDL_events.h>
++#include <SDL3/SDL_gamepad.h>
++
++#include "common/types.h"
++
++// Each controller's layout from the launcher's Controls tab, as the other recompilations' SDK
++// reads it (the launcher's page_controls.cpp repeats the format): gamepad_remap (a section per
++// type of controller, "*" for all), then gamepad_device_remap (a section per controller, by its
++// serial number or GUID), each "control=input|input,..." over the standard layout. And the
++// whammy bar and tilt calibrated there (gamepad_whammy_calibration, gamepad_tilt_calibration:
++// "controller=axis:rest:full", comma-separated).
++//
++// Applied to every controller before the game or a guitar reads it: the menus' input as rewritten
++// SDL events (sdl_window.cpp), a guitar's frets, whammy and tilt through Button, Axis, Whammy and
++// Tilt (input/instruments.cpp). Nothing changes while the launcher has no layout of its own.
++namespace Rb4::Remap {
++
++void SetOptions(std::string remap, std::string device_remap, std::string whammy,
++                std::string tilt);
++
++// The control `target` (the standard Xbox-style button) as the controller's layout presses it.
++bool Button(SDL_Gamepad* gamepad, SDL_GamepadButton target);
++// A trigger (`target` LEFT_TRIGGER or RIGHT_TRIGGER) as the layout presses it; other axes as they are.
++int Axis(SDL_Gamepad* gamepad, SDL_GamepadAxis target);
++
++// The calibrated whammy bar or tilt, 0 to 255, when the controller has a calibration.
++std::optional<u8> Whammy(SDL_Gamepad* gamepad);
++std::optional<u8> Tilt(SDL_Gamepad* gamepad);
++
++// A controller's button or trigger event rewritten as the events of the controls its layout
++// changes (into `out`); false when the event passes as it is.
++bool RewriteEvent(const SDL_Event& event, std::vector<SDL_Event>& out);
++
++} // namespace Rb4::Remap
+diff --git a/src/rb4/launcher_mode.cpp b/src/rb4/launcher_mode.cpp
+index afa4209a..9775fbb0 100644
+--- a/src/rb4/launcher_mode.cpp
++++ b/src/rb4/launcher_mode.cpp
+@@ -2,6 +2,7 @@
+ // SPDX-License-Identifier: GPL-2.0-or-later
+ 
+ #include "rb4/launcher_mode.h"
++#include "rb4/controller_remap.h"
+ 
+ #include <algorithm>
+ #include <cstdlib>
+@@ -211,6 +212,16 @@ void ApplyLauncherOptions() {
+             EmulatorSettings.SetPlayers(players);
+         }
+     }
++    // Each controller's layout and whammy calibration from the Controls tab (controller_remap.h).
++    {
++        const auto text = [&](const char* key) {
++            const auto* value = get(key);
++            return value ? *value : std::string();
++        };
++        Rb4::Remap::SetOptions(text("gamepad_remap"), text("gamepad_device_remap"),
++                               text("gamepad_whammy_calibration"),
++                               text("gamepad_tilt_calibration"));
++    }
+     if (const auto* monitor = get("monitor")) {
+         g_launcher_monitor = std::max(0, std::atoi(monitor->c_str()));
+     }
+diff --git a/src/sdl_window.cpp b/src/sdl_window.cpp
+index 9ec98d62..7702d67c 100644
+--- a/src/sdl_window.cpp
++++ b/src/sdl_window.cpp
+@@ -32,6 +32,7 @@
+ #include "sdl_window.h"
+ #include "rb4/gfx_stats.h"
+ #include "rb4/launcher_mode.h"
++#include "rb4/controller_remap.h"
+ #include "video_core/renderer_vulkan/vk_rasterizer.h"
+ #include "rb4/game_image.h"
+ #include "video_core/renderdoc.h"
+@@ -273,9 +274,18 @@ void WindowSDL::WaitEvent() {
+     case SDL_EVENT_GAMEPAD_TOUCHPAD_DOWN:
+     case SDL_EVENT_GAMEPAD_TOUCHPAD_UP:
+     case SDL_EVENT_GAMEPAD_TOUCHPAD_MOTION:
+-    case SDL_EVENT_GAMEPAD_SENSOR_UPDATE:
+-        OnGamepadEvent(&event);
++    case SDL_EVENT_GAMEPAD_SENSOR_UPDATE: {
++        // rb4: a controller's buttons and triggers as its layout from the launcher presses them.
++        std::vector<SDL_Event> remapped;
++        if (Rb4::Remap::RewriteEvent(event, remapped)) {
++            for (SDL_Event& e : remapped) {
++                OnGamepadEvent(&e);
++            }
++        } else {
++            OnGamepadEvent(&event);
++        }
+         break;
++    }
+     case SDL_EVENT_QUIT:
+         is_open = false;
+         break;
+-- 
+2.43.0
+

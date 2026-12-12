@@ -2,19 +2,20 @@
 
 Rock Band 4 for the PlayStation 4 (USA, CUSA02084, update 2.21), running on Windows from your own copy of the game.
 
-> **The game is not included.** You need your own copy of Rock Band 4 for PS4, as fake packages (fPKG) of the game,
-> update 2.21 and any add-ons, or as a dump. This repository and its releases contain no game code, data, art or keys:
-> the launcher installs your copy on your PC the first time it runs.
+> **The game is not included.** You need your own copy of Rock Band 4 for PS4, as a fake package, update 2.21 and any add-ons, or as a dump. This repository and its releases contain no game code, data, art or keys
+> the launcher extracts ans installs on your PC the first time it runs.
 
 **Latest version: 0.1.4**
 
 ## 🎸 How it runs
 
-The PS4's CPU is an ordinary x86-64 processor, so Rock Band 4's own code runs directly on your CPU, unchanged. There
-is no CPU emulation. What a PC lacks is the PS4's operating system and graphics hardware, which the game calls into
-for everything else. **RB4Native.exe** provides those:
+The PS4's CPU is an x86-64 processor, Rock Band 4's own code runs directly on your CPU, unchanged. There
+is no CPU emulation. 
+Graphics are rendered on shadps4's renderer until I make a native renderer
 
-| | Provided by |
+RB4Native.exe is the only game executable.
+
+| Process | Runtime |
 |---|---|
 | Loading and linking the game's code | this project's own runtime |
 | Threads, timers, files and memory for the game's code | this project's own runtime |
@@ -22,10 +23,8 @@ for everything else. **RB4Native.exe** provides those:
 | Installing the game from your packages | this project's installer |
 | Graphics (PS4 GPU commands and shaders → Vulkan), video, the user service, networking stubs | shadPS4's renderer and libraries |
 
-RB4Native.exe is the only game executable. The project replaces shadPS4's parts one library at a time; graphics is the
-largest part still provided by shadPS4.
 
-> Since 0.1.4 the old shadPS4-based **RB4Recomp.exe** is gone. A release still contains a tiny `RB4Recomp.exe`, but it
+> Since v0.1.4, the old shadPS4-based **RB4Recomp.exe** is gone. Its release still contains a tiny `RB4Recomp.exe`, but it
 > is only a stand-in that starts RB4Native.exe, so that launchers up to 0.1.3 can update.
 
 ## 🚀 Getting started
@@ -37,7 +36,7 @@ largest part still provided by shadPS4.
    A dump works too: choose its `eboot.bin`.
 4. Press **Play**.
 
-Retail packages can't be installed; make fake packages of your copy first.
+Retail packages can't be installed, make fake packages of your copy first
 
 From 0.1.3 on, the launcher's **Updates** section finds new releases on this repository's GitHub page and installs
 them in place, leaving the installed game, your add-ons, saves, settings and logs alone.
@@ -46,54 +45,40 @@ them in place, leaving the installed game, your add-ons, saves, settings and log
 
 - Windows 10 or 11 (64-bit)
 - A graphics card with Vulkan 1.3
-- A CPU with AVX2 (x86-64-v3)
+- A modern x86-64 CPU from the last decade
 - About 24 GB of free space for the installed game
-- 16 GB of RAM or more recommended (render resolutions above 1080p need more memory)
+- 16 GB of RAM or more recommended, render resolutions above 1080p need more memory
 
 ## ✨ Features
 
-### Installing and songs
+### Installing 
 
 - **Install from your own copy:** fake packages or a dump of the game, its update and its add-ons in one go. Add-on
   packages can also be installed later, on their own.
 - **Your songs folder read in place:** point the launcher at your add-on folder (this is where converts are saved),
   nothing is copied. Each add-on can be turned on or off.
 - **Song conversion:** turn Clone Hero songs and Rock Band 3 packages (`rb3con`) into Rock Band 4 add-ons from the
-  launcher's Convert tab, with ForgeTool, from a fork of [LibForge](https://github.com/maxton/LibForge) (LGPL 2.1).
+  launcher's Convert tab, with ForgeTool, from my fork of [LibForge](https://github.com/maxton/LibForge) (LGPL 2.1).
 
 ### Graphics
 
-- **Render resolution:** from 1280x720 to 3840x2160 (Settings > Display). 4K works: the game's graphics memory grows
-  with the resolution so songs load at high resolutions.
-- **Ultrawide:** on a 21:9 or 32:9 screen the game draws wider instead of showing bars at the sides. The **Image
-  format** setting picks your screen's shape (the default), 16:9, 21:9 or 32:9. The width stays at most 3840 pixels.
+- **Render resolution:** from 720p to 4k, the game's graphics memory grows with the resolution
+- **Image Format/Ultrawide:** on a 21:9 or 32:9 screen the game draws wider instead of streching or showing bars at the sides.
 - **The window follows the render resolution** in Window mode, and takes the chosen image format's shape.
-- **Higher frame rates:** 60, 75, 90, 120, 144, 160, 165 or 240 FPS. Song timing follows the audio, so higher rates
-  only draw more often.
-- **Shaders kept between runs:** compiled shaders are saved, so a stutter for a new shader happens only the first time
-  it is ever seen, not on every start.
-- **Graphics fixes:** a black box that covered part of the picture, occlusion queries, quad permutes that read garbage
-  at triangle edges (from another player's build), and several shader and Vulkan fixes, some of them from the
-  [Bloodborne PC port](https://github.com/Supermedo/bloodborne_pc).
-- **The game's window on the launcher's monitor**, windowed, borderless or exclusive full screen.
+- **Higher frame rates:** 60, 75, 90, 120, 144, 160, 165 or 240 FPS. Song timing follows the audio, so higher rates only draw more often.
+- **Shaders kept between runs:** compiled shaders are saved, so a stutter for a new shader happens only the first time it is ever seen, not on every start.
+- **Graphics fixes:** a black box that covered part of the picture, occlusion queries, quad permutes that read garbage at triangle edges, and several shader and Vulkan fixes, some of them from the [Bloodborne PC port](https://github.com/Supermedo/bloodborne_pc).
 
 ### Controls
 
-- **Plastic instruments:** each player plays as Controller, Guitar or Drums. Guitars that show up as a controller
-  work, including the CRKD guitars in their PC mode (Mode 1).
-- **Native controller input:** controllers, keyboard, light bar and rumble read and driven by the runtime itself, up to
-  four players.
+- **Instrument Picker:** each player plays as Controller, Guitar or Drums.
+- **Native controller input:** controllers, keyboard, read and driven by the runtime itself, up to four players.
 - **Controller layouts:** remap each controller's buttons in the launcher, and calibrate the whammy bar and tilt.
-- **Strum on a stick:** Strum up and Strum down can be put on a stick direction in a controller's layout; the D-pad
-  keeps strumming too.
-- **Keyboard keys:** remap the keyboard on the Controls tab; player 1 always has the keyboard.
-- **The keyboard as a guitar:** with player 1 on Guitar, the keyboard plays frets, solo frets, strum, whammy (L2/R2's
-  key) and **Overdrive** (D-pad left's key, the guitar tilted up), whatever keys you choose. A connected guitar or
-  controller works at the same time.
-- **Auto strum:** an option for each player. In a song each fret you press strums by itself; the strum bar still works,
-  and the menus are unaffected.
-- **Button glyphs in the launcher** for Xbox, PlayStation, Steam Deck and Switch controllers, following the controller
-  you use.
+- **Strum on a stick:** Strum up and Strum down can be put on a stick direction in a controller's layout, the D-pad keeps strumming too.
+- **Keyboard keys:** remap the keyboard on the Controls tab, player 1 always has the keyboard.
+- **The keyboard as a guitar:** with player 1 on Guitar, the keyboard plays frets, solo frets, strum, and whammy
+- **Auto strum:** an option for each player. In a song each fret you press strums by itself; the strum bar still works, and the menus are unaffected.
+- **Button glyphs in the launcher** for Xbox, PlayStation, Steam Deck and Switch controllers, following the controller you use.
 
 ### Audio
 
@@ -103,7 +88,7 @@ them in place, leaving the installed game, your add-ons, saves, settings and log
 
 - **"Quit the game?"** with B on the main menu, styled like the launcher.
 - **Your profile name in the game:** the launcher's profile is player 1's name.
-- **Trophies without the console's trophy key:** the icons come from your copy, the names from this project's own list.
+- **Trophies without the console's trophy key (WIP):** the icons come from your copy, the names from this project's own list.
   The launcher's Trophies tab shows them, and the game shows a pop-up when you earn one.
 - **Saves where you can find them:** `user\home\1000\savedata\` next to the game.
 - **All logs in one place:** `logs\` next to the game.
@@ -118,7 +103,7 @@ them in place, leaving the installed game, your add-ons, saves, settings and log
 | **Achievements (Trophies)** | 🏆 | Your trophies and your progress |
 | **Mods** | 🧩 | Developer switches (the game has no compatible mod packs yet) |
 | **Controls** | 🎛️ | Controller layouts, strum on a stick, whammy and tilt calibration, keyboard keys, each player's instrument and auto strum, button glyphs |
-| **Settings** | ⚙️ | Display, render resolution, image format (ultrawide), monitor, frame rate and more |
+| **Settings** | ⚙️ | Display, render resolution, image format for ultrawides, frame rate and more |
 
 ## 🐞 Reporting a problem
 
@@ -189,5 +174,3 @@ launcher and the RB4Recomp.exe stand-in are under the MIT License. Third-party c
 
 Rock Band is a trademark of Harmonix Music Systems. This project is not affiliated with or endorsed by Harmonix, Sony
 Interactive Entertainment or the shadPS4 project.
-#   R o c k - B a n d - 4 - P C - F i l e s  
- 

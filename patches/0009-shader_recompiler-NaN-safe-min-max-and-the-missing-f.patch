@@ -1,0 +1,186 @@
+From d2c3df76a123edb22bd374094f6e4ee24f3dfc2a Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 5 Dec 2026 09:28:10 -0500
+Subject: [PATCH 9/9] shader_recompiler: NaN-safe min/max and the missing float
+ compares
+
+Following the GCN float rules of the Bloodborne PC port (Supermedo/bloodborne_pc,
+GPL-2.0-or-later), checked against this fork, which already had most of them
+(unordered V_CMP_N*, NaN-aware MIN3/MAX3/MED3, the NClamp clamp modifier,
+legacy multiply-adds and clamped RCP/RSQ):
+
+- V_MIN_F32/V_MAX_F32 (and the F64 forms) emit NMin/NMax. GCN returns the
+  other operand when one is NaN; FMin/FMax leave that undefined.
+- V_CMP_O/NLG/TRU_F32 and _F64, V_CMPX_O/U/TRU_F32 and all V_CMPX_*_F64 are
+  translated instead of being logged as missing opcodes. NLG is the unordered
+  EQ, like the other N* compares.
+- ShaderBinaryVersion 11 -> 12, so SPIR-V cached by the earlier build is
+  compiled again.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Jnri5zWEn2N7sPHcLwG3Bc
+---
+ .../spirv/emit_spirv_floating_point.cpp       | 10 ++--
+ .../frontend/translate/translate.h            |  1 +
+ .../frontend/translate/vector_alu.cpp         | 60 +++++++++++++++++++
+ .../vk_pipeline_serialization.cpp             |  2 +-
+ 4 files changed, 68 insertions(+), 5 deletions(-)
+
+diff --git a/src/shader_recompiler/backend/spirv/emit_spirv_floating_point.cpp b/src/shader_recompiler/backend/spirv/emit_spirv_floating_point.cpp
+index 3de2b776..f64ae702 100644
+--- a/src/shader_recompiler/backend/spirv/emit_spirv_floating_point.cpp
++++ b/src/shader_recompiler/backend/spirv/emit_spirv_floating_point.cpp
+@@ -44,20 +44,22 @@ Id EmitFPFma64(EmitContext& ctx, IR::Inst* inst, Id a, Id b, Id c) {
+     return Decorate(ctx, inst, ctx.OpFma(ctx.F64[1], a, b, c));
+ }
+ 
++// GCN's V_MIN/V_MAX give the other operand when one is NaN, as NMin/NMax do. FMin/FMax leave
++// that result undefined, so a NaN a shader expected a min or max to drop could survive.
+ Id EmitFPMax32(EmitContext& ctx, Id a, Id b) {
+-    return ctx.OpFMax(ctx.F32[1], a, b);
++    return ctx.OpNMax(ctx.F32[1], a, b);
+ }
+ 
+ Id EmitFPMax64(EmitContext& ctx, Id a, Id b) {
+-    return ctx.OpFMax(ctx.F64[1], a, b);
++    return ctx.OpNMax(ctx.F64[1], a, b);
+ }
+ 
+ Id EmitFPMin32(EmitContext& ctx, Id a, Id b) {
+-    return ctx.OpFMin(ctx.F32[1], a, b);
++    return ctx.OpNMin(ctx.F32[1], a, b);
+ }
+ 
+ Id EmitFPMin64(EmitContext& ctx, Id a, Id b) {
+-    return ctx.OpFMin(ctx.F64[1], a, b);
++    return ctx.OpNMin(ctx.F64[1], a, b);
+ }
+ 
+ Id EmitFPMinTri32(EmitContext& ctx, Id a, Id b, Id c) {
+diff --git a/src/shader_recompiler/frontend/translate/translate.h b/src/shader_recompiler/frontend/translate/translate.h
+index f3ec08f8..9eb847ac 100644
+--- a/src/shader_recompiler/frontend/translate/translate.h
++++ b/src/shader_recompiler/frontend/translate/translate.h
+@@ -29,6 +29,7 @@ enum class ConditionOp : u32 {
+     LE,
+     TRU,
+     U,
++    O, // ordered: neither source is NaN
+ };
+ 
+ enum class AtomicOp : u32 {
+diff --git a/src/shader_recompiler/frontend/translate/vector_alu.cpp b/src/shader_recompiler/frontend/translate/vector_alu.cpp
+index 6f2075fb..f655a703 100644
+--- a/src/shader_recompiler/frontend/translate/vector_alu.cpp
++++ b/src/shader_recompiler/frontend/translate/vector_alu.cpp
+@@ -241,6 +241,12 @@ void Translator::EmitVectorAlu(const GcnInst& inst) {
+         return V_CMP_F32(ConditionOp::GE, true, false, inst);
+     case Opcode::V_CMP_U_F32:
+         return V_CMP_F32(ConditionOp::U, true, false, inst);
++    case Opcode::V_CMP_O_F32:
++        return V_CMP_F32(ConditionOp::O, true, false, inst);
++    case Opcode::V_CMP_NLG_F32:
++        return V_CMP_F32(ConditionOp::EQ, false, false, inst);
++    case Opcode::V_CMP_TRU_F32:
++        return V_CMP_F32(ConditionOp::TRU, true, false, inst);
+     case Opcode::V_CMP_NGE_F32:
+         return V_CMP_F32(ConditionOp::LT, false, false, inst);
+     case Opcode::V_CMP_NGT_F32:
+@@ -267,6 +273,12 @@ void Translator::EmitVectorAlu(const GcnInst& inst) {
+         return V_CMP_F32(ConditionOp::LG, true, true, inst);
+     case Opcode::V_CMPX_GE_F32:
+         return V_CMP_F32(ConditionOp::GE, true, true, inst);
++    case Opcode::V_CMPX_O_F32:
++        return V_CMP_F32(ConditionOp::O, true, true, inst);
++    case Opcode::V_CMPX_U_F32:
++        return V_CMP_F32(ConditionOp::U, true, true, inst);
++    case Opcode::V_CMPX_TRU_F32:
++        return V_CMP_F32(ConditionOp::TRU, true, true, inst);
+     case Opcode::V_CMPX_NGE_F32:
+         return V_CMP_F32(ConditionOp::LT, false, true, inst);
+     case Opcode::V_CMPX_NLG_F32:
+@@ -307,6 +319,46 @@ void Translator::EmitVectorAlu(const GcnInst& inst) {
+         return V_CMP_F64(ConditionOp::LG, false, false, inst);
+     case Opcode::V_CMP_NLT_F64:
+         return V_CMP_F64(ConditionOp::GE, false, false, inst);
++    case Opcode::V_CMP_O_F64:
++        return V_CMP_F64(ConditionOp::O, true, false, inst);
++    case Opcode::V_CMP_NLG_F64:
++        return V_CMP_F64(ConditionOp::EQ, false, false, inst);
++    case Opcode::V_CMP_TRU_F64:
++        return V_CMP_F64(ConditionOp::TRU, true, false, inst);
++
++        //     V_CMPX_{OP16}_F64
++    case Opcode::V_CMPX_F_F64:
++        return V_CMP_F64(ConditionOp::F, true, true, inst);
++    case Opcode::V_CMPX_LT_F64:
++        return V_CMP_F64(ConditionOp::LT, true, true, inst);
++    case Opcode::V_CMPX_EQ_F64:
++        return V_CMP_F64(ConditionOp::EQ, true, true, inst);
++    case Opcode::V_CMPX_LE_F64:
++        return V_CMP_F64(ConditionOp::LE, true, true, inst);
++    case Opcode::V_CMPX_GT_F64:
++        return V_CMP_F64(ConditionOp::GT, true, true, inst);
++    case Opcode::V_CMPX_LG_F64:
++        return V_CMP_F64(ConditionOp::LG, true, true, inst);
++    case Opcode::V_CMPX_GE_F64:
++        return V_CMP_F64(ConditionOp::GE, true, true, inst);
++    case Opcode::V_CMPX_O_F64:
++        return V_CMP_F64(ConditionOp::O, true, true, inst);
++    case Opcode::V_CMPX_U_F64:
++        return V_CMP_F64(ConditionOp::U, true, true, inst);
++    case Opcode::V_CMPX_NGE_F64:
++        return V_CMP_F64(ConditionOp::LT, false, true, inst);
++    case Opcode::V_CMPX_NLG_F64:
++        return V_CMP_F64(ConditionOp::EQ, false, true, inst);
++    case Opcode::V_CMPX_NGT_F64:
++        return V_CMP_F64(ConditionOp::LE, false, true, inst);
++    case Opcode::V_CMPX_NLE_F64:
++        return V_CMP_F64(ConditionOp::GT, false, true, inst);
++    case Opcode::V_CMPX_NEQ_F64:
++        return V_CMP_F64(ConditionOp::LG, false, true, inst);
++    case Opcode::V_CMPX_NLT_F64:
++        return V_CMP_F64(ConditionOp::GE, false, true, inst);
++    case Opcode::V_CMPX_TRU_F64:
++        return V_CMP_F64(ConditionOp::TRU, true, true, inst);
+ 
+         //     V_CMP_{OP8}_I32
+     case Opcode::V_CMP_LT_I32:
+@@ -1243,6 +1295,10 @@ void Translator::V_CMP_F32(ConditionOp op, bool ordered, bool set_exec, const Gc
+             return ir.FPGreaterThanEqual(src0, src1, ordered);
+         case ConditionOp::U:
+             return ir.LogicalOr(ir.FPIsNan(src0), ir.FPIsNan(src1));
++        case ConditionOp::O:
++            return ir.LogicalNot(ir.LogicalOr(ir.FPIsNan(src0), ir.FPIsNan(src1)));
++        case ConditionOp::TRU:
++            return ir.Imm1(true);
+         default:
+             UNREACHABLE();
+         }
+@@ -1279,6 +1335,10 @@ void Translator::V_CMP_F64(ConditionOp op, bool ordered, bool set_exec, const Gc
+             return ir.FPGreaterThanEqual(src0, src1, ordered);
+         case ConditionOp::U:
+             return ir.LogicalOr(ir.FPIsNan(src0), ir.FPIsNan(src1));
++        case ConditionOp::O:
++            return ir.LogicalNot(ir.LogicalOr(ir.FPIsNan(src0), ir.FPIsNan(src1)));
++        case ConditionOp::TRU:
++            return ir.Imm1(true);
+         default:
+             UNREACHABLE();
+         }
+diff --git a/src/video_core/renderer_vulkan/vk_pipeline_serialization.cpp b/src/video_core/renderer_vulkan/vk_pipeline_serialization.cpp
+index 104b40da..da5f7a0b 100644
+--- a/src/video_core/renderer_vulkan/vk_pipeline_serialization.cpp
++++ b/src/video_core/renderer_vulkan/vk_pipeline_serialization.cpp
+@@ -12,7 +12,7 @@
+ 
+ namespace Serialization {
+ /* You should increment versions below once corresponding serialization scheme is changed. */
+-static constexpr u32 ShaderBinaryVersion = 11u;
++static constexpr u32 ShaderBinaryVersion = 12u;
+ static constexpr u32 ShaderMetaVersion = 6u;
+ static constexpr u32 PipelineKeyVersion = 3u;
+ 
+-- 
+2.43.0
+

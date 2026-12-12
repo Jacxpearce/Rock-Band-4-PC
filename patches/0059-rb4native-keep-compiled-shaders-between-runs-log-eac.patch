@@ -1,0 +1,82 @@
+From 3f8dfd32ce6f1e3480f19920576056fe6c403b88 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 8 Dec 2026 14:39:13 -0500
+Subject: [PATCH] rb4native: keep compiled shaders between runs; log each pad
+ port once
+
+The pipeline cache is on by default (user\cache\CUSA02084, a folder of
+blobs each renamed into place), so a shader stalls the renderer only the
+first time it is ever seen instead of on every start. The launcher's
+rb4_pipeline_cache = "false" turns it off.
+
+The game opens and closes its pad ports about a hundred times a second to
+see what is connected; a port is now logged only when the player behind
+it changes, not on every open (21,880 lines in four minutes before).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Jnri5zWEn2N7sPHcLwG3Bc
+---
+ src/rb4/launcher_mode.cpp      | 10 ++++++++++
+ src/rb4native/host/lib_pad.cpp | 11 ++++++++++-
+ 2 files changed, 20 insertions(+), 1 deletion(-)
+
+diff --git a/src/rb4/launcher_mode.cpp b/src/rb4/launcher_mode.cpp
+index 4dcb438b..290862f1 100644
+--- a/src/rb4/launcher_mode.cpp
++++ b/src/rb4/launcher_mode.cpp
+@@ -272,6 +272,16 @@ void ApplyLauncherOptions() {
+             EmulatorSettings.SetVblankFrequency(static_cast<u32>(fps));
+         }
+     }
++    // Compiled shaders are kept between runs (user\cache\CUSA02084), so a shader stalls the
++    // renderer only the first time it is ever seen, not once each start. A folder of files, each
++    // written beside its blob and renamed into place, which survives the quit prompt's sudden exit;
++    // rb4_pipeline_cache = "false" turns it off.
++    {
++        const auto* cache = get("rb4_pipeline_cache");
++        const bool off = cache && (*cache == "false" || *cache == "0");
++        EmulatorSettings.SetPipelineCacheEnabled(!off);
++        EmulatorSettings.SetPipelineCacheArchived(false);
++    }
+     LOG_INFO(Loader, "rb4: started by the launcher; {}", path.string());
+ }
+ 
+diff --git a/src/rb4native/host/lib_pad.cpp b/src/rb4native/host/lib_pad.cpp
+index eb502313..71796f7a 100644
+--- a/src/rb4native/host/lib_pad.cpp
++++ b/src/rb4native/host/lib_pad.cpp
+@@ -19,6 +19,7 @@
+ #include <mutex>
+ #include <optional>
+ #include <string>
++#include <utility>
+ #include <vector>
+ 
+ #include <SDL3/SDL_gamepad.h>
+@@ -83,6 +84,9 @@ std::mutex g_mutex;
+ bool g_initialized = false;
+ std::array<Player, 4> g_players;
+ std::map<s32, Handle> g_handles;
++// The player each port of each user was last logged as. The game opens and closes its ports about
++// a hundred times a second to see what is connected, so a port is logged only when that changes.
++std::map<std::pair<s32, s32>, s32> g_logged_ports;
+ s32 g_next_handle = 1;
+ std::chrono::steady_clock::time_point g_last_scan{};
+ 
+@@ -474,7 +478,12 @@ SYSV s32 scePadOpen(s32 user, s32 type, s32 index, const void*) {
+     }
+     const s32 handle = g_next_handle++;
+     g_handles[handle] = info;
+-    Log("input: pad %d open for user %d (port %d) -> player %d", handle, user, type, info.player);
++    const auto logged = g_logged_ports.find({user, type});
++    if (logged == g_logged_ports.end() || logged->second != info.player) {
++        g_logged_ports[{user, type}] = info.player;
++        Log("input: user %d's port %d -> player %d (logged again only when that changes)", user,
++            type, info.player);
++    }
+     return handle;
+ }
+ 
+-- 
+2.43.0
+
