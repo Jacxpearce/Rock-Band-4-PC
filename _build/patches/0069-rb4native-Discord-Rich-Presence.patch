@@ -1,0 +1,395 @@
+From ce82bdfba3fa98e1afa22a3ce53599642d426547 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 12 Dec 2026 16:22:36 -0500
+Subject: [PATCH] rb4native: Discord Rich Presence
+
+RB4Native.exe tells the Discord app what the player is doing: "Playing
+Rock Band 4" (Discord's own entry for the game, application
+1440140168727101470, so its name and icon), with "Main menu" or "In the
+menus", or the song: its title, "by" its artist and how long it has
+been on.
+
+Discord's local pipe (\\.\pipe\discord-ipc-N): a handshake, then
+SET_ACTIVITY when what is shown changes, checked every 2 s from a thread
+of its own; when Discord is not running it is looked for again about
+every 15 s. The song is the one whose chart (.rbmid_ps4) the game opened
+last, its title and artist from the .songdta_ps4 beside it; whether a
+song is on, the meta state's layout (InSong).
+
+The launcher's rb4_discord_presence (Settings > Game) turns it off.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Jnri5zWEn2N7sPHcLwG3Bc
+---
+ CMakeLists.txt                          |   1 +
+ src/rb4native/host/discord_presence.cpp | 284 ++++++++++++++++++++++++
+ src/rb4native/host/lib_files.cpp        |   3 +
+ src/rb4native/host/quit_prompt.cpp      |   7 +
+ src/rb4native/host/runtime.cpp          |   2 +
+ 5 files changed, 297 insertions(+)
+ create mode 100644 src/rb4native/host/discord_presence.cpp
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 48a531d7..e1ba967f 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -1402,6 +1402,7 @@ set(RB4NATIVE_SOURCES
+     src/rb4native/loader/ps4_module.h
+     src/rb4native/loader/linker.cpp
+     src/rb4native/loader/linker.h
++    src/rb4native/host/discord_presence.cpp
+     src/rb4native/host/errors.h
+     src/rb4native/host/game.h
+     src/rb4native/host/imports.cpp
+diff --git a/src/rb4native/host/discord_presence.cpp b/src/rb4native/host/discord_presence.cpp
+new file mode 100644
+index 00000000..0b24b67f
+--- /dev/null
++++ b/src/rb4native/host/discord_presence.cpp
+@@ -0,0 +1,284 @@
++// Discord Rich Presence: "Playing Rock Band 4" on the player's Discord profile, with what they are
++// doing: in the menus, or the song they play (its title and artist, and how long it has been on).
++//
++// Discord's desktop app listens on a local named pipe (\\.\pipe\discord-ipc-0 to -9); a frame there
++// is a little-endian opcode and length, then that many bytes of JSON. A handshake (opcode 0) names
++// the application, then SET_ACTIVITY commands (opcode 1) set what the profile shows. The
++// application is Discord's own entry for Rock Band 4 (1440140168727101470), so the profile shows
++// the game's name and icon with nothing of this project's registered anywhere. When Discord is not
++// running nothing happens; it is looked for again every few seconds, and when the game ends the
++// pipe closes and Discord clears the status by itself.
++//
++// The song: the game opens a song's chart (<name>.rbmid_ps4) only to play it, and the song's
++// <name>.songdta_ps4 beside it has the title at 36 and the artist at 292 (256 bytes each, UTF-8,
++// zero-terminated). Whether a song is on is the meta state's layout (InSong, quit_prompt.cpp).
++//
++// The launcher's switch: rb4_discord_presence (Settings > Game), on unless it is "false".
++
++#include <atomic>
++#include <chrono>
++#include <cstdio>
++#include <cstring>
++#include <ctime>
++#include <filesystem>
++#include <mutex>
++#include <string>
++#include <vector>
++
++#include <windows.h>
++
++#include "sysv.h"
++#include "log.h"
++#include "options.h"
++
++namespace rb4 {
++
++bool InSong();  // quit_prompt.cpp: the song screen is up
++bool OnMainMenuQuiet();  // quit_prompt.cpp: the main menu is up
++
++namespace {
++
++constexpr const char* kApplicationId = "1440140168727101470";  // Discord's "Rock Band 4"
++
++std::mutex g_song_mutex;
++std::string g_song_title, g_song_artist;  // the song whose chart the game opened last
++
++// JSON's string: quotes and backslashes escaped, control characters as \u00XX.
++std::string Json(const std::string& text) {
++    std::string out = "\"";
++    for (const unsigned char c : text) {
++        if (c == '"' || c == '\\') {
++            out += '\\';
++            out += char(c);
++        } else if (c < 0x20) {
++            char escaped[8];
++            std::snprintf(escaped, sizeof(escaped), "\\u%04x", c);
++            out += escaped;
++        } else {
++            out += char(c);
++        }
++    }
++    return out + "\"";
++}
++
++// Discord takes 2 to 128 characters for details and state; longer text is cut at a character's start.
++std::string Fit(std::string text) {
++    if (text.size() > 120) {
++        size_t cut = 120;
++        while (cut > 0 && (static_cast<unsigned char>(text[cut]) & 0xC0) == 0x80) --cut;
++        text.resize(cut);
++        text += "...";
++    }
++    while (text.size() < 2) text += ' ';
++    return text;
++}
++
++class Pipe {
++public:
++    ~Pipe() { Close(); }
++
++    bool Connected() const { return handle_ != INVALID_HANDLE_VALUE; }
++
++    // Discord's pipe and the handshake; false when Discord is not running (or did not answer).
++    bool Connect() {
++        for (int i = 0; i < 10 && !Connected(); ++i) {
++            const std::wstring name = L"\\\\.\\pipe\\discord-ipc-" + std::to_wstring(i);
++            handle_ = CreateFileW(name.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr,
++                                  OPEN_EXISTING, 0, nullptr);
++        }
++        if (!Connected()) return false;
++        const std::string hello =
++            std::string("{\"v\":1,\"client_id\":") + Json(kApplicationId) + "}";
++        u32 opcode = 0;
++        std::string answer;
++        if (!Write(0, hello) || !ReadFrame(opcode, answer) || opcode != 1 ||
++            answer.find("\"READY\"") == std::string::npos) {
++            Log("discord: the handshake failed (opcode %u: %.200s)", opcode, answer.c_str());
++            Close();
++            return false;
++        }
++        Log("discord: connected");
++        return true;
++    }
++
++    bool Write(u32 opcode, const std::string& json) {
++        std::vector<char> frame(8 + json.size());
++        const u32 length = u32(json.size());
++        std::memcpy(frame.data(), &opcode, 4);
++        std::memcpy(frame.data() + 4, &length, 4);
++        std::memcpy(frame.data() + 8, json.data(), json.size());
++        DWORD done = 0;
++        if (!WriteFile(handle_, frame.data(), DWORD(frame.size()), &done, nullptr) ||
++            done != frame.size()) {
++            Close();
++            return false;
++        }
++        return true;
++    }
++
++    // Reads what Discord sent back without waiting, so the pipe never fills; false once it closed.
++    bool Drain() {
++        for (;;) {
++            DWORD available = 0;
++            if (!PeekNamedPipe(handle_, nullptr, 0, nullptr, &available, nullptr)) {
++                Close();  // Discord quit
++                return false;
++            }
++            if (available < 8) break;
++            u32 opcode = 0;
++            std::string answer;
++            if (!ReadFrame(opcode, answer)) return false;
++            if (opcode == 2) {  // CLOSE: Discord refused or is shutting down
++                Log("discord: closed by Discord (%.200s)", answer.c_str());
++                Close();
++                return false;
++            }
++            if (answer.find("\"ERROR\"") != std::string::npos) {
++                Log("discord: %.300s", answer.c_str());
++            }
++        }
++        return Connected();
++    }
++
++    void Close() {
++        if (Connected()) CloseHandle(handle_);
++        handle_ = INVALID_HANDLE_VALUE;
++    }
++
++private:
++    bool ReadExactly(void* buffer, DWORD size) {
++        char* at = static_cast<char*>(buffer);
++        while (size > 0) {
++            DWORD done = 0;
++            if (!ReadFile(handle_, at, size, &done, nullptr) || done == 0) {
++                Close();
++                return false;
++            }
++            at += done;
++            size -= done;
++        }
++        return true;
++    }
++
++    bool ReadFrame(u32& opcode, std::string& json) {
++        u32 header[2] = {};
++        if (!ReadExactly(header, sizeof(header))) return false;
++        opcode = header[0];
++        if (header[1] > (1u << 20)) {
++            Close();
++            return false;
++        }
++        json.resize(header[1]);
++        return header[1] == 0 || ReadExactly(json.data(), header[1]);
++    }
++
++    HANDLE handle_ = INVALID_HANDLE_VALUE;
++};
++
++// What the profile shows; the command is sent only when this changes.
++struct Activity {
++    std::string details, state;
++    s64 start = 0;
++    bool operator==(const Activity&) const = default;
++};
++
++s64 Now() {
++    return std::chrono::duration_cast<std::chrono::seconds>(
++               std::chrono::system_clock::now().time_since_epoch())
++        .count();
++}
++
++DWORD WINAPI PresenceThread(void*) {
++    Pipe pipe;
++    Activity shown;
++    bool sent = false;
++    bool was_in_song = false;
++    const s64 game_start = Now();
++    s64 song_start = 0;
++    u32 nonce = 0;
++    int wait_connect = 0;
++    for (;;) {
++        const bool in_song = InSong();
++        if (in_song && !was_in_song) song_start = Now();
++        was_in_song = in_song;
++
++        Activity activity;
++        if (in_song) {
++            std::lock_guard lock(g_song_mutex);
++            activity.details = g_song_title.empty() ? "Playing a song" : Fit(g_song_title);
++            activity.state = g_song_artist.empty() ? "" : Fit("by " + g_song_artist);
++            activity.start = song_start;
++        } else {
++            activity.details = OnMainMenuQuiet() ? "Main menu" : "In the menus";
++            activity.start = game_start;
++        }
++
++        if (!pipe.Connected()) {
++            sent = false;
++            if (wait_connect-- <= 0) {
++                wait_connect = 7;  // about every 15 seconds while Discord is not there
++                pipe.Connect();
++            }
++        }
++        if (pipe.Connected() && pipe.Drain() && (!sent || !(activity == shown))) {
++            std::string json = "{\"cmd\":\"SET_ACTIVITY\",\"args\":{\"pid\":" +
++                               std::to_string(GetCurrentProcessId()) + ",\"activity\":{";
++            json += "\"details\":" + Json(activity.details);
++            if (!activity.state.empty()) json += ",\"state\":" + Json(activity.state);
++            json += ",\"timestamps\":{\"start\":" + std::to_string(activity.start) + "}";
++            json += "}},\"nonce\":\"" + std::to_string(++nonce) + "\"}";
++            if (pipe.Write(1, json)) {
++                shown = activity;
++                sent = true;
++            }
++        }
++        Sleep(2000);
++    }
++    return 0;
++}
++
++// A zero-terminated string of at most `size` bytes at `offset`; "" when the file is shorter.
++std::string FixedString(const std::vector<char>& data, size_t offset, size_t size) {
++    if (data.size() < offset + size) return {};
++    const char* start = data.data() + offset;
++    return std::string(start, strnlen(start, size));
++}
++
++}  // namespace
++
++// lib_files.cpp, for each file the game opens: a song's chart names the song it is about to play.
++void DiscordNoteFile(const std::filesystem::path& host) {
++    if (host.extension() != L".rbmid_ps4") return;
++    std::filesystem::path songdta = host;
++    songdta.replace_extension(L".songdta_ps4");
++    std::vector<char> data;
++    if (FILE* f = _wfopen(songdta.c_str(), L"rb")) {
++        data.resize(1024);
++        data.resize(std::fread(data.data(), 1, data.size(), f));
++        std::fclose(f);
++    }
++    std::string title = FixedString(data, 36, 256);
++    std::string artist = FixedString(data, 292, 256);
++    if (title.empty()) {
++        const std::u8string stem = host.stem().u8string();
++        title.assign(stem.begin(), stem.end());  // the song's folder name, at least
++    }
++    std::lock_guard lock(g_song_mutex);
++    if (title != g_song_title) Log("discord: song \"%s\" by \"%s\"", title.c_str(), artist.c_str());
++    g_song_title = std::move(title);
++    g_song_artist = std::move(artist);
++}
++
++void RegisterDiscordPresence() {
++    if (Option("rb4_discord_presence") == "false") {
++        Log("discord: rich presence is off (the launcher's Settings > Game)");
++        return;
++    }
++    HANDLE thread = CreateThread(nullptr, 0, PresenceThread, nullptr, 0, nullptr);
++    if (thread) {
++        SetThreadDescription(thread, L"Discord presence");
++        CloseHandle(thread);
++    }
++}
++
++}  // namespace rb4
+diff --git a/src/rb4native/host/lib_files.cpp b/src/rb4native/host/lib_files.cpp
+index 1e144dda..e3ef2999 100644
+--- a/src/rb4native/host/lib_files.cpp
++++ b/src/rb4native/host/lib_files.cpp
+@@ -25,6 +25,8 @@ namespace fs = std::filesystem;
+ 
+ namespace rb4 {
+ 
++void DiscordNoteFile(const std::filesystem::path& host);  // discord_presence.cpp: a song about to play
++
+ // Set by main: the folder /app0 is (the installed game), and where the writable ones live.
+ fs::path g_app0;
+ fs::path g_data_root;
+@@ -164,6 +166,7 @@ s32 Open(const char* guest_path, s32 flags, s32 mode) {
+                                    disposition, FILE_ATTRIBUTE_NORMAL, nullptr);
+         if (file->handle == INVALID_HANDLE_VALUE) return -ErrnoFromWin32(GetLastError());
+         file->append = flags & O_APPEND;
++        if (access == 0) DiscordNoteFile(host);  // read only
+     }
+     std::lock_guard lock(g_mutex);
+     const s32 fd = g_next_fd++;
+diff --git a/src/rb4native/host/quit_prompt.cpp b/src/rb4native/host/quit_prompt.cpp
+index f8a1097e..eb796e60 100644
+--- a/src/rb4native/host/quit_prompt.cpp
++++ b/src/rb4native/host/quit_prompt.cpp
+@@ -92,6 +92,13 @@ void Quit() {
+ 
+ }  // namespace
+ 
++// The main menu (kLayoutMainMenu) without a word in the log (the Discord status asks every 2 s).
++bool OnMainMenuQuiet() {
++    s32 current = 0, pending = 0;
++    return ReadLayouts(current, pending, nullptr) && current == kLayoutMainMenu &&
++           (pending == -1 || pending == kLayoutMainMenu);
++}
++
+ // The song screen (kLayoutGame, 3): its layout current, none other pending.
+ bool InSong() {
+     constexpr int kLayoutGame = 3;
+diff --git a/src/rb4native/host/runtime.cpp b/src/rb4native/host/runtime.cpp
+index 822b309e..f1ff40b9 100644
+--- a/src/rb4native/host/runtime.cpp
++++ b/src/rb4native/host/runtime.cpp
+@@ -39,6 +39,7 @@ void RegisterTrophies();
+ void RegisterAudio();
+ void RegisterQuitPrompt();
+ void RegisterPad();
++void RegisterDiscordPresence();
+ 
+ void RegisterAllImports() {
+     RegisterKernel();
+@@ -51,6 +52,7 @@ void RegisterAllImports() {
+     RegisterAudio();
+     RegisterQuitPrompt();
+     RegisterPad();
++    RegisterDiscordPresence();
+ }
+ 
+ std::vector<LoadedModule>& Modules() {
+-- 
+2.43.0
+

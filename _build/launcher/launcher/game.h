@@ -101,7 +101,11 @@ inline constexpr const char* kAspectRatioCvar = "rb4_aspect_ratio";
 inline constexpr std::array<Language, 0> kLanguages{};
 
 // No switches or choices of the game's own yet, and no mod packs.
-inline constexpr std::array<Toggle, 0> kToggles{};
+// Settings > Game: the Discord status (rb4_discord_presence, read by RB4Native.exe: "Playing Rock Band 4" with the
+// menu or the song on the player's Discord profile).
+inline constexpr std::array<Toggle, 1> kToggles{{
+    {.cvar = "rb4_discord_presence", .default_value = true, .group = ToggleGroup::kGame},
+}};
 inline constexpr bool kHasModPacks = false;
 // The Convert tab: Clone Hero songs made into Rock Band 4 add-on folders by the LibForge fork's ForgeTool
 // (forgetool\ next to the launcher; convert.h).
@@ -170,7 +174,13 @@ inline constexpr const char* kKeyboardTapTarget = "";
 inline constexpr bool kHasWhammy = true;
 // Rock Band 4 has no walking or camera: the keyboard page lists only its functions, not the other Xbox controls.
 inline constexpr bool kKeyboardOtherControls = false;
-inline constexpr bool kHasMicrophones = false;
+// Singing: the Controls tab's microphone (page_microphone.cpp): the PC's recording device the game's first singer
+// hears, its channel and gain (usb_microphone_1, _channel, _gain; usb_microphone_2 for the second singer, set only in
+// the options file). The game reads them (src/rb4/launcher_mode.cpp) for its microphones.
+inline constexpr bool kHasMicrophones = true;
+// Who sings is each player's instrument (Vocals, the Players rows), not a controller's part as in the other games:
+// no part rows.
+inline constexpr bool kMicrophoneParts = false;
 inline constexpr int kMicrophoneGainDefault = 0;
 inline constexpr bool kHasOnline = false;
 

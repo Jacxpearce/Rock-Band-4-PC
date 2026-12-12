@@ -1551,7 +1551,9 @@ void App::ControlsPage(const ImRect& rect) {
     // taken.
     constexpr Type kHint{Font::kRegular, 14};
     bool notice = !pad && !microphone && std::chrono::steady_clock::now() < notice_until_;
-    std::string hint = microphone ? SingersText() : pad ? t_.mapping_select_hint : t_.mapping_select_key_hint;
+    std::string hint = microphone ? (game::kMicrophoneParts ? SingersText() : std::string(t_.microphone_singers_players))
+                       : pad      ? t_.mapping_select_hint
+                                  : t_.mapping_select_key_hint;
     if (game::kHasMicrophones && pad && pad->kind != SDL_JOYSTICK_TYPE_GUITAR &&
         pad->kind != SDL_JOYSTICK_TYPE_DRUM_KIT && Sings(PadKey(pad->id))) {
       // The singer's controller has nothing to assign: the microphone it sings with.
@@ -1568,7 +1570,8 @@ void App::ControlsPage(const ImRect& rect) {
     ImVec2 origin = ImGui::GetCursorScreenPos();
     float rows_width = map_right - map_left;
     float height = microphone ? MicRows(origin, rows_width)
-                   : pad      ? PadRows(origin, rows_width, pad->id, pad->type, pad->kind, game::kHasMicrophones)
+                   : pad      ? PadRows(origin, rows_width, pad->id, pad->type, pad->kind,
+                                        game::kHasMicrophones && game::kMicrophoneParts)
                               : KeyRows(origin, rows_width);
     ImGui::SetCursorScreenPos(origin);
     ImGui::Dummy(ImVec2(rows_width, height));
@@ -1614,7 +1617,8 @@ void App::ControlsPage(const ImRect& rect) {
     } else if (singer) {
       tips = {t_.help_tip_part};
     } else if (pad) {
-      if ((game::kHasMicrophones || game::kHasDrums) && !guitar && kind != SDL_JOYSTICK_TYPE_DRUM_KIT) {
+      if (((game::kHasMicrophones && game::kMicrophoneParts) || game::kHasDrums) && !guitar &&
+          kind != SDL_JOYSTICK_TYPE_DRUM_KIT) {
         tips.push_back(t_.help_tip_part);
       }
       if (game::kHasDrums && drums) tips.push_back(t_.help_tip_drum_kit);
@@ -1629,7 +1633,7 @@ void App::ControlsPage(const ImRect& rect) {
       tips.push_back(t_.help_tip_this_controller);
       tips.push_back(t_.help_tip_fixed);
     } else {
-      if (game::kHasMicrophones || game::kHasDrums) tips.push_back(t_.help_tip_part);
+      if ((game::kHasMicrophones && game::kMicrophoneParts) || game::kHasDrums) tips.push_back(t_.help_tip_part);
       if (KeyboardDrums(settings_.o)) tips.push_back(t_.help_tip_drum_kit);
       tips.push_back(t_.mnk_hint);
       // Its play style (launcher 3.33, game::kHasGh3PadLayout): what each does; the strum switch only as a guitar.

@@ -848,7 +848,10 @@ Options OptionsFromConfig(const Config& c, unsigned primary_dpi) {
   if (game::kHasMicrophones) {
     for (int i = 0; i < 2; ++i) {
       std::string n = std::to_string(i + 1);
-      o.microphones[size_t(i)] = GetEscapedString(c, "usb_microphone_" + n);
+      // Not set yet: the system's microphone for the first singer, as the game had before it could be chosen.
+      o.microphones[size_t(i)] = c.find("usb_microphone_" + n) != c.end() ? GetEscapedString(c, "usb_microphone_" + n)
+                                 : i == 0                                ? std::string(kSystemMicrophone)
+                                                                         : std::string();
       o.microphone_channels[size_t(i)] = std::clamp(GetInt(c, "usb_microphone_" + n + "_channel", 0), 0, 8);
       o.microphone_gains[size_t(i)] = int(std::lround(
           std::clamp(GetDouble(c, "usb_microphone_" + n + "_gain", game::kMicrophoneGainDefault), -40.0, 20.0)));

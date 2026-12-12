@@ -490,7 +490,7 @@ float App::KeyRows(ImVec2 origin, float width) {
     switch_row("##tap", own.keyboard_tap_title, &o.keyboard_tap);
   }
   // What the keyboard's controller plays (page_microphone.cpp): the instrument, drums or the vocals; drums' kit.
-  if (game::kHasMicrophones || game::kHasDrums) {
+  if ((game::kHasMicrophones && game::kMicrophoneParts) || game::kHasDrums) {
     y += PartRow(ImVec2(origin.x, y), width, kKeyboardKey);
   }
   if (drums) {

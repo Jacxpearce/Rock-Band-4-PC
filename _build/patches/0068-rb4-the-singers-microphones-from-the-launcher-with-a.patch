@@ -1,0 +1,293 @@
+From ed7a9de6ba84cc0e3a011b938ddd2089132bc58d Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Thu, 10 Dec 2026 21:51:09 -0500
+Subject: [PATCH] rb4: the singers' microphones from the launcher, with a
+ channel and gain
+
+The launcher's Controls tab now has the microphone (usb_microphone_1, and
+usb_microphone_2 in the options file): the PC's recording device the
+first singer hears ("default" the system's, empty none), one channel of it
+(an audio interface's input; 0 mixes them as before) and a gain in dB.
+The launcher mode puts the devices in the emulator's microphone list, in
+the singers' order Input::Instruments::GetMicrophone already gives, and
+their channel and gain beside them (SetMicrophoneTuning).
+
+sceAudioInOpen gives the port the channel and gain of its singer's
+microphone. The SDL backend opens a device whose one channel is heard
+with all of its channels and keeps that one in each of the port's, and
+applies the gain (clamped) to what it reads.
+
+Without usb_microphone_1 in the options, the emulator's own list stays.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Jnri5zWEn2N7sPHcLwG3Bc
+---
+ src/core/libraries/audio/audioin.cpp      |  5 ++
+ src/core/libraries/audio/audioin.h        |  3 ++
+ src/core/libraries/audio/sdl_audio_in.cpp | 60 ++++++++++++++++++++++-
+ src/input/instruments.cpp                 | 25 +++++++++-
+ src/input/instruments.h                   | 10 ++++
+ src/rb4/launcher_mode.cpp                 | 26 ++++++++++
+ 6 files changed, 126 insertions(+), 3 deletions(-)
+
+diff --git a/src/core/libraries/audio/audioin.cpp b/src/core/libraries/audio/audioin.cpp
+index eab4f3db..1079097d 100644
+--- a/src/core/libraries/audio/audioin.cpp
++++ b/src/core/libraries/audio/audioin.cpp
+@@ -1,6 +1,7 @@
+ // SPDX-FileCopyrightText: Copyright 2024 shadPS4 Emulator Project
+ // SPDX-License-Identifier: GPL-2.0-or-later
+ 
++#include <cmath>
+ #include <shared_mutex>
+ #include <fmt/format.h>
+ #include "audioin_backend.h"
+@@ -91,8 +92,10 @@ int PS4_SYSV_ABI sceAudioInOpen(Libraries::UserService::OrbisUserServiceUserId u
+     // Games such as Rock Band 4 open a microphone for every user and stop using microphones when
+     // any of them fails, so every user gets one, silent when none is left.
+     std::string device;
++    Input::Instruments::MicrophoneTuning tuning{};
+     if (const auto user = UserManagement.GetUserByID(userId)) {
+         device = Input::Instruments::GetMicrophone(user->player_index);
++        tuning = Input::Instruments::GetMicrophoneTuning(user->player_index);
+     }
+ 
+     std::unique_lock lock{port_allocation_mutex};
+@@ -114,6 +117,8 @@ int PS4_SYSV_ABI sceAudioInOpen(Libraries::UserService::OrbisUserServiceUserId u
+         port->samples_num = len;
+         port->freq = freq;
+         port->device = std::move(device);
++        port->pick_channel = tuning.channel;
++        port->gain = std::pow(10.0f, static_cast<float>(tuning.gain_db) / 20.0f);
+ 
+         // Determine channel count and sample size based on format
+         switch (format) {
+diff --git a/src/core/libraries/audio/audioin.h b/src/core/libraries/audio/audioin.h
+index 34b91199..b9ae0724 100644
+--- a/src/core/libraries/audio/audioin.h
++++ b/src/core/libraries/audio/audioin.h
+@@ -40,6 +40,9 @@ struct PortIn {
+     u32 sample_size = 0;
+     // Microphone device name, empty for the globally configured one.
+     std::string device;
++    // The device's channel heard (1-based; 0 mixes them as the device gives them), and the gain.
++    int pick_channel = 0;
++    float gain = 1.0f;
+ };
+ 
+ int PS4_SYSV_ABI sceAudioInChangeAppModuleState();
+diff --git a/src/core/libraries/audio/sdl_audio_in.cpp b/src/core/libraries/audio/sdl_audio_in.cpp
+index dd326fbc..8e1a2896 100644
+--- a/src/core/libraries/audio/sdl_audio_in.cpp
++++ b/src/core/libraries/audio/sdl_audio_in.cpp
+@@ -4,6 +4,7 @@
+ #include <charconv>
+ #include <cstring>
+ #include <optional>
++#include <vector>
+ #include <SDL3/SDL.h>
+ #include <common/logging/log.h>
+ #include <common/string_util.h>
+@@ -74,6 +75,19 @@ public:
+         }
+ 
+         if (!nullDevice) {
++            // One channel of the device (an audio interface's input): the stream takes all of the
++            // device's channels, and Read keeps that one.
++            if (port.pick_channel > 0) {
++                SDL_AudioSpec device_spec{};
++                int frames = 0;
++                if (SDL_GetAudioDeviceFormat(devId, &device_spec, &frames) &&
++                    port.pick_channel <= device_spec.channels) {
++                    device_channels = device_spec.channels;
++                    fmt.channels = device_channels;
++                    LOG_INFO(Lib_AudioIn, "Audio input: channel {} of {}", port.pick_channel,
++                             device_channels);
++                }
++            }
+             stream = SDL_OpenAudioDeviceStream(devId, &fmt, nullptr, nullptr);
+             if (stream) {
+                 if (SDL_ResumeAudioStreamDevice(stream)) {
+@@ -117,13 +131,19 @@ public:
+         if (stream) {
+             // Read from actual audio device
+             int attempts = 0;
+-            while (SDL_GetAudioStreamAvailable(stream) < bytesToRead) {
++            const int wanted = device_channels > 0
++                                   ? port.samples_num * port.sample_size * device_channels
++                                   : bytesToRead;
++            while (SDL_GetAudioStreamAvailable(stream) < wanted) {
+                 SDL_Delay(1);
+                 if (++attempts > 1000) {
+                     return 0;
+                 }
+             }
+ 
++            if (device_channels > 0) {
++                return ReadChannel(out_buffer);
++            }
+             const int bytesRead = SDL_GetAudioStreamData(stream, out_buffer, bytesToRead);
+             if (bytesRead < 0) {
+                 LOG_ERROR(Lib_AudioIn, "Audio input read error: {}", SDL_GetError());
+@@ -131,6 +151,7 @@ public:
+             }
+ 
+             const int framesRead = bytesRead / (port.sample_size * port.channels_num);
++            ApplyGain(static_cast<s16*>(out_buffer), framesRead * static_cast<int>(port.channels_num));
+             return framesRead;
+         } else if (internal_buffer) {
+             // Return silence from null device buffer
+@@ -156,7 +177,44 @@ public:
+     }
+ 
+ private:
++    // The device's frames, all its channels; the chosen one in each of the port's channels.
++    int ReadChannel(void* out_buffer) {
++        const size_t samples = size_t(port.samples_num) * size_t(device_channels);
++        if (device_buffer.size() < samples) {
++            device_buffer.resize(samples);
++        }
++        const int bytesRead = SDL_GetAudioStreamData(
++            stream, device_buffer.data(), static_cast<int>(samples * sizeof(s16)));
++        if (bytesRead < 0) {
++            LOG_ERROR(Lib_AudioIn, "Audio input read error: {}", SDL_GetError());
++            return 0;
++        }
++        const int frames = bytesRead / (static_cast<int>(sizeof(s16)) * device_channels);
++        s16* out = static_cast<s16*>(out_buffer);
++        const int channel = port.pick_channel - 1;
++        for (int f = 0; f < frames; f++) {
++            const s16 sample = device_buffer[size_t(f) * size_t(device_channels) + size_t(channel)];
++            for (u32 c = 0; c < port.channels_num; c++) {
++                out[size_t(f) * port.channels_num + c] = sample;
++            }
++        }
++        ApplyGain(out, frames * static_cast<int>(port.channels_num));
++        return frames;
++    }
++
++    void ApplyGain(s16* samples, int count) const {
++        if (port.gain == 1.0f) {
++            return;
++        }
++        for (int i = 0; i < count; i++) {
++            const float v = static_cast<float>(samples[i]) * port.gain;
++            samples[i] = static_cast<s16>(v > 32767.0f ? 32767.0f : v < -32768.0f ? -32768.0f : v);
++        }
++    }
++
+     const PortIn& port;
++    int device_channels = 0;  // when one channel of the device is heard: the device's count
++    std::vector<s16> device_buffer;
+     SDL_AudioStream* stream = nullptr;
+     void* internal_buffer = nullptr;
+     bool nullDevice = false;
+diff --git a/src/input/instruments.cpp b/src/input/instruments.cpp
+index 43fead28..b4724a4f 100644
+--- a/src/input/instruments.cpp
++++ b/src/input/instruments.cpp
+@@ -258,8 +258,12 @@ void Apply(s32 player, SDL_Gamepad* gamepad, OrbisPadData& data) {
+     }
+ }
+ 
+-std::string GetMicrophone(s32 player) {
+-    // Players without an instrument come first, as they are the ones who can sing.
++namespace {
++std::array<MicrophoneTuning, 4> g_microphone_tuning{};
++
++// The microphone slot of a player: the logged in players in order, those without an instrument
++// first, as they are the ones who can sing.
++size_t MicrophoneSlot(s32 player) {
+     const auto order = [](s32 index) {
+         return std::pair{GetDeviceClass(index) != OrbisPadDeviceClass::Standard, index};
+     };
+@@ -270,6 +274,23 @@ std::string GetMicrophone(s32 player) {
+             slot++;
+         }
+     }
++    return slot;
++}
++} // namespace
++
++void SetMicrophoneTuning(size_t slot, MicrophoneTuning tuning) {
++    if (slot < g_microphone_tuning.size()) {
++        g_microphone_tuning[slot] = tuning;
++    }
++}
++
++MicrophoneTuning GetMicrophoneTuning(s32 player) {
++    const size_t slot = MicrophoneSlot(player);
++    return slot < g_microphone_tuning.size() ? g_microphone_tuning[slot] : MicrophoneTuning{};
++}
++
++std::string GetMicrophone(s32 player) {
++    const size_t slot = MicrophoneSlot(player);
+     const auto mics = EmulatorSettings.GetMics();
+     if (slot >= mics.size() || mics[slot].empty()) {
+         return "None";
+diff --git a/src/input/instruments.h b/src/input/instruments.h
+index 23e43dfd..19fb767e 100644
+--- a/src/input/instruments.h
++++ b/src/input/instruments.h
+@@ -33,4 +33,14 @@ void Apply(s32 player, SDL_Gamepad* gamepad, Libraries::Pad::OrbisPadData& data)
+ // those without an instrument first, and a silent one when none is left.
+ std::string GetMicrophone(s32 player);
+ 
++// How a microphone is heard: one channel of its device (1-based; 0 mixes them all, as the device
++// gives them) and a gain in dB. By the slot GetMicrophone gives (0 the first singer's).
++struct MicrophoneTuning {
++    int channel = 0;
++    int gain_db = 0;
++};
++void SetMicrophoneTuning(size_t slot, MicrophoneTuning tuning);
++// The tuning of the microphone GetMicrophone(player) names.
++MicrophoneTuning GetMicrophoneTuning(s32 player);
++
+ } // namespace Input::Instruments
+diff --git a/src/rb4/launcher_mode.cpp b/src/rb4/launcher_mode.cpp
+index 73ff62c7..9cf16d70 100644
+--- a/src/rb4/launcher_mode.cpp
++++ b/src/rb4/launcher_mode.cpp
+@@ -16,6 +16,7 @@
+ 
+ #include "common/logging/log.h"
+ #include "core/emulator_settings.h"
++#include "input/instruments.h"
+ #include "core/user_settings.h"
+ #include "rb4/game_image.h"
+ #include "rb4/native_hooks.h"
+@@ -387,6 +388,31 @@ void ApplyLauncherOptions() {
+         LOG_INFO(Loader, "rb4: {} MiB more direct memory for the render resolution {}x{}", mb,
+                  g_render_width, g_render_height);
+     }
++    // The singers' microphones (the launcher's Controls tab): usb_microphone_1 the first singer's
++    // recording device, _2 the second's ("default" the system's, empty none), each with the
++    // channel heard (0 all) and a gain in dB. Without them the emulator's own list stays.
++    if (const auto* first = get("usb_microphone_1")) {
++        auto mics = EmulatorSettings.GetMics();
++        mics.resize(std::max<size_t>(mics.size(), 3));
++        for (int i = 0; i < 2; ++i) {
++            const std::string n = std::to_string(i + 1);
++            const auto* device = i == 0 ? first : get(("usb_microphone_" + n).c_str());
++            std::string name;  // the launcher writes it with \\ before a \\ or a quote
++            for (size_t c = 0; device && c < device->size(); ++c) {
++                if ((*device)[c] == '\\' && c + 1 < device->size()) ++c;
++                name += (*device)[c];
++            }
++            mics[size_t(i)] = name == "default" ? "Default Device" : name;
++            const auto* channel = get(("usb_microphone_" + n + "_channel").c_str());
++            const auto* gain = get(("usb_microphone_" + n + "_gain").c_str());
++            Input::Instruments::SetMicrophoneTuning(
++                size_t(i), {.channel = channel ? std::max(0, std::atoi(channel->c_str())) : 0,
++                            .gain_db = gain ? std::clamp(std::atoi(gain->c_str()), -40, 20) : 0});
++            LOG_INFO(Loader, "rb4: singer {}'s microphone: {} (channel {}, {} dB)", i + 1,
++                     name.empty() ? "none" : name, channel ? *channel : "0", gain ? *gain : "0");
++        }
++        EmulatorSettings.SetMics(mics);
++    }
+     if (const auto* rate = get("rb4_frame_rate")) {
+         const int fps = std::atoi(rate->c_str());
+         if (fps >= 60 && fps <= 360) {
+-- 
+2.43.0
+

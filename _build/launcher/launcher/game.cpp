@@ -10,7 +10,9 @@ const GameTexts& GameTextsFor(uint32_t) {
   static const GameTexts kEnglish{
       .welcome_title = nullptr,
       .welcome_text = nullptr,
-      .toggles = {},
+      .toggles = {"Discord status", "Show the song you play on your Discord profile."},
+      .toggle_help = {"While Discord is open on this PC, your profile shows Playing Rock Band 4, with the main menu "
+                      "or the song you play (its title, artist and time). Off: Discord shows nothing from the game."},
       .choices = {"Player 1's instrument", "What the game sees player 1's controller as.",
                   "Player 2's instrument", "What the game sees player 2's controller as.",
                   "Player 3's instrument", "What the game sees player 3's controller as.",
@@ -22,8 +24,10 @@ const GameTexts& GameTextsFor(uint32_t) {
                   "Player 3's auto strum", "Playing guitar, the frets play notes without strumming.",
                   "Player 4's auto strum", "Playing guitar, the frets play notes without strumming."},
       .choice_help = {
-          "Guitar: a guitar the PC sees as a controller (an Xbox 360 guitar, or a CRKD in PC mode), its frets on "
-          "the face buttons, whammy and tilt read as the game expects. Drums: a drum kit read the same way.",
+          "Vocals: a controller as the game's own, for a player who sings (with the microphone chosen on the "
+          "Controls tab) or only uses the menus. Guitar: a guitar the PC sees as a controller (an Xbox 360 guitar, "
+          "or a CRKD in PC mode), its frets on the face buttons, whammy and tilt read as the game expects. Drums: a "
+          "drum kit read the same way.",
           nullptr, nullptr, nullptr,
           "The game draws its picture at this size, and the window shows it scaled to fit. Higher looks sharper and "
           "needs a faster graphics card and more video memory; lower is faster. 1920x1080 is what the PS4 draws. On "
@@ -35,10 +39,10 @@ const GameTexts& GameTextsFor(uint32_t) {
           "works). In the menus the frets work as always. For a player whose instrument is Guitar, on the keyboard "
           "or a controller.",
           nullptr, nullptr, nullptr},
-      .choice_values = {{{"Controller", "Guitar", "Drums"},
-                         {"Controller", "Guitar", "Drums"},
-                         {"Controller", "Guitar", "Drums"},
-                         {"Controller", "Guitar", "Drums"},
+      .choice_values = {{{"Vocals", "Guitar", "Drums"},
+                         {"Vocals", "Guitar", "Drums"},
+                         {"Vocals", "Guitar", "Drums"},
+                         {"Vocals", "Guitar", "Drums"},
                          {"1280 x 720", "1600 x 900", "1920 x 1080 (PS4)", "2560 x 1440", "3200 x 1800", "3840 x 2160"},
                          {"Automatic", "Xbox 360", "Xbox Series", "PlayStation 5", "Steam Deck", "Nintendo Switch"},
                          {"Off", "On"},

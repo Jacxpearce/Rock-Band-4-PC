@@ -598,6 +598,9 @@ struct Texts {
   const char* microphone_mono;
   const char* microphone_singers;  // %s: the controllers whose part is the vocals
   const char* microphone_no_singer;
+  // A game whose players say who sings (game::kMicrophoneParts false: Rock Band 4's Vocals instrument).
+  const char* microphone_singers_players =
+      "Players whose instrument is Vocals sing with it (Settings, Controls: Players).";
   const char* part;  // a controller's row: what it plays
   const char* part_instrument;  // game.cpp's word first
   const char* part_vocals;  // game.cpp's word first
