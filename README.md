@@ -5,7 +5,7 @@ Rock Band 4 for the PlayStation 4 (USA, CUSA02084, update 2.21), running on Wind
 > **The game is not included.** You need your own copy of Rock Band 4 for PS4, as a fake package, update 2.21 and any add-ons, or as a dump. This repository and its releases contain no game code, data, art or keys
 > the launcher extracts ans installs on your PC the first time it runs.
 
-**Latest version: 0.1.4**
+**Latest version: 0.1.5**
 
 ## 🎸 How it runs
 
@@ -139,10 +139,12 @@ with the time so far. It clones [mothership-q/shadPS4-rb4](https://github.com/mo
 launcher (`_build\launcher`, with its libraries in `_build\launcher\sdk`), and writes:
 
 - `RB4Recomp\`: the package (put your installed game there, or let the launcher install it)
-- `Releases\RB4Recomp-<version>-build<N>\` and a zip of it: the shareable release, with no game files. Attach the zip
-  to a GitHub release tagged with the version (for example `v0.1.4`) and launchers will offer it as an update.
+- `Releases\RB4PC-<version>\` and `RB4PC-<version>.zip`: the shareable release, with no game files. Attach the zip
+  to a GitHub release tagged with the version (for example `v0.1.5`) and launchers will offer it as an update.
 
-The version comes from `_build\launcher\res\version.h`. The first build takes 20 to 60 minutes. ForgeTool (the Convert
+Each build is the next version (0.1.5 → 0.1.6, 0.1.9 → 0.2.0): the build writes it to
+`_build\launcher\res\version.h` and the "Latest version" line above, and puts them back if it fails.
+The first build takes 20 to 60 minutes. ForgeTool (the Convert
 tab) is copied in when it has been built in `D:\LibForge-RE\LibForge`; without it, the build warns and the Convert tab
 has no converter. Logs: `_build\build.log`, `_build\launcher\launcher_build.log` and `_build\build_all.log`.
 

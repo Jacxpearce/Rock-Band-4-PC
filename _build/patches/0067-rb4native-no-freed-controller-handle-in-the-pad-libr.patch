@@ -1,0 +1,103 @@
+From 6b8a7aa0afebbc80b1f6164233bcb60c326d2fe6 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 11 Dec 2026 22:38:34 -0500
+Subject: [PATCH] rb4native: no freed controller handle in the pad library
+
+A player's crash 32 s in (fault in SDL_LockMutex reading address
+0xffffffffffffffff, a UTF-16 path where a mutex was, right after the
+game's first scePadResetLightBar): the SDL_Gamepad the pad library kept
+had been freed. SDL hands out one SDL_Gamepad per controller to all who
+open it, counting the opens, and the ImGui overlay's backend put the
+input's gamepad in its list without opening it, then closed every gamepad
+in that list when its list was made again: one close too many.
+
+The ImGui backend now opens the gamepad it lists. The pad library checks
+the handle it keeps against SDL's for that controller before each use
+(LiveGamepad), opens it again when SDL no longer has it open, and closes
+only a handle SDL still has.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Jnri5zWEn2N7sPHcLwG3Bc
+---
+ src/imgui/renderer/imgui_impl_sdl3.cpp |  8 +++++++-
+ src/rb4native/host/lib_pad.cpp         | 24 +++++++++++++++++++++---
+ 2 files changed, 28 insertions(+), 4 deletions(-)
+
+diff --git a/src/imgui/renderer/imgui_impl_sdl3.cpp b/src/imgui/renderer/imgui_impl_sdl3.cpp
+index 679aeb8c..41e9b6c5 100644
+--- a/src/imgui/renderer/imgui_impl_sdl3.cpp
++++ b/src/imgui/renderer/imgui_impl_sdl3.cpp
+@@ -742,7 +742,13 @@ static void UpdateGamepads() {
+     // Update list of gamepads to use
+     if (bd->want_update_gamepads_list && bd->gamepad_mode != ImGui_ImplSDL3_GamepadMode_Manual) {
+         if (SDLGamepad) {
+-            bd->gamepads.push_back(SDLGamepad);
++            // A reference of its own: CloseGamepads closes every gamepad in the list, and closing
++            // the input's one without having opened it freed it under the other users (RB4Native's
++            // pad library crashed on its next light bar change).
++            CloseGamepads();
++            if (SDL_Gamepad* own = SDL_OpenGamepad(SDL_GetGamepadID(SDLGamepad))) {
++                bd->gamepads.push_back(own);
++            }
+             bd->want_update_gamepads_list = false;
+         } else {
+             CloseGamepads();
+diff --git a/src/rb4native/host/lib_pad.cpp b/src/rb4native/host/lib_pad.cpp
+index 63d5465b..5137cc3a 100644
+--- a/src/rb4native/host/lib_pad.cpp
++++ b/src/rb4native/host/lib_pad.cpp
+@@ -100,6 +100,22 @@ std::string AssignedController(int player) {
+                                                        : std::string{};
+ }
+ 
++// A player's controller as SDL has it now. SDL hands out one SDL_Gamepad per controller to every
++// part that opens it (shadPS4's input, the ImGui overlay, this library), and another part closing it
++// once too often frees it under us: the pointer kept is checked against SDL's for the controller,
++// and the controller opened again when SDL no longer has it open.
++SDL_Gamepad* LiveGamepad(Player& p) {
++    if (!p.gamepad) return nullptr;
++    SDL_Gamepad* now = SDL_GetGamepadFromID(p.id);
++    if (now != p.gamepad) {
++        if (!now) now = SDL_OpenGamepad(p.id);
++        Log("input: a controller's handle was closed elsewhere; %s", now ? "opened again" : "gone");
++        p.gamepad = now;
++        if (!now) p = {};
++    }
++    return now;
++}
++
+ void ScanControllers() {
+     const auto now = std::chrono::steady_clock::now();
+     if (now - g_last_scan < std::chrono::milliseconds(250)) return;
+@@ -113,7 +129,9 @@ void ScanControllers() {
+         Player& p = g_players[size_t(i)];
+         if (p.gamepad && std::find(connected.begin(), connected.end(), p.id) == connected.end()) {
+             Log("input: player %d's controller is gone", i + 1);
+-            SDL_CloseGamepad(p.gamepad);
++            if (SDL_Gamepad* still = SDL_GetGamepadFromID(p.id); still == p.gamepad) {
++                SDL_CloseGamepad(still);
++            }
+             p = {};
+         }
+     }
+@@ -483,7 +501,7 @@ void ReadController(int player, OrbisPadData& data) {
+     data.timestamp = u64(std::chrono::duration_cast<std::chrono::microseconds>(
+                              std::chrono::steady_clock::now().time_since_epoch())
+                              .count());
+-    SDL_Gamepad* pad = g_players[size_t(player - 1)].gamepad;
++    SDL_Gamepad* pad = LiveGamepad(g_players[size_t(player - 1)]);
+     if (pad) {
+         auto button = [pad](SDL_GamepadButton b) { return Rb4::Remap::Button(pad, b); };
+         u32 b = 0;
+@@ -665,7 +683,7 @@ SYSV s32 scePadDeviceClassGetExtendedInformation(s32 handle,
+ 
+ SDL_Gamepad* GamepadOf(s32 handle) {
+     const Handle* h = FindHandle(handle);
+-    return h && h->player ? g_players[size_t(h->player - 1)].gamepad : nullptr;
++    return h && h->player ? LiveGamepad(g_players[size_t(h->player - 1)]) : nullptr;
+ }
+ 
+ SYSV s32 scePadSetLightBar(s32 handle, const OrbisPadLightBarParam* param) {
+-- 
+2.43.0
+

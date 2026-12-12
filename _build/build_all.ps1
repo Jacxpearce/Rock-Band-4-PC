@@ -4,8 +4,9 @@
 #   3. RB4Native.exe, compiled (its output is also in build.log)
 #   4. the launcher, compiled (also in launcher\launcher_build.log)
 #   5. the package folder ..\RB4Recomp
-#   6. the release: ..\Releases\RB4Recomp-<version>-build<N> and its zip (version: launcher\res\version.h;
-#      N counts the builds, build_number.txt)
+#   6. the release: ..\Releases\RB4PC-<version> and RB4PC-<version>.zip
+# Every build is a new version, one more than the last: 0.1.5 -> 0.1.6, 0.1.9 -> 0.2.0, 0.9.9 -> 1.0.0. It is written
+# to launcher\res\version.h and README.md's "Latest version" line before compiling, and put back if the build fails.
 # A summary goes to build_all.log. Double-click build_all.bat to run it, or run this file from PowerShell.
 #
 # No part of Rock Band 4 is built into anything here: the package is shared without the game. The launcher installs
@@ -47,6 +48,12 @@ function Finish([int]$Code, [string]$Text) {
     } else {
         Say ('FAILED: {0} ({1:hh\:mm\:ss})' -f $Text, $elapsed) 'Red'
     }
+    if ($Code -ne 0 -and $null -ne $VersionBefore) {
+        # A failed build is not a version: the files go back as they were, and the next build gets the same number.
+        [IO.File]::WriteAllText($VersionFile, $VersionBefore, $Utf8)
+        if ($null -ne $ReadmeBefore) { [IO.File]::WriteAllText($ReadmeFile, $ReadmeBefore, $Utf8) }
+        Say "the version is back to $VersionWas" 'Red'
+    }
     Add-Content -LiteralPath $AllLog -Value "finished $(Get-Date) exit code $Code"
     $Host.UI.RawUI.WindowTitle = if ($Code -eq 0) { 'Rock Band 4 PC: built' } else { 'Rock Band 4 PC: build FAILED' }
     if ($Host.Name -eq 'ConsoleHost') { Read-Host 'Press Enter to close' | Out-Null }
@@ -68,6 +75,31 @@ function Run([string]$Log, [string]$Exe, [string[]]$Arguments) {
         $ErrorActionPreference = $saved
     }
 }
+
+# --- The version: one more than the last build's ---
+$VersionFile = Join-Path $LauncherDir 'res\version.h'
+$ReadmeFile = [IO.Path]::GetFullPath((Join-Path $Root '..\README.md'))
+$Utf8 = New-Object System.Text.UTF8Encoding($false)
+$current = [IO.File]::ReadAllText($VersionFile)
+$match = [regex]::Match($current, 'RECOMP_VERSION_STR\s+"(\d+)\.(\d+)\.(\d+)"')
+if (-not $match.Success) { Finish 2 "no version (RECOMP_VERSION_STR \"x.y.z\") found in $VersionFile" }
+$VersionWas = '{0}.{1}.{2}' -f $match.Groups[1].Value, $match.Groups[2].Value, $match.Groups[3].Value
+$major = [int]$match.Groups[1].Value
+$minor = [int]$match.Groups[2].Value
+$patch = [int]$match.Groups[3].Value + 1
+if ($patch -gt 9) { $patch = 0; $minor++ }
+if ($minor -gt 9) { $minor = 0; $major++ }
+$version = "$major.$minor.$patch"
+$text = [regex]::Replace($current, '(#define\s+RECOMP_VERSION\s+)[^\r\n]*', "`${1}$major, $minor, $patch, 0")
+$text = [regex]::Replace($text, '(RECOMP_VERSION_STR\s+")[^"]*', "`${1}$version")
+$readme = if (Test-Path -LiteralPath $ReadmeFile) { [IO.File]::ReadAllText($ReadmeFile) } else { $null }
+$ReadmeBefore = $readme
+$VersionBefore = $current
+[IO.File]::WriteAllText($VersionFile, $text, $Utf8)
+if ($null -ne $readme) {
+    [IO.File]::WriteAllText($ReadmeFile, [regex]::Replace($readme, '\*\*Latest version: [^*\r\n]+\*\*', "**Latest version: $version**"), $Utf8)
+}
+Say "building version $version (the last was $VersionWas)" 'Cyan'
 
 # --- 1. Visual Studio's tools ---
 Step 1 'Finding Visual Studio and its Clang compiler'
@@ -221,15 +253,7 @@ Say "package written to $Out" 'Green'
 # --- 6. The release ---
 Step 6 'Writing the release folder and its zip'
 # The package as it is shared, without anything of an install (no game, RB4Game.dll, add-ons or user data).
-$version = '0.0.0'
-$versionLine = Select-String -LiteralPath (Join-Path $LauncherDir 'res\version.h') -Pattern 'RECOMP_VERSION_STR\s+"([^"]+)"'
-if ($versionLine) { $version = $versionLine.Matches[0].Groups[1].Value }
-$numberFile = Join-Path $Root 'build_number.txt'
-$number = 0
-if (Test-Path -LiteralPath $numberFile) { [int]::TryParse((Get-Content -LiteralPath $numberFile -TotalCount 1), [ref]$number) | Out-Null }
-$number++
-Set-Content -LiteralPath $numberFile -Value $number
-$name = "RB4Recomp-$version-build$number"
+$name = "RB4PC-$version"
 $Releases = [IO.Path]::GetFullPath((Join-Path $Root '..\Releases'))
 Folder $Releases | Out-Null
 $dist = Join-Path $Releases $name
@@ -256,4 +280,4 @@ Add-Type -AssemblyName System.IO.Compression.FileSystem
 [IO.Compression.ZipFile]::CreateFromDirectory($dist, $zip)
 Say "release written to $dist (and $name.zip)" 'Green'
 
-Finish 0 "Rock Band 4 PC $version (build $number) is built: ..\RB4Recomp to play, ..\Releases\$name.zip to share"
+Finish 0 "Rock Band 4 PC $version is built: ..\RB4Recomp to play, ..\Releases\$name.zip to share"
