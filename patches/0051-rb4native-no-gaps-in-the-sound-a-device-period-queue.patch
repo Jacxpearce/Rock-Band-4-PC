@@ -1,0 +1,131 @@
+From d42c0a330864152c6c0ceb225ae2f4062b4151e1 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Mon, 7 Dec 2026 16:02:10 -0500
+Subject: [PATCH] rb4native: no gaps in the sound (a device period queued too),
+ the quit prompt logs what it sees
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Jnri5zWEn2N7sPHcLwG3Bc
+---
+ src/rb4native/host/lib_audio.cpp   | 24 +++++++++++++++---------
+ src/rb4native/host/quit_prompt.cpp | 18 ++++++++++++++++--
+ 2 files changed, 31 insertions(+), 11 deletions(-)
+
+diff --git a/src/rb4native/host/lib_audio.cpp b/src/rb4native/host/lib_audio.cpp
+index 8f1e10f6..c2b54ce7 100644
+--- a/src/rb4native/host/lib_audio.cpp
++++ b/src/rb4native/host/lib_audio.cpp
+@@ -1,12 +1,11 @@
+ // libSceAudioOut: the game's sound (FMOD's mixer, the music and the menus) played on this PC's
+ // default output device through SDL. Each port the game opens is an SDL audio stream; every
+ // buffer the game outputs is converted to stereo floats (8-channel mixes folded down the way the
+-// PS4 does for a stereo TV) and queued, and the call returns once the device has played all but
+-// one buffer of it, which is how the PS4 paces the game's audio. Rock Band times its notes by this
+-// audio and plays the drums' hits through it, so the queue and the device's own buffer are kept
+-// as short as they go without gaps: rb4_audio_queue_ms (default 0: one buffer of the game's) and
+-// rb4_audio_device_frames (default 256) in rb4_options.toml can lengthen them if the sound
+-// crackles.
++// PS4 does for a stereo TV) and queued, and the call returns once no more than one buffer and one
++// device period are left, which is how the PS4 paces the game's audio. Rock Band plays the
++// drums' hits through it, so the queue is kept that short; rb4_audio_queue_ms (default 0) in
++// rb4_options.toml adds to it, rb4_audio_device_frames (default 256) asks the device for its
++// period (Windows' shared mode may keep its own, 480 frames).
+ 
+ #include <algorithm>
+ #include <array>
+@@ -64,6 +63,7 @@ struct Port {
+     s32 type = 0;
+     Format format{};
+     u32 frames = 0;  // per buffer
++    u32 device_frames = 480;  // what the device takes at a time
+     SDL_AudioStream* stream = nullptr;
+     std::vector<float> stereo;
+     std::array<s32, 8> volume{};
+@@ -161,7 +161,7 @@ u64 NowMicroseconds() {
+                    .count());
+ }
+ 
+-// Queues one buffer and waits until the device has played all but about 20 ms of what is queued.
++// Queues one buffer and waits until no more than one buffer and one device period are left.
+ s32 Output(Port& port, const void* data) {
+     std::lock_guard lock(port.output_mutex);
+     if (port.closing) return kNotOpened;
+@@ -171,7 +171,11 @@ s32 Output(Port& port, const void* data) {
+                                int(port.stereo.size() * sizeof(float)));
+         port.last_output_time = NowMicroseconds();
+     }
+-    const int limit = int(std::max(port.frames, g_queue_frames) * 2 * sizeof(float));
++    // Enough left for the device's next period and the game's next buffer: the device takes a
++    // whole period at a time (480 frames, 10 ms, in Windows' shared mode), and anything less
++    // than that queued when it asks is a gap in the sound.
++    const int limit =
++        int((port.frames + std::max(port.device_frames, 256u) + g_queue_frames) * 2 * sizeof(float));
+     while (!port.closing && SDL_GetAudioStreamQueued(port.stream) > limit) {
+         Sleep(1);
+     }
+@@ -232,12 +236,14 @@ SYSV s32 sceAudioOutOpen(s32 user, s32 type, s32 index, u32 length, u32 rate, u3
+     SDL_AudioSpec device_spec{};
+     int device_frames = 0;
+     SDL_GetAudioDeviceFormat(SDL_GetAudioStreamDevice(port->stream), &device_spec, &device_frames);
++    if (device_frames > 0) port->device_frames = u32(device_frames);
+     g_ports[size_t(id)] = port;
+     const s32 handle = (type << 16) | id | 0x20000000;
+     Log("audio: port %d open (type %d, %u frames, %u channels %s); device %d Hz, %d frames a "
+         "period, queue %u frames",
+         id, type, length, port->format.channels, port->format.is_float ? "float" : "16-bit",
+-        device_spec.freq, device_frames, std::max(length, g_queue_frames));
++        device_spec.freq, device_frames,
++        length + std::max(port->device_frames, 256u) + g_queue_frames);
+     return handle;
+ }
+ 
+diff --git a/src/rb4native/host/quit_prompt.cpp b/src/rb4native/host/quit_prompt.cpp
+index c1211336..00542541 100644
+--- a/src/rb4native/host/quit_prompt.cpp
++++ b/src/rb4native/host/quit_prompt.cpp
+@@ -37,19 +37,28 @@ std::mutex g_mutex;
+ std::map<s32, u32> g_previous;  // each pad's buttons at its last read
+ u32 g_hidden = 0;               // buttons kept from the game until they are let go
+ 
++// Logs what it found at each Circle press, so a wrong guess about the main menu shows in the log.
+ bool OnMainMenu() {
+     u64 base = 0;
+     for (const LoadedModule& m : Modules()) {
+         if (m.is_executable) base = m.base;
+     }
+-    if (!base) return false;
++    if (!base) {
++        Log("quit prompt: Circle, but the game's executable is not known");
++        return false;
++    }
+     const u8* state = reinterpret_cast<const u8*>(base + kMetaState);
+     u64 vtable = 0;
+     std::memcpy(&vtable, state, 8);
+-    if (vtable != base + kMetaStateVtable) return false;
++    if (vtable != base + kMetaStateVtable) {
++        Log("quit prompt: Circle, but theRBMetaState is not where expected (vtable %#llx, base %#llx)",
++            (unsigned long long)vtable, (unsigned long long)base);
++        return false;
++    }
+     s32 current = 0, pending = 0;
+     std::memcpy(&current, state + 0x18, 4);
+     std::memcpy(&pending, state + 0x1C, 4);
++    Log("quit prompt: Circle on layout %d (pending %d)", current, pending);
+     return current == kLayoutMainMenu && pending == kLayoutMainMenu;
+ }
+ 
+@@ -65,6 +74,11 @@ void Filter(s32 handle, PadData* data, s32 count) {
+     const u32 now = static_cast<u32>(data[count - 1].buttons);
+     u32& previous = g_previous[handle];
+     const u32 pressed = now & ~previous;
++    static bool logged_buttons = false;
++    if (pressed && !logged_buttons) {
++        logged_buttons = true;
++        Log("quit prompt: first buttons seen %#x (pad %d)", pressed, handle);
++    }
+     previous = now;
+     g_hidden &= now;  // a hidden button let go reaches the game again
+ 
+-- 
+2.43.0
+

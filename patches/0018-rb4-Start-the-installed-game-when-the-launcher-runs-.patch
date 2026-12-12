@@ -1,0 +1,244 @@
+From 59fa263401d97305c8c2a210eea26f849a7cc106 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 5 Dec 2026 15:23:30 -0500
+Subject: [PATCH] rb4: Start the installed game when the launcher runs the
+ emulator
+
+"Rock Band 4 Launcher.exe" (RecompLauncher) runs RB4Recomp.exe with no
+arguments, in its own folder, where its first run installed the game. With
+assets\eboot.bin beside the executable, no arguments now start that game
+instead of showing the CLI notice, and for that run only:
+
+- the add-on folder is addcont\ beside it (the Rivals Expansion Pack);
+- rb4_options.toml's display options apply: windowed, borderless or
+  exclusive full screen, the window size, and vsync (Fifo, or Immediate when
+  the launcher allows it).
+
+With a user\ folder beside it (the package has one), the emulator keeps its
+config, saves and shader cache there, apart from any other shadPS4 install.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Jnri5zWEn2N7sPHcLwG3Bc
+---
+ CMakeLists.txt            |   2 +
+ src/main.cpp              |  12 +++-
+ src/rb4/launcher_mode.cpp | 114 ++++++++++++++++++++++++++++++++++++++
+ src/rb4/launcher_mode.h   |  27 +++++++++
+ 4 files changed, 154 insertions(+), 1 deletion(-)
+ create mode 100644 src/rb4/launcher_mode.cpp
+ create mode 100644 src/rb4/launcher_mode.h
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 27b1ac2d..3646591e 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -1348,6 +1348,8 @@ add_executable(shadps4
+     src/rb4/pkg_keys.h
+     src/rb4/hooks.cpp
+     src/rb4/hooks.h
++    src/rb4/launcher_mode.cpp
++    src/rb4/launcher_mode.h
+     src/rb4/profiler.cpp
+     src/rb4/profiler.h
+     src/rb4/replacements/lookups.cpp
+diff --git a/src/main.cpp b/src/main.cpp
+index f4d71461..a29bdf6f 100644
+--- a/src/main.cpp
++++ b/src/main.cpp
+@@ -26,6 +26,7 @@
+ #include "emulator.h"
+ #include "imgui/big_picture/big_picture.h"
+ #include "rb4/game_install.h"
++#include "rb4/launcher_mode.h"
+ 
+ #ifdef _WIN32
+ #include <windows.h>
+@@ -117,8 +118,11 @@ int main(int argc, char* argv[]) {
+     // ---- Capture args after `--` verbatim ----
+     app.allow_extras();
+ 
++    // ---- Started by the launcher: no arguments, the installed game beside the executable ----
++    const std::optional<std::filesystem::path> launcher_game = Rb4::LauncherGame(argc);
++
+     // ---- No-args behavior ----
+-    if (argc == 1) {
++    if (argc == 1 && !launcher_game) {
+         SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_INFORMATION, "shadPS4",
+                                  "This is a CLI application. Please use the '-b' flag for Big "
+                                  "Picture mode, or QTLauncher for a standalone GUI:\n"
+@@ -167,6 +171,9 @@ int main(int argc, char* argv[]) {
+     // Load configurations
+     EmulatorSettings.Load();
+     UserSettings.Load();
++    if (launcher_game) {
++        Rb4::ApplyLauncherOptions();
++    }
+ 
+     if (bigPicture) {
+         BigPictureMode::Launch(argv[0], sameProcess);
+@@ -188,6 +195,9 @@ int main(int argc, char* argv[]) {
+         return 0;
+     }
+ 
++    if (!gamePath.has_value() && launcher_game) {
++        gamePath = launcher_game->string();
++    }
+     if (!gamePath.has_value()) {
+         if (!gameArgs.empty()) {
+             gamePath = gameArgs.front();
+diff --git a/src/rb4/launcher_mode.cpp b/src/rb4/launcher_mode.cpp
+new file mode 100644
+index 00000000..ab9d2fc7
+--- /dev/null
++++ b/src/rb4/launcher_mode.cpp
+@@ -0,0 +1,114 @@
++// SPDX-FileCopyrightText: Copyright 2026 shadPS4 Emulator Project
++// SPDX-License-Identifier: GPL-2.0-or-later
++
++#include "rb4/launcher_mode.h"
++
++#include <fstream>
++#include <string>
++#include <unordered_map>
++
++#include "common/logging/log.h"
++#include "core/emulator_settings.h"
++
++#ifdef _WIN32
++#include <windows.h>
++#endif
++
++namespace Rb4 {
++
++namespace {
++
++std::filesystem::path ExecutableFolder() {
++#ifdef _WIN32
++    std::wstring buffer(32768, L'\0');
++    const DWORD length = GetModuleFileNameW(nullptr, buffer.data(), DWORD(buffer.size()));
++    buffer.resize(length);
++    return std::filesystem::path(buffer).parent_path();
++#else
++    std::error_code ec;
++    return std::filesystem::read_symlink("/proc/self/exe", ec).parent_path();
++#endif
++}
++
++// rb4_options.toml's `key = value` lines (the launcher writes no tables or arrays for these keys).
++std::unordered_map<std::string, std::string> ReadOptions(const std::filesystem::path& path) {
++    std::unordered_map<std::string, std::string> options;
++    std::ifstream file(path);
++    std::string line;
++    const auto trim = [](std::string s) {
++        const auto first = s.find_first_not_of(" \t\r");
++        const auto last = s.find_last_not_of(" \t\r");
++        return first == std::string::npos ? std::string{} : s.substr(first, last - first + 1);
++    };
++    while (std::getline(file, line)) {
++        if (line.empty() || line[0] == '#' || line[0] == '[') {
++            continue;
++        }
++        const auto equals = line.find('=');
++        if (equals == std::string::npos) {
++            continue;
++        }
++        std::string value = trim(line.substr(equals + 1));
++        if (value.size() >= 2 && value.front() == '"' && value.back() == '"') {
++            value = value.substr(1, value.size() - 2);
++        }
++        options[trim(line.substr(0, equals))] = value;
++    }
++    return options;
++}
++
++} // namespace
++
++std::optional<std::filesystem::path> LauncherGame(int argc) {
++    if (argc != 1) {
++        return std::nullopt;
++    }
++    const auto eboot = ExecutableFolder() / "assets" / "eboot.bin";
++    std::error_code ec;
++    if (!std::filesystem::is_regular_file(eboot, ec)) {
++        return std::nullopt;
++    }
++    return eboot;
++}
++
++void ApplyLauncherOptions() {
++    const auto folder = ExecutableFolder();
++    std::error_code ec;
++    if (const auto addons = folder / "addcont"; std::filesystem::is_directory(addons, ec)) {
++        EmulatorSettings.SetAddonInstallDir(addons);
++    }
++    const auto path = folder / "rb4_options.toml";
++    if (!std::filesystem::exists(path, ec)) {
++        return;
++    }
++    const auto options = ReadOptions(path);
++    const auto get = [&](const char* key) -> const std::string* {
++        const auto it = options.find(key);
++        return it == options.end() ? nullptr : &it->second;
++    };
++    // Display: windowed, borderless full screen, or exclusive full screen (the launcher's three
++    // modes).
++    if (const auto* fullscreen = get("fullscreen")) {
++        EmulatorSettings.SetFullScreen(*fullscreen == "true");
++        const auto* exclusive = get("fullscreen_exclusive");
++        EmulatorSettings.SetFullScreenMode(exclusive && *exclusive == "true" ? "Fullscreen"
++                                                                             : "Borderless");
++    }
++    const auto* width = get("window_width");
++    const auto* height = get("window_height");
++    if (width && height) {
++        const int w = std::atoi(width->c_str());
++        const int h = std::atoi(height->c_str());
++        if (w >= 640 && h >= 360) {
++            EmulatorSettings.SetWindowWidth(w);
++            EmulatorSettings.SetWindowHeight(h);
++        }
++    }
++    // Vsync: the launcher allows the immediate present mode only with vsync off.
++    if (const auto* immediate = get("vulkan_allow_present_mode_immediate")) {
++        EmulatorSettings.SetPresentMode(*immediate == "true" ? "Immediate" : "Fifo");
++    }
++    LOG_INFO(Loader, "rb4: started by the launcher; {}", path.string());
++}
++
++} // namespace Rb4
+diff --git a/src/rb4/launcher_mode.h b/src/rb4/launcher_mode.h
+new file mode 100644
+index 00000000..e94eefb9
+--- /dev/null
++++ b/src/rb4/launcher_mode.h
+@@ -0,0 +1,27 @@
++// SPDX-FileCopyrightText: Copyright 2026 shadPS4 Emulator Project
++// SPDX-License-Identifier: GPL-2.0-or-later
++
++// RB4Recomp.exe started by its launcher ("Rock Band 4 Launcher.exe", RecompLauncher): Play runs it
++// with no arguments, in its own folder, where the launcher's first run installed the game:
++//     assets\eboot.bin ...                  the game, its update merged in
++//     addcont\CUSA02084\RBEXPANSIONPACK1\   its add-ons
++//     rb4_options.toml                      the launcher's options (display mode, window size,
++//     vsync) user\                                 the emulator's own data (config, saves, shader
++//     cache)
++
++#pragma once
++
++#include <filesystem>
++#include <optional>
++
++namespace Rb4 {
++
++// The game the launcher installed (assets\eboot.bin beside the executable), when the executable is
++// started with no arguments; nullopt otherwise.
++std::optional<std::filesystem::path> LauncherGame(int argc);
++
++// Applies what the launcher chose: its add-on folder, and the display options from
++// rb4_options.toml. For this run only: nothing is saved to the emulator's config.
++void ApplyLauncherOptions();
++
++} // namespace Rb4
+-- 
+2.43.0
+

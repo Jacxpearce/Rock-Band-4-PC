@@ -1,0 +1,88 @@
+From 337fe4416f55c70c6103d0b081643717d1fd1118 Mon Sep 17 00:00:00 2001
+From: RB4 Recomp <rb4@localhost>
+Date: Mon, 7 Dec 2026 00:38:07 -0500
+Subject: [PATCH] rb4: An HTILE clear clears the stencil too (the black boxes)
+
+The runtime takes a fill or a clear shader over a depth buffer's HTILE as a
+clear of its depth (DB_DEPTH_CLEAR), but kept the stencil. Rock Band 4
+clears depth and stencil that way each frame. Its prepass sets stencil bit
+0x20 on 32x32 tiles to skip, and the G-buffer pass draws only where the bit
+is clear; with the stencil never cleared, tiles set once (at the end of a
+song, on a dropout) stayed skipped: the G-buffer left them empty, and the
+lighting drew them black.
+
+Now such a clear also clears the stencil to DB_STENCIL_CLEAR.
+rb4_htile_keeps_stencil.txt next to the executable turns this off. With
+rb4_gfxstats.txt, the log shows each metadata fill's value.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Jnri5zWEn2N7sPHcLwG3Bc
+---
+ .../renderer_vulkan/vk_rasterizer.cpp         | 28 ++++++++++++++++---
+ 1 file changed, 24 insertions(+), 4 deletions(-)
+
+diff --git a/src/video_core/renderer_vulkan/vk_rasterizer.cpp b/src/video_core/renderer_vulkan/vk_rasterizer.cpp
+index e85becf3..6ca4ec1c 100644
+--- a/src/video_core/renderer_vulkan/vk_rasterizer.cpp
++++ b/src/video_core/renderer_vulkan/vk_rasterizer.cpp
+@@ -19,12 +19,29 @@
+ #include "video_core/renderer_vulkan/vk_shader_hle.h"
+ #include "video_core/texture_cache/image_view.h"
+ #include "video_core/texture_cache/texture_cache.h"
++#include "rb4/game_image.h"
+ #include "rb4/gfx_stats.h"
+ 
++#include <filesystem>
+ #include <unordered_set>
+ 
+ namespace {
+ // rb4 (rb4_gfxstats.txt): each finding about fast-clear metadata logged once, by key.
++// A depth buffer's HTILE cleared (a fill or a clear shader over its metadata) clears its stencil
++// too, to DB_STENCIL_CLEAR, as it clears its depth to DB_DEPTH_CLEAR. Rock Band 4 clears depth and
++// stencil this way each frame; with the depth alone cleared, the stencil bit its prepass sets to
++// skip tiles (0x20) stayed in those tiles frame after frame, and the G-buffer pass skipped them:
++// the black boxes. rb4_htile_keeps_stencil.txt next to the executable turns it off.
++bool MetaClearClearsStencil() {
++    static const bool enabled = [] {
++        std::error_code ec;
++        return !std::filesystem::exists(
++            Rb4::GameImage::ImagePath().parent_path() / "rb4_htile_keeps_stencil.txt",
++            ec);
++    }();
++    return enabled;
++}
++
+ bool FirstTime(u64 key) {
+     static std::unordered_set<u64> seen;
+     return seen.insert(key).second;
+@@ -1150,11 +1167,13 @@ RenderState Rasterizer::BeginRendering(const GraphicsPipeline* pipeline) {
+         auto& image = texture_cache.GetImage(image_id);
+ 
+         const auto slice = image_view.info.range.base.layer;
++        const bool is_meta_clear = texture_cache.IsMetaCleared(htile_address, slice);
+         const bool is_depth_clear =
+             (regs.depth_render_control.depth_clear_enable && regs.depth_control.depth_enable &&
+              regs.depth_control.depth_write_enable) ||
+-            texture_cache.IsMetaCleared(htile_address, slice);
+-        const bool is_stencil_clear = regs.depth_render_control.stencil_clear_enable;
++            is_meta_clear;
++        const bool is_stencil_clear = regs.depth_render_control.stencil_clear_enable ||
++                                      (is_meta_clear && MetaClearClearsStencil());
+         texture_cache.TouchMeta(htile_address, slice, false);
+         ASSERT(desc.view_info.range.extent.levels == 1 && !image.binding.needs_rebind);
+ 
+@@ -1262,8 +1281,9 @@ void Rasterizer::FillBuffer(VAddr address, u32 num_bytes, u32 value, bool is_gds
+         const bool cleared = texture_cache.ClearMeta(address);
+         if (Rb4::GfxStats::Enabled()) {
+             if (cleared && FirstTime(address ^ 3)) {
+-                LOG_WARNING(Render_Vulkan, "rb4 meta: fill clears metadata {:#x} ({} bytes)",
+-                            address, num_bytes);
++                LOG_WARNING(Render_Vulkan,
++                            "rb4 meta: fill clears metadata {:#x} ({} bytes) with {:#010x}",
++                            address, num_bytes, value);
+             } else if (!cleared) {
+                 if (const auto base = texture_cache.FindMetaPartial(address, num_bytes);
+                     base && FirstTime(address ^ 4)) {
+-- 
+2.43.0
+

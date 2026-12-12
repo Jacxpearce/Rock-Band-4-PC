@@ -1,0 +1,161 @@
+From cd78467cd90687beff484828ed87cdf787a9f763 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sun, 6 Dec 2026 13:28:16 -0500
+Subject: [PATCH] rb4: Install an add-on package on its own (--install_addon)
+
+RB4Recomp.exe --install_addon=<package> --extract_game_package_to=<addcont folder>
+extracts one Rock Band 4 add-on package (title CUSA02084, category ac)
+into <addcont folder>\<its label>, with the install tool's progress
+lines and errors (othergame, notaddon). The DLC tab installs packages
+with it. param.sfo is written last, so the tab lists the folder only
+once it is complete.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Jnri5zWEn2N7sPHcLwG3Bc
+---
+ src/rb4/game_install.cpp | 83 +++++++++++++++++++++++++++++++++++++++-
+ src/rb4/game_install.h   |  1 +
+ 2 files changed, 82 insertions(+), 2 deletions(-)
+
+diff --git a/src/rb4/game_install.cpp b/src/rb4/game_install.cpp
+index 82ae2357..0ff1fcad 100644
+--- a/src/rb4/game_install.cpp
++++ b/src/rb4/game_install.cpp
+@@ -30,6 +30,9 @@ namespace {
+ 
+ constexpr std::string_view kSourceOption = "--extract_game_package=";
+ constexpr std::string_view kDestinationOption = "--extract_game_package_to=";
++// An add-on package installed on its own, into the folder of --extract_game_package_to (the
++// game's addcont folder): <folder>\<its label>.
++constexpr std::string_view kAddonOption = "--install_addon=";
+ 
+ struct Failure {
+     std::string kind;
+@@ -358,6 +361,69 @@ std::optional<Failure> InstallPackages(const std::filesystem::path& chosen,
+     return std::nullopt;
+ }
+ 
++// One add-on package of this game, extracted into <addcont>\<label> (the DLC tab's install).
++std::optional<Failure> InstallAddon(const std::filesystem::path& path,
++                                    const std::filesystem::path& addcont) {
++    Package package{path, std::make_unique<PkgExtractor>()};
++    auto& pkg = *package.pkg;
++    if (!pkg.Open(path)) {
++        return PackageFailure(pkg, path);
++    }
++    if (pkg.TitleId() != kTitleId) {
++        return Failure{"othergame", pkg.ContentId()};
++    }
++    for (const auto& system : pkg.SystemFiles()) {
++        std::vector<u8> sfo;
++        if (system.name == "param.sfo" && pkg.ReadSystemFile(system, sfo)) {
++            PSF psf;
++            if (psf.Open(sfo)) {
++                package.category = std::string(psf.GetString("CATEGORY").value_or(""));
++                package.content_id = std::string(psf.GetString("CONTENT_ID").value_or(""));
++            }
++        }
++    }
++    if (package.content_id.empty()) {
++        package.content_id = pkg.ContentId();
++    }
++    if (!package.IsAddon()) {
++        return Failure{"notaddon", package.content_id};
++    }
++
++    const std::filesystem::path root = addcont / Utf8Path(AddonLabel(package.content_id));
++    Progress progress{pkg.TotalBytes()};
++    std::error_code ec;
++    for (const auto& f : pkg.Files()) {
++        const auto target = root / f.relative;
++        std::filesystem::create_directories(target.parent_path(), ec);
++        const auto name = f.relative.generic_string();
++        if (!pkg.ExtractFile(f, PartPath(target), [&](u64 bytes) { progress.Add(bytes, name); })) {
++            return PackageFailure(pkg, path);
++        }
++        if (!Commit(target)) {
++            return Failure{"write", Utf8(target)};
++        }
++    }
++    // sce_sys last, param.sfo at the very end: the DLC tab lists the folder once it is there.
++    std::vector<const PkgExtractor::SystemFile*> systems;
++    for (const auto& system : pkg.SystemFiles()) {
++        systems.push_back(&system);
++    }
++    std::stable_partition(systems.begin(), systems.end(),
++                          [](const auto* system) { return system->name != "param.sfo"; });
++    for (const auto* system : systems) {
++        const auto target = root / "sce_sys" / Utf8Path(system->name);
++        std::filesystem::create_directories(target.parent_path(), ec);
++        const auto name = "sce_sys/" + system->name;
++        if (!pkg.ExtractSystemFile(*system, PartPath(target),
++                                   [&](u64 bytes) { progress.Add(bytes, name); }) ||
++            !Commit(target)) {
++            return pkg.GetError() == PkgExtractor::Error::kNone ? Failure{"write", Utf8(target)}
++                                                                : PackageFailure(pkg, path);
++        }
++    }
++    return std::nullopt;
++}
++
+ } // namespace
+ 
+ std::optional<std::string> Sha256Hex(const std::filesystem::path& path) {
+@@ -472,7 +538,14 @@ bool RunInstallToolIfRequested(int argc, char* argv[], int& exit_code) {
+             destination_arg = std::string(arg.substr(kDestinationOption.size()));
+         }
+     }
+-    if (!source_arg) {
++    std::optional<std::string> addon_arg;
++    for (int i = 1; i < argc; ++i) {
++        const std::string_view arg{argv[i]};
++        if (arg.starts_with(kAddonOption)) {
++            addon_arg = std::string(arg.substr(kAddonOption.size()));
++        }
++    }
++    if (!source_arg && !addon_arg) {
+         return false;
+     }
+ 
+@@ -488,12 +561,14 @@ bool RunInstallToolIfRequested(int argc, char* argv[], int& exit_code) {
+         const std::wstring_view arg{wargv.get()[i]};
+         if (arg.starts_with(L"--extract_game_package=")) {
+             source = std::wstring(arg.substr(23));
++        } else if (arg.starts_with(L"--install_addon=")) {
++            source = std::wstring(arg.substr(16));
+         } else if (arg.starts_with(L"--extract_game_package_to=")) {
+             destination = std::wstring(arg.substr(26));
+         }
+     }
+ #else
+-    std::filesystem::path source = *source_arg;
++    std::filesystem::path source = source_arg ? *source_arg : *addon_arg;
+     std::filesystem::path destination = destination_arg.value_or("");
+ #endif
+ 
+@@ -517,6 +592,10 @@ bool RunInstallToolIfRequested(int argc, char* argv[], int& exit_code) {
+         return finish(Failure{"write", Utf8(destination)});
+     }
+ 
++    if (addon_arg) {
++        return finish(InstallAddon(source, destination));
++    }
++
+     // eboot.bin chosen in a dump: its folder.
+     if (source.filename() == "eboot.bin") {
+         source = source.parent_path();
+diff --git a/src/rb4/game_install.h b/src/rb4/game_install.h
+index a229decf..6c4e9174 100644
+--- a/src/rb4/game_install.h
++++ b/src/rb4/game_install.h
+@@ -5,6 +5,7 @@
+ // the launcher wants them. RecompLauncher (recomp_launcher\install.cpp, Extraction::RunPackage)
+ // runs
+ //     shadPS4.exe --extract_game_package=<source> --extract_game_package_to=<folder>
++//     shadPS4.exe --install_addon=<add-on package> --extract_game_package_to=<addcont folder>
+ // and reads its standard output, one line at a time:
+ //     total <bytes>               what will be written
+ //     file <bytes> <name>         written so far, and the file being written
+-- 
+2.43.0
+

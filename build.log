@@ -1,0 +1,624 @@
+started 12/10/2026 23:28:30
+.git/rebase-apply/patch:421: trailing whitespace.
+set(MISC_LIBS  
+warning: 1 line adds whitespace errors.
+-- 8 core AMD Ryzen 7 5800X 8-Core Processor
+start git things
+check for remote and branch
+-- check default push
+-- got remote: 
+-- check github
+-- getting remote link
+-- end git things, remote: origin, branch: rb4-work, link: https://github.com/mothership-q/shadPS4-rb4.git
+-- not main, disabling auto update
+-- spdlog version: 2.0.0
+-- spdlog build type: Release
+-- spdlog build shared: OFF
+-- spdlog fmt external: OFF
+-- {fmt} version: 12.1.0
+-- Build type: Release
+-- Using CMake version 4.4.4
+-- ZLIB_HEADER_VERSION: 1.3.1
+-- ZLIBNG_HEADER_VERSION: 2.2.4
+-- Arch detected: 'x86_64'
+-- Basearch of 'x86_64' has been detected as: 'x86'
+-- Architecture-specific source files: arch/x86/x86_features.c;arch/x86/chunkset_sse2.c;arch/x86/compare256_sse2.c;arch/x86/slide_hash_sse2.c;arch/x86/adler32_ssse3.c;arch/x86/chunkset_ssse3.c;arch/x86/adler32_sse42.c;arch/x86/crc32_pclmulqdq.c;arch/x86/slide_hash_avx2.c;arch/x86/chunkset_avx2.c;arch/x86/compare256_avx2.c;arch/x86/adler32_avx2.c;arch/x86/adler32_avx512.c;arch/x86/chunkset_avx512.c;arch/x86/adler32_avx512_vnni.c;arch/x86/crc32_vpclmulqdq.c
+-- The following features have been enabled:
+
+ * CMAKE_BUILD_TYPE, Build type: Release (selected)
+ * XSAVE, Support XSAVE intrinsics using ""
+ * SSSE3_ADLER32, Support SSSE3-accelerated adler32, using "-mssse3"
+ * SSE42_CRC, Support SSE4.2 optimized adler32 hash generation, using "-msse4.2"
+ * PCLMUL_CRC, Support CRC hash generation using PCLMULQDQ, using "-msse4.2 -mpclmul"
+ * AVX2_SLIDEHASH, Support AVX2 optimized slide_hash, using "-mavx2 -mbmi2"
+ * AVX2_CHUNKSET, Support AVX2 optimized chunkset, using "-mavx2 -mbmi2"
+ * AVX2_COMPARE256, Support AVX2 optimized compare256, using "-mavx2 -mbmi2"
+ * AVX2_ADLER32, Support AVX2-accelerated adler32, using "-mavx2 -mbmi2"
+ * AVX512_ADLER32, Support AVX512-accelerated adler32, using "-mavx512f -mavx512dq -mavx512bw -mavx512vl -mbmi2"
+ * AVX512_CHUNKSET, Support AVX512 optimized chunkset, using "-mavx512f -mavx512dq -mavx512bw -mavx512vl -mbmi2"
+ * AVX512VNNI_ADLER32, Support AVX512VNNI adler32, using "-mavx512f -mavx512dq -mavx512bw -mavx512vl -mavx512vnni -mbmi2"
+ * VPCLMUL_CRC, Support CRC hash generation using VPCLMULQDQ, using "-mpclmul -mvpclmulqdq -mavx512f -mavx512f -mavx512dq -mavx512bw -mavx512vl -mbmi2"
+ * WITH_GZFILEOP, Compile with support for gzFile related functions
+ * ZLIB_COMPAT, Compile with zlib compatible API
+ * ZLIBNG_ENABLE_TESTS, Test zlib-ng specific API
+ * WITH_SANITIZER, Enable sanitizer support
+ * WITH_OPTIM, Build with optimisation
+ * WITH_NEW_STRATEGIES, Use new strategies
+ * WITH_CRC32_CHORBA, Use optimized CRC32 algorithm Chorba
+ * WITH_RUNTIME_CPU_DETECTION, Build with runtime CPU detection
+ * WITH_AVX2, Build with AVX2
+ * WITH_AVX512, Build with AVX512
+ * WITH_AVX512VNNI, Build with AVX512 VNNI
+ * WITH_SSE2, Build with SSE2
+ * WITH_SSSE3, Build with SSSE3
+ * WITH_SSE42, Build with SSE42
+ * WITH_PCLMULQDQ, Build with PCLMULQDQ
+ * WITH_VPCLMULQDQ, Build with VPCLMULQDQ
+
+-- The following OPTIONAL packages have been found:
+
+ * Git
+
+-- The following REQUIRED packages have been found:
+
+ * Threads
+
+-- The following features have been disabled:
+
+ * ZLIB_SYMBOL_PREFIX, Publicly exported symbols DO NOT have a custom prefix
+ * ZLIB_ENABLE_TESTS, Build test binaries
+ * WITH_GTEST, Build gtest_zlib
+ * WITH_FUZZERS, Build test/fuzz
+ * WITH_BENCHMARKS, Build test/benchmarks
+ * WITH_BENCHMARK_APPS, Build application benchmarks
+ * WITH_NATIVE_INSTRUCTIONS, Instruct the compiler to use the full instruction set on this host (gcc/clang -march=native)
+ * WITH_MAINTAINER_WARNINGS, Build with project maintainer warnings
+ * WITH_CODE_COVERAGE, Enable code coverage reporting
+ * WITH_INFLATE_STRICT, Build with strict inflate distance checking
+ * WITH_INFLATE_ALLOW_INVALID_DIST, Build with zero fill for inflate invalid distances
+ * INSTALL_UTILS, Copy minigzip and minideflate during install
+
+-- Could NOT find PkgConfig (missing: PKG_CONFIG_EXECUTABLE) 
+-- Could NOT find PkgConfig (missing: PKG_CONFIG_EXECUTABLE) 
+-- Could NOT find LibUSB (missing: LibUSB_LIBRARY LibUSB_INCLUDE_PATH) (found version "LibUSB_VERSION-NOTFOUND")
+-- 
+-- SDL3 was configured with the following options:
+-- 
+-- Platform: Windows-10.0.26300
+-- 64-bit:   TRUE
+-- Compiler: C:/Program Files (x86)/Microsoft Visual Studio/18/BuildTools/VC/Tools/Llvm/x64/bin/clang-cl.exe
+-- Revision: SDL-3.5.0--128-NOTFOUND
+-- Vendor:   
+-- 
+-- Subsystems:
+--   Audio:    ON
+--   Video:    ON
+--   GPU:      ON
+--   Render:   ON
+--   Camera:   ON
+--   Joystick: ON
+--   Haptic:   ON
+--   Hidapi:   ON
+--   Power:    ON
+--   Sensor:   ON
+--   Dialog:   ON
+--   Tray:     ON
+-- 
+-- Options:
+--   SDL_ALSA                    (Wanted: OFF): OFF
+--   SDL_ALSA_SHARED             (Wanted: OFF): OFF
+--   SDL_ALTIVEC                 (Wanted: OFF): OFF
+--   SDL_ARMNEON                 (Wanted: OFF): OFF
+--   SDL_ARMSVE2                 (Wanted: OFF): OFF
+--   SDL_ASAN                    (Wanted: OFF): OFF
+--   SDL_ASSEMBLY                (Wanted: ON): ON
+--   SDL_ASSERTIONS              (Wanted: auto): auto
+--   SDL_AVX                     (Wanted: ON): ON
+--   SDL_AVX2                    (Wanted: ON): ON
+--   SDL_AVX512F                 (Wanted: OFF): OFF
+--   SDL_BACKGROUNDING_SIGNAL    (Wanted: OFF): OFF
+--   SDL_CCACHE                  (Wanted: OFF): OFF
+--   SDL_CLANG_TIDY              (Wanted: OFF): OFF
+--   SDL_CLOCK_GETTIME           (Wanted: OFF): OFF
+--   SDL_COCOA                   (Wanted: OFF): OFF
+--   SDL_DBUS                    (Wanted: OFF): OFF
+--   SDL_DEPS_SHARED             (Wanted: ON): OFF
+--   SDL_DIRECTX                 (Wanted: ON): ON
+--   SDL_DISKAUDIO               (Wanted: ON): ON
+--   SDL_DLOPEN_NOTES            (Wanted: OFF): OFF
+--   SDL_DUMMYAUDIO              (Wanted: ON): ON
+--   SDL_DUMMYCAMERA             (Wanted: ON): ON
+--   SDL_DUMMYVIDEO              (Wanted: ON): ON
+--   SDL_EXAMPLES                (Wanted: OFF): OFF
+--   SDL_EXAMPLES_LINK_SHARED    (Wanted: OFF): OFF
+--   SDL_FOREGROUNDING_SIGNAL    (Wanted: OFF): OFF
+--   SDL_FRIBIDI                 (Wanted: OFF): OFF
+--   SDL_FRIBIDI_SHARED          (Wanted: OFF): OFF
+--   SDL_GCC_ATOMICS             (Wanted: ON): ON
+--   SDL_GPU_OPENXR              (Wanted: ON): ON
+--   SDL_HIDAPI                  (Wanted: ON): ON
+--   SDL_HIDAPI_JOYSTICK         (Wanted: ON): ON
+--   SDL_HIDAPI_LIBUSB           (Wanted: ON): OFF
+--   SDL_HIDAPI_LIBUSB_SHARED    (Wanted: ON): OFF
+--   SDL_IBUS                    (Wanted: OFF): OFF
+--   SDL_INSTALL                 (Wanted: OFF): OFF
+--   SDL_INSTALL_TESTS           (Wanted: OFF): OFF
+--   SDL_JACK                    (Wanted: OFF): OFF
+--   SDL_JACK_SHARED             (Wanted: OFF): OFF
+--   SDL_KMSDRM                  (Wanted: OFF): OFF
+--   SDL_KMSDRM_SHARED           (Wanted: OFF): OFF
+--   SDL_LASX                    (Wanted: OFF): OFF
+--   SDL_LIBC                    (Wanted: ON): ON
+--   SDL_LIBICONV                (Wanted: OFF): OFF
+--   SDL_LIBTHAI                 (Wanted: OFF): OFF
+--   SDL_LIBTHAI_SHARED          (Wanted: OFF): OFF
+--   SDL_LIBUDEV                 (Wanted: ON): OFF
+--   SDL_LIBURING                (Wanted: OFF): OFF
+--   SDL_LSX                     (Wanted: OFF): OFF
+--   SDL_METAL                   (Wanted: OFF): OFF
+--   SDL_MMX                     (Wanted: ON): ON
+--   SDL_OFFSCREEN               (Wanted: ON): ON
+--   SDL_OPENGL                  (Wanted: ON): ON
+--   SDL_OPENGLES                (Wanted: ON): ON
+--   SDL_OPENVR                  (Wanted: OFF): OFF
+--   SDL_OSS                     (Wanted: OFF): OFF
+--   SDL_PIPEWIRE                (Wanted: OFF): OFF
+--   SDL_PIPEWIRE_SHARED         (Wanted: OFF): OFF
+--   SDL_PTHREADS                (Wanted: OFF): OFF
+--   SDL_PTHREADS_SEM            (Wanted: OFF): OFF
+--   SDL_PULSEAUDIO              (Wanted: OFF): OFF
+--   SDL_PULSEAUDIO_SHARED       (Wanted: OFF): OFF
+--   SDL_RENDER_D3D              (Wanted: ON): ON
+--   SDL_RENDER_D3D11            (Wanted: ON): ON
+--   SDL_RENDER_D3D12            (Wanted: ON): ON
+--   SDL_RENDER_GPU              (Wanted: ON): ON
+--   SDL_RENDER_METAL            (Wanted: OFF): OFF
+--   SDL_RENDER_VULKAN           (Wanted: ON): ON
+--   SDL_ROCKCHIP                (Wanted: OFF): OFF
+--   SDL_RPATH                   (Wanted: OFF): OFF
+--   SDL_RPI                     (Wanted: OFF): OFF
+--   SDL_SNDIO                   (Wanted: OFF): OFF
+--   SDL_SNDIO_SHARED            (Wanted: OFF): OFF
+--   SDL_SSE                     (Wanted: ON): ON
+--   SDL_SSE2                    (Wanted: ON): ON
+--   SDL_SSE3                    (Wanted: ON): ON
+--   SDL_SSE4_1                  (Wanted: ON): ON
+--   SDL_SSE4_2                  (Wanted: ON): ON
+--   SDL_SYSTEM_ICONV            (Wanted: OFF): OFF
+--   SDL_TESTS                   (Wanted: OFF): OFF
+--   SDL_TESTS_LINK_SHARED       (Wanted: OFF): OFF
+--   SDL_UNINSTALL               (Wanted: OFF): OFF
+--   SDL_VIRTUAL_JOYSTICK        (Wanted: ON): ON
+--   SDL_VIVANTE                 (Wanted: OFF): OFF
+--   SDL_VULKAN                  (Wanted: ON): ON
+--   SDL_WASAPI                  (Wanted: ON): ON
+--   SDL_WAYLAND                 (Wanted: OFF): OFF
+--   SDL_WAYLAND_LIBDECOR        (Wanted: OFF): OFF
+--   SDL_WAYLAND_LIBDECOR_SHARED (Wanted: OFF): OFF
+--   SDL_WAYLAND_SHARED          (Wanted: OFF): OFF
+--   SDL_X11                     (Wanted: OFF): OFF
+--   SDL_X11_SHARED              (Wanted: OFF): OFF
+--   SDL_X11_XCURSOR             (Wanted: OFF): OFF
+--   SDL_X11_XDBE                (Wanted: OFF): OFF
+--   SDL_X11_XFIXES              (Wanted: OFF): OFF
+--   SDL_X11_XINPUT              (Wanted: OFF): OFF
+--   SDL_X11_XRANDR              (Wanted: OFF): OFF
+--   SDL_X11_XSCRNSAVER          (Wanted: OFF): OFF
+--   SDL_X11_XSHAPE              (Wanted: OFF): OFF
+--   SDL_X11_XSYNC               (Wanted: OFF): OFF
+--   SDL_X11_XTEST               (Wanted: OFF): OFF
+--   SDL_XINPUT                  (Wanted: ON): ON
+-- 
+--  Build Shared Library: OFF
+--  Build Static Library: ON
+-- 
+-- Enabled backends:
+--   Video drivers: dummy offscreen windows
+--   Render drivers: d3d d3d11 d3d12 gpu ogl ogl_es2 vulkan
+--   GPU drivers: d3d12 openxr vulkan
+--   Audio drivers: disk dsound dummy wasapi
+--   Joystick drivers: dinput gameinput hidapi rawinput virtual wgi xinput
+--   Camera drivers: dummy mediafoundation
+-- 
+CMake Warning (deprecated) at externals/robin-map/CMakeLists.txt:1 (cmake_minimum_required):
+  Compatibility with CMake < 3.10 will be removed from a future version of
+  CMake.
+
+  Update the VERSION argument <min> value.  Or, use the <min>...<max> syntax
+  to tell CMake that the project requires at least <min> but has been updated
+  to work with policies introduced by <max> or earlier.
+This warning is for project developers.  Use -Wno-author or -Wno-deprecated
+to suppress it.
+
+CMake Warning (deprecated) at externals/toml11/CMakeLists.txt:25 (cmake_policy):
+  The OLD behavior for policy CMP0127 will be removed from a future version
+  of CMake.
+
+  The cmake-policies(7) manual explains that the OLD behaviors of all
+  policies are deprecated and that a policy should be set to OLD only under
+  specific short-term circumstances.  Projects should be ported to the NEW
+  behavior and not rely on setting a policy to OLD.
+This warning is for project developers.  Use -Wno-author or -Wno-deprecated
+to suppress it.
+
+CMake Warning (deprecated) at externals/zydis/CMakeLists.txt:1 (cmake_minimum_required):
+  Compatibility with CMake < 3.10 will be removed from a future version of
+  CMake.
+
+  Update the VERSION argument <min> value.  Or, use the <min>...<max> syntax
+  to tell CMake that the project requires at least <min> but has been updated
+  to work with policies introduced by <max> or earlier.
+This warning is for project developers.  Use -Wno-author or -Wno-deprecated
+to suppress it.
+
+CMake Warning (deprecated) at externals/zydis/dependencies/zycore/CMakeLists.txt:5 (cmake_minimum_required):
+  Compatibility with CMake < 3.10 will be removed from a future version of
+  CMake.
+
+  Update the VERSION argument <min> value.  Or, use the <min>...<max> syntax
+  to tell CMake that the project requires at least <min> but has been updated
+  to work with policies introduced by <max> or earlier.
+This warning is for project developers.  Use -Wno-author or -Wno-deprecated
+to suppress it.
+
+-- Could NOT find Doxygen (missing: DOXYGEN_EXECUTABLE) 
+CMake Warning (policy) at externals/sirit/CMakeLists.txt:29 (set):
+  Policy CMP0218 is not set: The CMAKE_WARN_DEPRECATED and
+  CMAKE_ERROR_DEPRECATED variables are ignored.  Run "cmake --help-policy
+  CMP0218" for policy details.  Use the cmake_policy command to set the
+  policy and suppress this warning.
+This warning is for project developers.  Use -Wno-author or -Wno-policy to
+suppress it.
+
+-- Building for target architecture: amd64
+-- Could not find an AWK-compatible program
+Parsing public/common/TracyVersion.hpp file
+VERSION 0.11.1
+-- TRACY_ENABLE: OFF
+-- TRACY_ON_DEMAND: ON
+-- TRACY_CALLSTACK: OFF
+-- TRACY_NO_CALLSTACK: ON
+-- TRACY_NO_CALLSTACK_INLINES: OFF
+-- TRACY_ONLY_LOCALHOST: ON
+-- TRACY_NO_BROADCAST: OFF
+-- TRACY_ONLY_IPV4: OFF
+-- TRACY_NO_CODE_TRANSFER: ON
+-- TRACY_NO_CONTEXT_SWITCH: ON
+-- TRACY_NO_EXIT: OFF
+-- TRACY_NO_SAMPLING: ON
+-- TRACY_NO_VERIFY: OFF
+-- TRACY_NO_VSYNC_CAPTURE: OFF
+-- TRACY_NO_FRAME_IMAGE: ON
+-- TRACY_NO_SYSTEM_TRACING: ON
+-- TRACY_PATCHABLE_NOPSLEDS: OFF
+-- TRACY_DELAYED_INIT: OFF
+-- TRACY_MANUAL_LIFETIME: OFF
+-- TRACY_FIBERS: OFF
+-- TRACY_NO_CRASH_HANDLER: ON
+-- TRACY_TIMER_FALLBACK: OFF
+-- TRACY_LIBUNWIND_BACKTRACE: OFF
+-- TRACY_SYMBOL_OFFLINE_RESOLVE: OFF
+-- TRACY_LIBBACKTRACE_ELF_DYNLOAD_SUPPORT: OFF
+-- TRACY_VERBOSE: OFF
+-- TRACY_DEMANGLE: OFF
+-- Using the multi-header code from D:/Rock-Band-4-PC/_build/src/externals/json/include/
+-- Could NOT find PkgConfig (missing: PKG_CONFIG_EXECUTABLE) 
+CMake Warning at externals/openal-soft/CMakeLists.txt:122 (message):
+  ALSOFT_CONFIG is deprecated.  Use ALSOFT_INSTALL_CONFIG instead
+
+
+-- {fmt} version: 11.2.0
+-- Build type: Release
+-- Could NOT find PulseAudio (missing: PULSEAUDIO_LIBRARY PULSEAUDIO_INCLUDE_DIR) 
+-- Could NOT find JACK (missing: JACK_LIBRARY JACK_INCLUDE_DIR) 
+-- Could NOT find OpenSL (missing: OPENSL_LIBRARY OPENSL_INCLUDE_DIR OPENSL_ANDROID_INCLUDE_DIR) 
+-- Could NOT find PortAudio (missing: PORTAUDIO_LIBRARY PORTAUDIO_INCLUDE_DIR) 
+-- 
+-- STL hardening level: Enabled
+-- 
+-- Building OpenAL with support for the following backends:
+--     WASAPI, WaveFile, Null
+-- 
+-- Building with support for CPU extensions:
+--     Default, SSE, SSE2, SSE3, SSE4.1
+-- 
+-- Building with legacy EAX extension support
+-- 
+-- Embedding HRTF datasets
+-- 
+-- NOT installing library and headers
+-- Installing sample configuration
+-- Installing HRTF data files
+-- Installing AmbDec presets
+-- 
+-- Using [Clang] compiler
+-- cpp-httplib: zlib support enabled (gzip response decompression)
+-- cpp-httplib: SSL support enabled (TLS connections)
+CMake Warning (deprecated) at externals/protobuf/CMakeLists.txt:7 (cmake_policy):
+  The OLD behavior for policy CMP0141 will be removed from a future version
+  of CMake.
+
+  The cmake-policies(7) manual explains that the OLD behaviors of all
+  policies are deprecated and that a policy should be set to OLD only under
+  specific short-term circumstances.  Projects should be ported to the NEW
+  behavior and not rely on setting a policy to OLD.
+This warning is for project developers.  Use -Wno-author or -Wno-deprecated
+to suppress it.
+
+-- protobuf version: 36.0.0
+-- ZSTD VERSION: 1.6.0
+-- CMAKE_INSTALL_PREFIX: C:/Program Files (x86)/shadPS4
+-- CMAKE_INSTALL_LIBDIR: lib
+-- ZSTD_LEGACY_SUPPORT disabled
+-- Multi-threading support disabled
+-- Could NOT find PkgConfig (missing: PKG_CONFIG_EXECUTABLE) 
+-- Compiling with support for: winmm
+-- Embedding font NotoSansArabic-Regular.ttf
+-- Embedding font NotoSansCJK-Regular.ttc
+-- Embedding font NotoSans-Regular.ttf
+-- Embedding font NotoSansSymbols2-Regular.ttf
+-- Embedding font NotoSansThai-Regular.ttf
+-- Embedding font ProggyVector-Regular.ttf
+-- Configuring done (3.3s)
+-- Generating done (1.3s)
+-- Build files have been written to: D:/Rock-Band-4-PC/_build/build
+[0/2] Re-checking globbed directories...
+[1/345] Generating CXX dyndep file externals/pugixml/CMakeFiles/pugixml-static.dir/CXX.dd
+[2/343] Generating version_witness.txt
+[3/342] Scanning D:/Rock-Band-4-PC/_build/src/externals/openal-soft/alc/alc.cpp for CXX dependencies
+[4/342] Generating CXX dyndep file externals/openal-soft/CMakeFiles/OpenAL.dir/CXX.dd
+[5/240] Building CXX object externals/openal-soft/CMakeFiles/OpenAL.dir/alc/alc.cpp.obj
+[6/240] Linking CXX static library externals\openal-soft\OpenAL32.lib
+[7/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/common/memory_patcher.cpp.obj
+[8/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/common/scm_rev.cpp.obj
+[9/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/input/instrument_report.cpp.obj
+[10/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/common/signal_context.cpp.obj
+[11/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/input/hid_instrument.cpp.obj
+[12/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/common/thread.cpp.obj
+[13/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/imgui/friends_layer.cpp.obj
+[14/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/input/instruments.cpp.obj
+[15/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/input/controller.cpp.obj
+[16/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/input/midi_drums.cpp.obj
+[17/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/file_sys/directories/base_directory.cpp.obj
+[18/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/file_sys/directories/normal_directory.cpp.obj
+[19/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/file_sys/directories/pfs_directory.cpp.obj
+[20/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/common/path_util.cpp.obj
+[21/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/common/assert.cpp.obj
+[22/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/input/input_mouse.cpp.obj
+[23/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/input/input_handler.cpp.obj
+[24/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/imgui/invitation_prompt_layer.cpp.obj
+[25/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/file_sys/fs.cpp.obj
+[26/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/file_format/trp.cpp.obj
+[27/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/address_space.cpp.obj
+[28/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/file_sys/ifile.cpp.obj
+[29/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/file_sys/backends/host_fs.cpp.obj
+[30/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/libraries/voice/voice.cpp.obj
+[31/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/imgui/renderer/imgui_impl_sdl3.cpp.obj
+[32/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/libraries/ajm/ajm.cpp.obj
+[33/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/libraries/audio/audioin.cpp.obj
+[34/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/libraries/kernel/coredump/coredump.cpp.obj
+[35/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/imgui/renderer/imgui_core.cpp.obj
+[36/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/libraries/audio/sdl_audio_out.cpp.obj
+[37/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/libraries/audio3d/audio3d.cpp.obj
+[38/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/libraries/audio/openal_audio_out.cpp.obj
+[39/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/libraries/kernel/threads/event_flag.cpp.obj
+[40/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/libraries/audio/audioout.cpp.obj
+[41/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/libraries/libs.cpp.obj
+[42/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/libraries/kernel/threads/barrier.cpp.obj
+[43/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/libraries/kernel/threads/condvar.cpp.obj
+[44/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/libraries/audio3d/audio3d_openal.cpp.obj
+[45/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/libraries/kernel/threads/pthread_clean.cpp.obj
+[46/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/libraries/kernel/threads/exception.cpp.obj
+[47/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/libraries/kernel/threads/mutex.cpp.obj
+[48/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/libraries/kernel/threads/pthread_attr.cpp.obj
+[49/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/libraries/kernel/threads/pthread_spec.cpp.obj
+[50/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/libraries/kernel/threads/rwlock.cpp.obj
+[51/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/libraries/kernel/debug.cpp.obj
+[52/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/libraries/kernel/threads/sleepq.cpp.obj
+[53/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/libraries/kernel/threads/semaphore.cpp.obj
+[54/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/libraries/kernel/threads/tcb.cpp.obj
+[55/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/libraries/kernel/threads/stack.cpp.obj
+[56/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/libraries/kernel/process.cpp.obj
+[57/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/libraries/kernel/threads/thread_state.cpp.obj
+[58/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/libraries/kernel/threads/pthread.cpp.obj
+[59/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/libraries/gnmdriver/gnmdriver.cpp.obj
+[60/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/libraries/network/http2.cpp.obj
+[61/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/libraries/network/ssl.cpp.obj
+[62/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/libraries/kernel/threads.cpp.obj
+[63/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/libraries/kernel/time.cpp.obj
+[64/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/libraries/network/net_ctl_obj.cpp.obj
+[65/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/libraries/kernel/aio.cpp.obj
+[66/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/libraries/network/ssl2.cpp.obj
+[67/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/libraries/kernel/equeue.cpp.obj
+[68/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/libraries/kernel/kernel.cpp.obj
+[69/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/libraries/system/commondialog.cpp.obj
+[70/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/libraries/kernel/memory.cpp.obj
+[71/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/libraries/system/msgdialog.cpp.obj
+[72/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/libraries/network/netctl.cpp.obj
+[73/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/libraries/kernel/file_system.cpp.obj
+[74/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/libraries/save_data/dialog/savedatadialog.cpp.obj
+[75/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/libraries/save_data/save_memory.cpp.obj
+[76/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/libraries/save_data/save_instance.cpp.obj
+[77/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/libraries/disc_map/disc_map.cpp.obj
+[78/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/libraries/game_live_streaming/gamelivestreaming.cpp.obj
+[79/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/libraries/remote_play/remoteplay.cpp.obj
+[80/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/libraries/save_data/dialog/savedatadialog_ui.cpp.obj
+[81/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/libraries/video_recording/video_recording.cpp.obj
+[82/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/libraries/save_data/savedata.cpp.obj
+[83/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/libraries/sysmodule/sysmodule.cpp.obj
+[84/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/libraries/app_content/app_content.cpp.obj
+[85/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/libraries/sysmodule/sysmodule_internal.cpp.obj
+[86/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/libraries/libc_internal/libc_internal_memory.cpp.obj
+[87/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/libraries/rtc/rtc.cpp.obj
+[88/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/libraries/invitation_dialog/invitation_dialog.cpp.obj
+[89/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/libraries/invitation_dialog/invitation_dialog_ui.cpp.obj
+[90/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/libraries/system/systemservice.cpp.obj
+[91/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/libraries/system/userservice.cpp.obj
+[92/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/libraries/libc_internal/libc_internal.cpp.obj
+[93/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/libraries/libc_internal/libc_internal_str.cpp.obj
+[94/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/libraries/libc_internal/libc_internal_math.cpp.obj
+[95/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/libraries/network/http.cpp.obj
+[96/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/libraries/libc_internal/libc_internal_io.cpp.obj
+[97/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/libraries/libc_internal/libc_internal_threads.cpp.obj
+[98/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/libraries/np/np_party.cpp.obj
+[99/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/libraries/np/np_sns_facebook_dialog.cpp.obj
+[100/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/libraries/np/np_partner.cpp.obj
+[101/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/libraries/pad/pad.cpp.obj
+[102/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/libraries/np/np_common.cpp.obj
+[103/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/libraries/np/np_matching2/np_matching2_signaling.cpp.obj
+[104/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/libraries/np/np_manager.cpp.obj
+[105/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/libraries/np/np_handler/np_handler_friends.cpp.obj
+[106/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/libraries/np/np_matching2/np_matching2.cpp.obj
+[107/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/libraries/np/np_auth/np_auth.cpp.obj
+[108/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/libraries/np/np_matching2/np_matching2_internal.cpp.obj
+[109/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/libraries/np/np_matching2/np_matching2_mm.cpp.obj
+[110/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/libraries/np/np_commerce/np_commerce.cpp.obj
+[111/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/libraries/videoout/driver.cpp.obj
+[112/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/libraries/np/np_trophy.cpp.obj
+[113/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/libraries/videoout/video_out.cpp.obj
+[114/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/libraries/np/np_handler/np_handler_auth.cpp.obj
+[115/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/libraries/np/np_handler/np_handler_web_api.cpp.obj
+[116/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/libraries/np/np_profile_dialog/np_profile_dialog.cpp.obj
+[117/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/libraries/np/np_handler/np_handler.cpp.obj
+[118/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/libraries/np/signaling_handler.cpp.obj
+[119/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/libraries/np/np_handler/np_handler_trophy.cpp.obj
+[120/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/libraries/np/np_handler/np_handler_score.cpp.obj
+[121/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/libraries/np/np_handler/np_handler_tus.cpp.obj
+[122/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/libraries/np/np_signaling/np_signaling.cpp.obj
+[123/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/libraries/np/np_handler/np_handler_invitation.cpp.obj
+[124/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/libraries/np/np_score/np_score.cpp.obj
+[125/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/libraries/playgo/playgo_dialog.cpp.obj
+[126/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/libraries/playgo/playgo.cpp.obj
+[127/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/libraries/np/np_signaling/np_signaling_state.cpp.obj
+[128/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/libraries/np/np_web_api2/np_web_api2.cpp.obj
+[129/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/libraries/np/np_web_api/np_web_api.cpp.obj
+[130/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/libraries/np/np_web_api2/np_web_api2_context.cpp.obj
+[131/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/libraries/usbd/usbstorage.cpp.obj
+[132/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/libraries/signin_dialog/signindialog.cpp.obj
+[133/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/libraries/np/np_utility/np_utility.cpp.obj
+[134/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/libraries/ime/error_dialog.cpp.obj
+[135/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/libraries/np/np_tus/np_tus.cpp.obj
+[136/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/libraries/usbd/emulated/dimensions.cpp.obj
+[137/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/libraries/np/np_signaling/np_signaling_helpers.cpp.obj
+[138/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/libraries/np/np_web_api/np_web_api_internal.cpp.obj
+[139/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/libraries/usbd/usbd.cpp.obj
+[140/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/libraries/ime/ime.cpp.obj
+[141/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/libraries/videodec/videodec2.cpp.obj
+[142/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/libraries/videodec/videodec.cpp.obj
+[143/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/libraries/videodec/vdecsw.cpp.obj
+[144/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/libraries/ime/ime_dialog.cpp.obj
+[145/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/libraries/ime/ime_dialog_ui.cpp.obj
+[146/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/thread.cpp.obj
+[147/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/tls.cpp.obj
+[148/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/devtools/options.cpp.obj
+[149/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/user_manager.cpp.obj
+[150/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/devtools/widget/memory_map.cpp.obj
+[151/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/signals.cpp.obj
+[152/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/module.cpp.obj
+[153/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/user_settings.cpp.obj
+[154/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/libraries/net/net.cpp.obj
+[155/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/libraries/net/net_kernel.cpp.obj
+[156/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/libraries/net/net_upnp.cpp.obj
+[157/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/linker.cpp.obj
+[158/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/devtools/widget/cmd_list.cpp.obj
+[159/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/debug_state.cpp.obj
+[160/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/libraries/fiber/fiber.cpp.obj
+[161/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/shader_recompiler/recompiler.cpp.obj
+[162/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/devtools/layer.cpp.obj
+[163/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/shader_recompiler/backend/spirv/emit_spirv_floating_point.cpp.obj
+[164/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/shader_recompiler/backend/spirv/emit_spirv.cpp.obj
+[165/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/shader_recompiler/frontend/translate/data_share.cpp.obj
+[166/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/shader_recompiler/frontend/translate/scalar_flow.cpp.obj
+[167/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/shader_recompiler/frontend/translate/export.cpp.obj
+[168/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/shader_recompiler/frontend/translate/scalar_alu.cpp.obj
+[169/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/cpu_patches.cpp.obj
+[170/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/shader_recompiler/frontend/translate/scalar_memory.cpp.obj
+[171/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/devtools/widget/shader_list.cpp.obj
+[172/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/core/memory.cpp.obj
+[173/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/shader_recompiler/frontend/translate/vector_alu.cpp.obj
+[174/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/shader_recompiler/frontend/translate/vector_interpolation.cpp.obj
+[175/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/shader_recompiler/frontend/translate/vector_memory.cpp.obj
+[176/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/shader_recompiler/frontend/structured_control_flow.cpp.obj
+[177/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/shader_recompiler/frontend/translate/translate.cpp.obj
+[178/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/video_core/renderer_vulkan/liverpool_to_vk.cpp.obj
+[179/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/video_core/renderer_vulkan/vk_compute_pipeline.cpp.obj
+[180/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/video_core/renderer_vulkan/vk_pipeline_common.cpp.obj
+[181/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/video_core/renderer_vulkan/vk_semaphore.cpp.obj
+[182/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/video_core/renderer_vulkan/vk_graphics_pipeline.cpp.obj
+[183/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/shader_recompiler/ir/passes/flatten_extended_userdata_pass.cpp.obj
+[184/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/video_core/renderer_vulkan/vk_runtime.cpp.obj
+[185/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/video_core/renderer_vulkan/vk_instance.cpp.obj
+[186/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/video_core/renderer_vulkan/vk_pipeline_serialization.cpp.obj
+[187/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/video_core/renderer_vulkan/vk_platform.cpp.obj
+[188/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/video_core/renderer_vulkan/vk_shader_hle.cpp.obj
+[189/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/video_core/amdgpu/liverpool.cpp.obj
+[190/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/video_core/renderer_vulkan/vk_pipeline_cache.cpp.obj
+[191/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/video_core/texture_cache/image.cpp.obj
+[192/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/video_core/buffer_cache/buffer_cache.cpp.obj
+[193/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/video_core/texture_cache/sampler.cpp.obj
+[194/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/video_core/renderer_vulkan/rb4_frame_dump.cpp.obj
+[195/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/rb4/embedded_game.cpp.obj
+[196/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/video_core/texture_cache/image_info.cpp.obj
+[197/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/video_core/texture_cache/image_view.cpp.obj
+[198/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/video_core/renderer_vulkan/vk_rasterizer.cpp.obj
+[199/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/video_core/renderer_vulkan/host_passes/pp_pass.cpp.obj
+[200/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/rb4/pkg_entry_names.cpp.obj
+[201/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/video_core/renderer_vulkan/vk_presenter.cpp.obj
+[202/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/rb4/controller_remap.cpp.obj
+[203/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/rb4/trophy_list.cpp.obj
+[204/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/rb4/game_image.cpp.obj
+[205/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/rb4/gfx_stats.cpp.obj
+[206/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/rb4/pkg_extractor.cpp.obj
+[207/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/video_core/cache_storage.cpp.obj
+[208/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/rb4/replacements/lookups.cpp.obj
+[209/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/rb4/native_hooks.cpp.obj
+[210/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/rb4/replacements/math.cpp.obj
+[211/240] Building CXX object CMakeFiles/RB4Native.dir/src/rb4native/loader/linker.cpp.obj
+[212/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/video_core/texture_cache/texture_cache.cpp.obj
+[213/240] Building CXX object CMakeFiles/RB4Native.dir/src/rb4native/loader/ps4_module.cpp.obj
+[214/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/rb4/game_install.cpp.obj
+[215/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/rb4/profiler.cpp.obj
+[216/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/emulator.cpp.obj
+[217/240] Building CXX object CMakeFiles/RB4Native.dir/src/rb4native/host/imports.cpp.obj
+[218/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/rb4/launcher_mode.cpp.obj
+[219/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/rb4/game_image_build.cpp.obj
+[220/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/video_core/page_manager.cpp.obj
+[221/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/rb4/hooks.cpp.obj
+[222/240] Building CXX object CMakeFiles/RB4Native.dir/src/rb4native/host/lib_kernel.cpp.obj
+[223/240] Building RC object CMakeFiles/RB4Native.dir/src/dist/shadps4.rc.res
+[224/240] Building CXX object CMakeFiles/RB4Native.dir/src/rb4native/host/lib_services.cpp.obj
+[225/240] Building CXX object CMakeFiles/RB4Native.dir/src/main.cpp.obj
+[226/240] Building CXX object CMakeFiles/RB4Native.dir/src/rb4native/host/log.cpp.obj
+[227/240] Building CXX object CMakeFiles/RB4Native.dir/src/rb4native/host/lib_pthread.cpp.obj
+[228/240] Building CXX object CMakeFiles/RB4Native.dir/src/rb4native/host/lib_savedata.cpp.obj
+D:/Rock-Band-4-PC/_build/src/src/rb4native/host/lib_savedata.cpp(214,79): warning: 'u8path<std::basic_string<char>, 0>' is deprecated: warning STL4021: The std::filesystem::u8path() overloads are deprecated in C++20. The constructors of std::filesystem::path provide equivalent functionality via construction from u8string, u8string_view, or iterators with value_type char8_t. You can define _SILENCE_CXX20_U8PATH_DEPRECATION_WARNING or _SILENCE_ALL_CXX20_DEPRECATION_WARNINGS to suppress this warning. [-Wdeprecated-declarations]
+  214 |     return HomeFolder() / std::to_string(user) / "savedata" / TitleId() / fs::u8path(dir_name);
+      |                                                                               ^
+C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\VC\Tools\MSVC\14.52.37025\include\filesystem(1410,5): note: 'u8path<std::basic_string<char>, 0>' has been explicitly marked deprecated here
+ 1410 |     _CXX20_DEPRECATE_U8PATH _NODISCARD path u8path(const _Src& _Source) { // construct a path from UTF-8 _Source
+      |     ^
+C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\VC\Tools\MSVC\14.52.37025\include\yvals_core.h(1273,7): note: expanded from macro '_CXX20_DEPRECATE_U8PATH'
+ 1273 |     [[deprecated("warning STL4021: "                                                                                 \
+      |       ^
+1 warning generated.
+[229/240] Building CXX object CMakeFiles/RB4Native.dir/src/rb4native/host/lib_time.cpp.obj
+[230/240] Building CXX object CMakeFiles/shadps4_objs.dir/src/sdl_window.cpp.obj
+[231/240] Building CXX object CMakeFiles/RB4Native.dir/src/rb4native/host/lib_files.cpp.obj
+[232/240] Building CXX object CMakeFiles/RB4Native.dir/src/rb4native/host/lib_trophy.cpp.obj
+[233/240] Building CXX object CMakeFiles/RB4Native.dir/src/rb4native/host/mounts.cpp.obj
+D:/Rock-Band-4-PC/_build/src/src/rb4native/host/mounts.cpp(41,35): warning: 'u8path<const char *, 0>' is deprecated: warning STL4021: The std::filesystem::u8path() overloads are deprecated in C++20. The constructors of std::filesystem::path provide equivalent functionality via construction from u8string, u8string_view, or iterators with value_type char8_t. You can define _SILENCE_CXX20_U8PATH_DEPRECATION_WARNING or _SILENCE_ALL_CXX20_DEPRECATION_WARNINGS to suppress this warning. [-Wdeprecated-declarations]
+   41 |         return *rest ? host / fs::u8path(rest) : host;
+      |                                   ^
+C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\VC\Tools\MSVC\14.52.37025\include\filesystem(1410,5): note: 'u8path<const char *, 0>' has been explicitly marked deprecated here
+ 1410 |     _CXX20_DEPRECATE_U8PATH _NODISCARD path u8path(const _Src& _Source) { // construct a path from UTF-8 _Source
+      |     ^
+C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\VC\Tools\MSVC\14.52.37025\include\yvals_core.h(1273,7): note: expanded from macro '_CXX20_DEPRECATE_U8PATH'
+ 1273 |     [[deprecated("warning STL4021: "                                                                                 \
+      |       ^
+1 warning generated.
+[234/240] Building CXX object CMakeFiles/RB4Native.dir/src/rb4native/host/lib_audio.cpp.obj
+[235/240] Building CXX object CMakeFiles/RB4Native.dir/src/rb4native/host/quit_prompt.cpp.obj
+[236/240] Building CXX object CMakeFiles/RB4Native.dir/src/rb4native/host/lib_pad.cpp.obj
+[237/240] Building CXX object CMakeFiles/RB4Native.dir/src/rb4native/host/options.cpp.obj
+[238/240] Building CXX object CMakeFiles/RB4Native.dir/src/rb4native/host/runtime.cpp.obj
+[239/240] Linking CXX executable RB4Native.exe

@@ -1,0 +1,130 @@
+From 91bb38b9cd0e908b85636549e21dbc408e8bd826 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sun, 6 Dec 2026 15:34:14 -0500
+Subject: [PATCH] rb4: Open the game's window on the launcher's monitor
+
+The launcher writes its monitor choice to rb4_options.toml (monitor: 1
+the primary display, 2.. the others in SDL's order), but the game never
+read it and always opened on the default display. The window is now
+created centred on that monitor, so fullscreen covers it; a monitor
+that is not connected falls back to the default, with a log line.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Jnri5zWEn2N7sPHcLwG3Bc
+---
+ src/rb4/launcher_mode.cpp | 13 +++++++++++++
+ src/rb4/launcher_mode.h   |  4 ++++
+ src/sdl_window.cpp        | 32 ++++++++++++++++++++++++++++++--
+ 3 files changed, 47 insertions(+), 2 deletions(-)
+
+diff --git a/src/rb4/launcher_mode.cpp b/src/rb4/launcher_mode.cpp
+index a8a392a5..6ebb4ffb 100644
+--- a/src/rb4/launcher_mode.cpp
++++ b/src/rb4/launcher_mode.cpp
+@@ -3,6 +3,8 @@
+ 
+ #include "rb4/launcher_mode.h"
+ 
++#include <algorithm>
++#include <cstdlib>
+ #include <fstream>
+ #include <string>
+ #include <unordered_map>
+@@ -140,6 +142,14 @@ std::optional<std::filesystem::path> LauncherGame() {
+     return std::nullopt;
+ }
+ 
++namespace {
++int g_launcher_monitor = 0;
++} // namespace
++
++int LauncherMonitor() {
++    return g_launcher_monitor;
++}
++
+ void ApplyLauncherOptions() {
+     const auto folder = ExecutableFolder();
+     std::error_code ec;
+@@ -179,6 +189,9 @@ void ApplyLauncherOptions() {
+     }
+     // Frame rate: the PS4's vertical blank rate, which the game presents on (60 as on the
+     // console). The game times songs by their audio, so above 60 it only draws more often.
++    if (const auto* monitor = get("monitor")) {
++        g_launcher_monitor = std::max(0, std::atoi(monitor->c_str()));
++    }
+     if (const auto* rate = get("rb4_frame_rate")) {
+         const int fps = std::atoi(rate->c_str());
+         if (fps >= 60 && fps <= 360) {
+diff --git a/src/rb4/launcher_mode.h b/src/rb4/launcher_mode.h
+index f5c68d83..c967afb5 100644
+--- a/src/rb4/launcher_mode.h
++++ b/src/rb4/launcher_mode.h
+@@ -35,4 +35,8 @@ std::optional<std::filesystem::path> BuildRequest(int argc, char* argv[]);
+ // rb4_options.toml. For this run only: nothing is saved to the emulator's config.
+ void ApplyLauncherOptions();
+ 
++// The launcher's monitor choice (rb4_options.toml "monitor"): 1 the primary display, 2.. the
++// others in SDL's order; 0 when there is none.
++int LauncherMonitor();
++
+ } // namespace Rb4
+diff --git a/src/sdl_window.cpp b/src/sdl_window.cpp
+index 7fd03411..9ec98d62 100644
+--- a/src/sdl_window.cpp
++++ b/src/sdl_window.cpp
+@@ -9,6 +9,7 @@
+ #include <SDL3/SDL_video.h>
+ #include <cmrc/cmrc.hpp>
+ #include <stb_image.h>
++#include <vector>
+ 
+ #include "common/assert.h"
+ #include "common/elf_info.h"
+@@ -30,6 +31,7 @@
+ #include "input/input_mouse.h"
+ #include "sdl_window.h"
+ #include "rb4/gfx_stats.h"
++#include "rb4/launcher_mode.h"
+ #include "video_core/renderer_vulkan/vk_rasterizer.h"
+ #include "rb4/game_image.h"
+ #include "video_core/renderdoc.h"
+@@ -114,8 +116,34 @@ WindowSDL::WindowSDL(s32 width_, s32 height_, Input::GameControllers* controller
+     SDL_PropertiesID props = SDL_CreateProperties();
+     SDL_SetStringProperty(props, SDL_PROP_WINDOW_CREATE_TITLE_STRING,
+                           std::string(window_title).c_str());
+-    SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_X_NUMBER, SDL_WINDOWPOS_CENTERED);
+-    SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_Y_NUMBER, SDL_WINDOWPOS_CENTERED);
++    // rb4: on the monitor chosen in the launcher (1 the primary display, 2.. the others in SDL's
++    // order), else the default one. Fullscreen then covers that monitor.
++    int position = SDL_WINDOWPOS_CENTERED;
++    if (const int monitor = Rb4::LauncherMonitor(); monitor > 0) {
++        int count = 0;
++        SDL_DisplayID* displays = SDL_GetDisplays(&count);
++        const SDL_DisplayID primary = SDL_GetPrimaryDisplay();
++        std::vector<SDL_DisplayID> ordered;
++        if (primary != 0) {
++            ordered.push_back(primary);
++        }
++        for (int i = 0; displays && i < count; ++i) {
++            if (displays[i] != primary) {
++                ordered.push_back(displays[i]);
++            }
++        }
++        SDL_free(displays);
++        if (monitor <= static_cast<int>(ordered.size())) {
++            position = static_cast<int>(SDL_WINDOWPOS_CENTERED_DISPLAY(ordered[monitor - 1]));
++            LOG_INFO(Frontend, "rb4: the game's window on monitor {} (display {})", monitor,
++                     ordered[monitor - 1]);
++        } else {
++            LOG_WARNING(Frontend, "rb4: monitor {} is not connected ({} displays)", monitor,
++                        ordered.size());
++        }
++    }
++    SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_X_NUMBER, position);
++    SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_Y_NUMBER, position);
+     SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_WIDTH_NUMBER, width);
+     SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_HEIGHT_NUMBER, height);
+     SDL_SetNumberProperty(props, "flags", SDL_WINDOW_VULKAN);
+-- 
+2.43.0
+

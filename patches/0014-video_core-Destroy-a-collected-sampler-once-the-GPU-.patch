@@ -1,0 +1,37 @@
+From 13d2ee67eb90a2bec875a1c2527aad72d0fb17d3 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 5 Dec 2026 10:02:27 -0500
+Subject: [PATCH 14/14] video_core: Destroy a collected sampler once the GPU is
+ done with it
+
+The sampler collector destroyed a sampler at once, while commands recorded or
+submitted could still use it. It is now erased through DeferOperation, as
+collected images already are.
+
+After the Bloodborne PC port (Supermedo/bloodborne_pc, GPL-2.0-or-later).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Jnri5zWEn2N7sPHcLwG3Bc
+---
+ src/video_core/texture_cache/texture_cache.cpp | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/src/video_core/texture_cache/texture_cache.cpp b/src/video_core/texture_cache/texture_cache.cpp
+index 34caed3f..bf77f847 100644
+--- a/src/video_core/texture_cache/texture_cache.cpp
++++ b/src/video_core/texture_cache/texture_cache.cpp
+@@ -1178,8 +1178,10 @@ void TextureCache::GarbageCollectSamplers() {
+         --num_deletions;
+         sampler_lru_cache.Free(sampler);
+         samplers.erase(sampler.hash);
++        // Commands recorded or submitted may still use it: destroyed once the GPU is done with
++        // them, as images are. After the Bloodborne PC port (GPL-2.0-or-later).
+         const auto sampler_id = slot_samplers.GetSlotId(sampler);
+-        slot_samplers.Erase(sampler_id);
++        scheduler.DeferOperation([this, sampler_id] { slot_samplers.Erase(sampler_id); });
+         return false;
+     };
+ 
+-- 
+2.43.0
+

@@ -1,0 +1,99 @@
+From 38fe9d57da7cd6c0752f6358f18f80fb59c72796 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sun, 6 Dec 2026 04:44:11 -0500
+Subject: [PATCH] rb4: Name Rock Band 4's trophies
+
+The trophy table now has every trophy's name and grade, with a short
+description of what to do written for this project. Trophy 0 is the
+platinum; trophies 1-61 count towards it.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Jnri5zWEn2N7sPHcLwG3Bc
+---
+ src/rb4/trophy_list.cpp | 70 +++++++++++++++++++++++++++++++++++++++--
+ 1 file changed, 67 insertions(+), 3 deletions(-)
+
+diff --git a/src/rb4/trophy_list.cpp b/src/rb4/trophy_list.cpp
+index 51ddf276..4429bbaf 100644
+--- a/src/rb4/trophy_list.cpp
++++ b/src/rb4/trophy_list.cpp
+@@ -17,9 +17,73 @@ namespace Rb4::Trophies {
+ 
+ namespace {
+ 
+-// Names and descriptions written for this project. Trophies missing here still
+-// work: they show as "Trophy N" (bronze) with their icon.
+-constexpr std::array<Entry, 0> kList{};
++// The trophies' names, grades and descriptions of what to do, the descriptions
++// written for this project. Trophies missing here still work: they show as
++// "Trophy N" (bronze) with their icon.
++constexpr std::array<Entry, 62> kList{{
++    {0, 'P', false, -1, "Rock Band 4 Platinum Trophy", "Unlock all the other trophies."},
++    {1, 'B', false, -1, "Seeing Stars", "Get five stars on any song in Quickplay."},
++    {2, 'B', false, -1, "Rock Band Fan", "Get 30 Quickplay songs to five stars on Medium, or three stars on Hard or Expert."},
++    {3, 'S', false, -1, "Rock Band Master", "Get five stars on Hard on every song that comes with the game, in Quickplay."},
++    {4, 'G', false, -1, "Rock Band Immortal", "Get five stars on Expert on every song that comes with the game, in Quickplay."},
++    {5, 'B', false, -1, "Well Played", "Get gold stars on a song in Quickplay."},
++    {6, 'G', false, -1, "Living Room Legend", "Get gold stars on 30 different songs in Quickplay."},
++    {7, 'B', false, -1, "Golden Opportunity", "Get gold stars while playing a request."},
++    {8, 'B', false, -1, "Leave Them Wanting More", "Get gold stars while playing an encore."},
++    {9, 'S', false, -1, "Don't Shred on Me", "On Expert, play every note of a scripted guitar solo using only the solo buttons."},
++    {10, 'B', false, -1, "Just for Kicks", "On Hard or Expert drums, hit 90% or more of a song's kick pedal notes."},
++    {11, 'S', false, -1, "Going Solo", "On Hard or Expert, hit 85% or more of every scripted guitar solo in the game."},
++    {12, 'B', false, -1, "In the Pocket", "Build a 500-note streak on bass."},
++    {13, 'B', false, -1, "Pitch Session", "Land a Triple Awesome on a harmonies phrase."},
++    {14, 'B', false, -1, "Serious Pipes", "On Hard vocals, get Awesome on 90% or more of the phrases in six songs."},
++    {15, 'B', false, -1, "Filling Out Nicely", "Nail 10 new Dynamic Drum Fills without a miss."},
++    {16, 'S', false, -1, "Case in Points", "Score over a million points on one song in Quickplay."},
++    {17, 'S', false, -1, "Settle the Score", "Pass ten million points in total across your Quickplay songs."},
++    {18, 'B', false, -1, "Overflowing Overdrive", "Keep Overdrive going for a full minute or longer."},
++    {19, 'S', false, -1, "Smooth Cooperators", "Push the band multiplier up to 8x."},
++    {20, 'B', false, -1, "Give It a Rest", "As the singer, activate Overdrive four or more times in one song."},
++    {21, 'B', false, -1, "Ultimate Fantasy", "Reach 300,000 fans on Tour, counting all your bands."},
++    {22, 'B', false, -1, "Yeah, We Know That One", "Succeed at a request in Career mode."},
++    {23, 'B', false, -1, "Thank You, Good Night", "Succeed at an encore in Career mode."},
++    {24, 'B', false, -1, "Breaking Out", "Set off on tour from your hometown in Career mode."},
++    {25, 'B', false, -1, "Continental Drift", "Take your Career mode tour to another continent."},
++    {26, 'B', false, -1, "Tour of Booty", "Bring in $150,000 or more on Tour, counting all your bands."},
++    {27, 'B', false, -1, "No Bonus About It", "Finish ten different Bonus Sets during Career mode."},
++    {28, 'B', false, -1, "Road Hard", "Play 50 different shows in Career mode."},
++    {29, 'B', false, -1, "Local Favorite", "Win over a city's fans until it unlocks a Fan Showcase in Career mode."},
++    {30, 'B', false, -1, "Popularity Contest", "Unlock eight Fan Showcases in Career mode."},
++    {31, 'S', false, -1, "Embrace Your Destiny", "Play a whole Career mode story to its end."},
++    {32, 'B', false, -1, "Clothes to the Edge", "Spend more than $100,000 in the Rock Shop."},
++    {33, 'B', false, -1, "Gifted and Talented", "Win a custom guitar or piece of clothing in Career mode."},
++    {34, 'B', false, -1, "Duly Impressed", "Reach Impressive stage presence during a show."},
++    {35, 'B', false, -1, "Legend of Stage and Screen", "Reach Legendary stage presence during a show."},
++    {36, 'B', false, -1, "Stage Presents", "Collect five stage presence awards in one song."},
++    {37, 'S', false, -1, "Locked In", "Win the Full Streak stage presence award five songs in a row."},
++    {38, 'B', false, -1, "Fast Learner", "Finish the Basic Guitar Solo tutorial."},
++    {39, 'B', false, -1, "Ol' Fancy Fingers McGranahan", "Play a Freestyle Guitar Solo from start to finish without dropping your streak."},
++    {40, 'B', false, -1, "Off the Charts", "Get a Freestyle! rating on a vocal phrase."},
++    {41, 'B', false, -1, "Wingin' It", "Get three Freestyle! vocal ratings in the same song."},
++    {42, 'B', false, -1, "One More Song", "Play an encore in Play a Show."},
++    {43, 'B', false, -1, "Set for Life", "Play a show of five sets in Play a Show."},
++    {44, 'B', false, -1, "Tune Up", "Run the audio and video calibration."},
++    {45, 'B', false, -1, "Don't Even Need It", "End a song with your Overdrive meter full."},
++    {46, 'B', false, -1, "I Regret Nothing", "Fail a song you voted to play."},
++    {47, 'B', false, -1, "Creative Differences", "Have all four players vote for something different."},
++    {48, 'B', false, -1, "I Told You I Hated This One", "As the singer, fail a song you voted against."},
++    {49, 'B', false, -1, "All Tapped Out", "Play a Freestyle Guitar Solo that is 80% or more tapping."},
++    {50, 'B', false, -1, "It's All for the Fans", "Say no to three encores or requests in a row."},
++    {51, 'B', false, -1, "The Brutal Truth", "Finish a song in Brutal mode."},
++    {52, 'B', false, -1, "Seeing Red", "Get crimson stars on a song in Brutal mode."},
++    {53, 'B', false, -1, "Career-Minded", "Play through to the end of your band's career in Rockudrama."},
++    {54, 'S', false, -1, "Mind Blown, No Doubt", "Collect every Rockudrama reward."},
++    {55, 'B', false, -1, "Setting the Bar", "Hit level 10."},
++    {56, 'S', false, -1, "Throne's Eye View", "Hit level 50."},
++    {57, 'B', false, -1, "Blistering Performance", "Get your skill rating to 700 or higher on any instrument."},
++    {58, 'B', false, -1, "Untouchable", "Get your skill rating to 900 or higher on any instrument."},
++    {59, 'B', false, -1, "Crew's in Charge", "Help your crew win a Crew Badge (given when a Weekly Challenge closes)."},
++    {60, 'B', false, -1, "All I Do Is Pin", "Win your first Individual Badge (given when a Weekly Challenge closes)."},
++    {61, 'B', false, -1, "Higher Ground", "Get your crew moved up a tier (given when a Weekly Challenge closes)."},
++}};
+ 
+ std::vector<int> IconIds(const std::filesystem::path& icons_dir) {
+     std::vector<int> ids;
+-- 
+2.43.0
+

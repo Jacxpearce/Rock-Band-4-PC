@@ -1,0 +1,182 @@
+From 669192b5a4879203a4ebdb869f032e20d0cffbd0 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Mon, 7 Dec 2026 16:45:42 -0500
+Subject: [PATCH] rb4native: the quit prompt looks like the launcher's dialog
+ (its fonts, buttons and glyphs)
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Jnri5zWEn2N7sPHcLwG3Bc
+---
+ src/rb4native/host/quit_prompt.cpp | 137 ++++++++++++++++++++---------
+ 1 file changed, 97 insertions(+), 40 deletions(-)
+
+diff --git a/src/rb4native/host/quit_prompt.cpp b/src/rb4native/host/quit_prompt.cpp
+index 6f72d697..faf72514 100644
+--- a/src/rb4native/host/quit_prompt.cpp
++++ b/src/rb4native/host/quit_prompt.cpp
+@@ -9,6 +9,8 @@
+ // checked by its vtable first, so another version of the game just never shows the prompt.
+ 
+ #include <atomic>
++#include <cfloat>
++#include <filesystem>
+ #include <cstring>
+ #include <map>
+ #include <mutex>
+@@ -21,6 +23,7 @@
+ #include "imgui/imgui_layer.h"
+ #include "imports.h"
+ #include "log.h"
++#include "options.h"
+ 
+ namespace rb4 {
+ namespace {
+@@ -111,51 +114,105 @@ void QuitPromptFilter(s32 handle, PadData* data, s32 count) {
+ 
+ namespace {
+ 
+-// The prompt, drawn over the game like the launcher's dialogs.
++// The prompt, drawn over the game like the launcher's own "Quit the launcher?": a dark rounded
++// panel, the title in Oswald, the text in Source Sans, and two buttons with their glyphs, Cancel
++// and Quit (orange). The fonts are the launcher's (fonts\ next to the executable, SIL OFL); without
++// them the game's overlay font stands in.
++ImFont* g_title_font = nullptr;
++ImFont* g_text_font = nullptr;
++ImFont* g_button_font = nullptr;
++bool g_fonts_tried = false;
++
++void LoadFonts() {
++    g_fonts_tried = true;
++    ImFontAtlas* atlas = ImGui::GetIO().Fonts;
++    const auto load = [atlas](const char* file) -> ImFont* {
++        const std::filesystem::path path = ExeFolder() / "fonts" / file;
++        std::error_code ec;
++        if (!std::filesystem::exists(path, ec)) return nullptr;
++        const std::u8string utf8 = path.u8string();
++        return atlas->AddFontFromFileTTF(reinterpret_cast<const char*>(utf8.c_str()), 32.0f);
++    };
++    g_title_font = load("Oswald-SemiBold.ttf");
++    g_text_font = load("SourceSans3-Regular.ttf");
++    g_button_font = load("SourceSans3-SemiBold.ttf");
++    Log("quit prompt: launcher fonts %s", g_title_font && g_text_font && g_button_font
++                                              ? "loaded"
++                                              : "not found (fonts\\ next to the game)");
++}
++
++ImFont* Or(ImFont* font) {
++    return font ? font : ImGui::GetFont();
++}
++
++ImVec2 TextSize(ImFont* font, float size, const char* text) {
++    return font->CalcTextSizeA(size, FLT_MAX, 0.0f, text);
++}
++
++// A button's glyph: a dark disc with the button's letter in its colour.
++void Glyph(ImDrawList* draw, ImVec2 centre, float radius, const char* letter, ImU32 colour,
++           float size) {
++    draw->AddCircleFilled(centre, radius, IM_COL32(58, 58, 64, 255), 32);
++    draw->AddCircle(centre, radius, IM_COL32(20, 20, 24, 255), 32, radius * 0.12f);
++    ImFont* font = Or(g_button_font);
++    const ImVec2 t = TextSize(font, size, letter);
++    draw->AddText(font, size, ImVec2(centre.x - t.x * 0.5f, centre.y - t.y * 0.52f), colour, letter);
++}
++
+ class QuitPromptLayer final : public ImGui::Layer {
+ public:
+     void Draw() override {
+         if (!g_open) return;
++        if (!g_fonts_tried) {
++            LoadFonts();  // used from the next frame on
++            return;
++        }
+         const ImGuiViewport* viewport = ImGui::GetMainViewport();
+-        ImGui::GetBackgroundDrawList()->AddRectFilled(
+-            viewport->Pos,
+-            ImVec2(viewport->Pos.x + viewport->Size.x, viewport->Pos.y + viewport->Size.y),
+-            IM_COL32(0, 0, 0, 150));
+-        const float scale = viewport->Size.y / 1080.0f;
+-        ImGui::SetNextWindowPos(ImVec2(viewport->Pos.x + viewport->Size.x * 0.5f,
+-                                       viewport->Pos.y + viewport->Size.y * 0.5f),
+-                                ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+-        ImGui::SetNextWindowSize(ImVec2(620.0f * scale, 0.0f));
+-        ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 14.0f * scale);
+-        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(36.0f * scale, 30.0f * scale));
+-        ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 1.0f);
+-        ImGui::PushStyleColor(ImGuiCol_WindowBg, IM_COL32(18, 20, 28, 245));
+-        ImGui::PushStyleColor(ImGuiCol_Border, IM_COL32(255, 255, 255, 40));
+-        ImGui::Begin("##rb4_quit_prompt", nullptr,
+-                     ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
+-                         ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing |
+-                         ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoInputs);
+-        ImGui::SetWindowFontScale(0.75f * scale);
+-        ImGui::TextUnformatted("Quit the game?");
+-        ImGui::SetWindowFontScale(0.42f * scale);
+-        ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(200, 204, 214, 255));
+-        ImGui::TextWrapped("Your progress is saved as you play.");
+-        ImGui::PopStyleColor();
+-        ImGui::Dummy(ImVec2(0.0f, 18.0f * scale));
+-        ImGui::SetWindowFontScale(0.46f * scale);
+-        ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(46, 204, 64, 255));
+-        ImGui::TextUnformatted("Cross / A / Green fret");
+-        ImGui::PopStyleColor();
+-        ImGui::SameLine();
+-        ImGui::TextUnformatted("  Quit");
+-        ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(232, 52, 58, 255));
+-        ImGui::TextUnformatted("Circle / B / Red fret");
+-        ImGui::PopStyleColor();
+-        ImGui::SameLine();
+-        ImGui::TextUnformatted("  Keep playing");
+-        ImGui::End();
+-        ImGui::PopStyleColor(2);
+-        ImGui::PopStyleVar(3);
++        ImDrawList* draw = ImGui::GetForegroundDrawList();
++        const ImVec2 origin = viewport->Pos, size = viewport->Size;
++        const float k = size.y / 1080.0f;  // laid out for 1080 lines
++        draw->AddRectFilled(origin, ImVec2(origin.x + size.x, origin.y + size.y),
++                            IM_COL32(0, 0, 0, 140));
++
++        // The panel.
++        const float width = 740.0f * k, height = 282.0f * k, pad = 40.0f * k;
++        const ImVec2 a(origin.x + (size.x - width) * 0.5f, origin.y + (size.y - height) * 0.5f);
++        const ImVec2 b(a.x + width, a.y + height);
++        draw->AddRectFilled(a, b, IM_COL32(28, 28, 32, 250), 24.0f * k);
++        draw->AddRect(a, b, IM_COL32(255, 255, 255, 34), 24.0f * k, 0, 1.0f);
++
++        // The title and the text.
++        draw->AddText(Or(g_title_font), 46.0f * k, ImVec2(a.x + pad, a.y + 34.0f * k),
++                      IM_COL32(240, 240, 244, 255), "Quit the game?");
++        draw->AddText(Or(g_text_font), 22.0f * k, ImVec2(a.x + pad, a.y + 108.0f * k),
++                      IM_COL32(160, 160, 168, 255), "Your progress is saved as you play.");
++
++        // The buttons, right-aligned: Cancel (B), Quit (A).
++        const float button_h = 66.0f * k, gap = 20.0f * k, radius = 13.0f * k;
++        const float glyph_text = 18.0f * k, label = 24.0f * k;
++        ImFont* font = Or(g_button_font);
++        const float quit_w = 160.0f * k, cancel_w = 182.0f * k;
++        const float y = b.y - pad - button_h + 6.0f * k;
++        const ImVec2 quit_a(b.x - pad - quit_w, y), quit_b(b.x - pad, y + button_h);
++        const ImVec2 cancel_a(quit_a.x - gap - cancel_w, y), cancel_b(quit_a.x - gap, y + button_h);
++
++        draw->AddRectFilled(cancel_a, cancel_b, IM_COL32(22, 22, 26, 255), 14.0f * k);
++        draw->AddRect(cancel_a, cancel_b, IM_COL32(255, 255, 255, 38), 14.0f * k, 0, 1.0f);
++        draw->AddRectFilled(quit_a, quit_b, IM_COL32(255, 159, 46, 255), 14.0f * k);
++
++        const auto contents = [&](ImVec2 box_a, ImVec2 box_b, const char* letter, ImU32 letter_colour,
++                                  const char* text, ImU32 text_colour) {
++            const ImVec2 t = TextSize(font, label, text);
++            const float inner = radius * 2.0f + 16.0f * k + t.x;
++            const float x = (box_a.x + box_b.x - inner) * 0.5f;
++            const float cy = (box_a.y + box_b.y) * 0.5f;
++            Glyph(draw, ImVec2(x + radius, cy), radius, letter, letter_colour, glyph_text);
++            draw->AddText(font, label, ImVec2(x + radius * 2.0f + 16.0f * k, cy - t.y * 0.52f),
++                          text_colour, text);
++        };
++        contents(cancel_a, cancel_b, "B", IM_COL32(232, 52, 58, 255), "Cancel",
++                 IM_COL32(214, 214, 220, 255));
++        contents(quit_a, quit_b, "A", IM_COL32(92, 200, 70, 255), "Quit", IM_COL32(28, 28, 32, 255));
+     }
+     bool ShouldKeepDrawing() override { return g_open; }
+ };
+-- 
+2.43.0
+
