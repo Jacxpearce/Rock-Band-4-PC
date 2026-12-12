@@ -189,3 +189,5 @@ launcher and the RB4Recomp.exe stand-in are under the MIT License. Third-party c
 
 Rock Band is a trademark of Harmonix Music Systems. This project is not affiliated with or endorsed by Harmonix, Sony
 Interactive Entertainment or the shadPS4 project.
+#   R o c k - B a n d - 4 - P C - F i l e s  
+ 
