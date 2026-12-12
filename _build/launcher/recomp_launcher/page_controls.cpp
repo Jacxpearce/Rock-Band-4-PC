@@ -46,16 +46,30 @@ constexpr int kInputLeftTrigger = 32;
 constexpr int kInputRightTrigger = 33;
 constexpr uint64_t Bit(int input) { return uint64_t(1) << input; }
 
-constexpr int kControls = 13;
-enum Control : int { kA, kB, kX, kY, kLB, kRB, kLT, kRT, kLS, kRS, kStart, kBack, kGuide };
-constexpr const char* kControlNames[kControls] = {"a",  "b",  "x",  "y",     "lb",   "rb",   "lt",
-                                                  "rt", "ls", "rs", "start", "back", "guide"};
+// A stick pushed most of the way (the emulator's src/rb4/controller_remap.cpp): 36-43, the left stick's up, down,
+// left and right, then the right stick's. For the strum (D-pad up and down), which a controller can have on a stick.
+constexpr int kInputStickFirst = 36;
+constexpr int kInputStickLast = 43;
+
+constexpr int kControls = 15;
+enum Control : int { kA, kB, kX, kY, kLB, kRB, kLT, kRT, kLS, kRS, kStart, kBack, kGuide, kDpUp, kDpDown };
+constexpr const char* kControlNames[kControls] = {"a",  "b",  "x",     "y",    "lb",    "rb",   "lt",    "rt",
+                                                  "ls", "rs", "start", "back", "guide", "dpup", "dpdown"};
 
 struct InputName {
   const char* name;
   int input;
 };
 constexpr InputName kInputNames[] = {
+    // The sticks first: a strum on a stick keeps the D-pad too, and its chip shows the stick.
+    {"lsup", kInputStickFirst},
+    {"lsdown", kInputStickFirst + 1},
+    {"lsleft", kInputStickFirst + 2},
+    {"lsright", kInputStickFirst + 3},
+    {"rsup", kInputStickFirst + 4},
+    {"rsdown", kInputStickFirst + 5},
+    {"rsleft", kInputStickFirst + 6},
+    {"rsright", kInputStickFirst + 7},
     {"south", SDL_GAMEPAD_BUTTON_SOUTH},
     {"east", SDL_GAMEPAD_BUTTON_EAST},
     {"west", SDL_GAMEPAD_BUTTON_WEST},
@@ -103,6 +117,8 @@ constexpr Sources kDefaultSources = {
     Bit(SDL_GAMEPAD_BUTTON_START),
     Bit(SDL_GAMEPAD_BUTTON_BACK),
     Bit(SDL_GAMEPAD_BUTTON_GUIDE) | Bit(SDL_GAMEPAD_BUTTON_MISC1) | Bit(SDL_GAMEPAD_BUTTON_TOUCHPAD),
+    Bit(SDL_GAMEPAD_BUTTON_DPAD_UP),
+    Bit(SDL_GAMEPAD_BUTTON_DPAD_DOWN),
 };
 
 std::string_view Trim(std::string_view s) {
@@ -536,6 +552,13 @@ Label LabelOf(int input, SDL_GamepadType type) {
     case SDL_GAMEPAD_BUTTON_DPAD_RIGHT:
       return {"", Icon::kArrowRight};
     default:
+      if (input >= kInputStickFirst && input <= kInputStickLast) {
+        static const char* const kArrows[] = {"\xE2\x86\x91", "\xE2\x86\x93", "\xE2\x86\x90", "\xE2\x86\x92"};
+        const int n = input - kInputStickFirst;
+        const char* stick = n < 4 ? (family == Family::kPlayStation ? "L stick " : "LS ")
+                                  : (family == Family::kPlayStation ? "R stick " : "RS ");
+        return {std::string(stick) + kArrows[n % 4]};
+      }
       if (input >= SDL_GAMEPAD_BUTTON_MISC2 && input <= SDL_GAMEPAD_BUTTON_MISC6) {
         return {"M" + std::to_string(input - SDL_GAMEPAD_BUTTON_MISC2 + 2)};
       }
@@ -586,6 +609,10 @@ int ControlOf(int bind) {
       return kStart;
     case Bind::kBack:
       return kBack;
+    case Bind::kDpadUp:
+      return kDpUp;
+    case Bind::kDpadDown:
+      return kDpDown;
     default:
       return -1;
   }
@@ -756,7 +783,20 @@ bool App::OnPadCapture(const SDL_Event& event) {
           AssignPad(trigger == 0 ? kInputLeftTrigger : kInputRightTrigger);
         }
       }
-      // A stick, for a control in a song: at rest as the wait began, then pushed most of the way.
+      // A stick, for a control in a song or the strum (D-pad up or down): at rest as the wait began, then pushed most of
+      // the way. The strum's keeps the D-pad (AssignPad).
+      if (song_listen_ < 0 && (pad_listen_ == kDpUp || pad_listen_ == kDpDown) && event.gaxis.which == pad_listen_id_) {
+        const int which = event.gaxis.axis == SDL_GAMEPAD_AXIS_LEFTX || event.gaxis.axis == SDL_GAMEPAD_AXIS_LEFTY ? 0
+                          : event.gaxis.axis == SDL_GAMEPAD_AXIS_RIGHTX || event.gaxis.axis == SDL_GAMEPAD_AXIS_RIGHTY
+                              ? 1
+                              : -1;
+        if (which >= 0 && song_stick_free_[size_t(which)] && std::abs(int(event.gaxis.value)) > kTriggerPressed) {
+          const bool vertical = event.gaxis.axis == SDL_GAMEPAD_AXIS_LEFTY || event.gaxis.axis == SDL_GAMEPAD_AXIS_RIGHTY;
+          const bool negative = event.gaxis.value < 0;  // up or left (SDL's Y points down)
+          AssignPad(kInputStickFirst + which * 4 + (vertical ? (negative ? 0 : 1) : (negative ? 2 : 3)));
+          return true;
+        }
+      }
       int stick = event.gaxis.axis == SDL_GAMEPAD_AXIS_LEFTX || event.gaxis.axis == SDL_GAMEPAD_AXIS_LEFTY     ? 0
                   : event.gaxis.axis == SDL_GAMEPAD_AXIS_RIGHTX || event.gaxis.axis == SDL_GAMEPAD_AXIS_RIGHTY ? 1
                                                                                                                 : -1;
@@ -800,6 +840,10 @@ void App::AssignPad(int input) {
       }
     }
     sources[size_t(control)] = Bit(input);
+    // The strum on a stick keeps its D-pad direction.
+    if ((control == kDpUp || control == kDpDown) && input >= kInputStickFirst && input <= kInputStickLast) {
+      sources[size_t(control)] |= kDefaultSources[size_t(control)];
+    }
     // A control back on its usual button gets all its usual inputs again (A's Elite paddle with South).
     Sources base = SourcesFor(remap, type, false);
     for (int c = 0; c < kControls; ++c) {
@@ -1053,6 +1097,10 @@ float App::PadRows(ImVec2 origin, float width, SDL_JoystickID id, SDL_GamepadTyp
         SDL_Gamepad* gamepad = SDL_GetGamepadFromID(id);
         pad_trigger_free_ = {gamepad && SDL_GetGamepadAxis(gamepad, SDL_GAMEPAD_AXIS_LEFT_TRIGGER) < kTriggerFree,
                              gamepad && SDL_GetGamepadAxis(gamepad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) < kTriggerFree};
+        // The sticks at rest, for the strum's (D-pad up and down) on a stick.
+        auto axis = [gamepad](SDL_GamepadAxis which) { return gamepad ? std::abs(int(SDL_GetGamepadAxis(gamepad, which))) : 0; };
+        song_stick_free_ = {axis(SDL_GAMEPAD_AXIS_LEFTX) < kTriggerFree * 2 && axis(SDL_GAMEPAD_AXIS_LEFTY) < kTriggerFree * 2,
+                            axis(SDL_GAMEPAD_AXIS_RIGHTX) < kTriggerFree * 2 && axis(SDL_GAMEPAD_AXIS_RIGHTY) < kTriggerFree * 2};
       }
     } else if (row.control >= 0 && !listening && input >= 0 && !pad_release_wait_ && ClearPressed(state)) {
       // Cleared: no button presses it.

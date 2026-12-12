@@ -959,6 +959,13 @@ struct Texts {
   const char* group_glyphs;
   const char* glyphs_intro;
   const char* glyphs_note;
+  const char* window_follows_render = "The same as the render resolution, or the largest that fits your screen.";  // launcher next
+  // launcher next: the Image format row of a game that widens what it draws itself (game::kAspectRatioCvar).
+  const char* format_hint_own =
+      "The picture's shape. Your screen's fills it: on a 21:9 or 32:9 screen the game draws that much wider at the "
+      "render resolution's height (at most 3840 pixels wide). Another shape has bars where it differs. In Window mode "
+      "the window takes the shape chosen.";
+  const char* format_window_shape = "The window takes this shape.";
   const char* group_glyphs_launcher = "Glyphs";  // launcher next: the launcher's own glyphs, in another section
   // The Convert tab of a PlayStation 4 game: a Rock Band 3 package (rb3con) in the list.
   const char* convert_kind_con;

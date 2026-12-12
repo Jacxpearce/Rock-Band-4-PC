@@ -51,6 +51,7 @@ enum class ToggleGroup {
   kGame, kScreenEffects, kStart, kSmoothness, kUpscaling, kModsSound, kModsTools, kModsHighway, kModsStage,
   kModsHighwayLook, kModsNoteEffects, kModsVenues, kModsGameplay,
   kControlsGlyphs,  // launcher next: Controls > Glyphs (the game's button glyphs)
+  kScreen,  // Settings > Display > Screen, under Resolution (Rock Band 4's render resolution)
   kControlsLauncherGlyphs  // under them, a Glyphs group: the launcher's own glyphs only (a game whose section is another's)
 };
 

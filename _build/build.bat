@@ -1,10 +1,11 @@
 @echo off
-rem Builds shadPS4 (mothership-q/shadPS4-rb4, rb4dx at 39e61201) with this project's patches (patches\).
+rem Builds the emulator (the fork at rb4dx 39e61201) with this project's patches (patches\). build_all.ps1 does the same
+rem and shows its progress; this one only writes build.log.
 rem Output: build\shadPS4.exe next to this script. Everything is logged to build.log.
 setlocal
 set "ROOT=%~dp0"
 set "LOG=%ROOT%build.log"
-echo Building shadPS4 with the Rock Band 4 fixes. This can take 20-60 minutes.
+echo Building the emulator with the Rock Band 4 fixes. This can take 20-60 minutes.
 echo Progress is written to "%LOG%".
 echo started %date% %time% > "%LOG%"
 call :main >> "%LOG%" 2>&1
@@ -50,7 +51,8 @@ set "GIT_AUTHOR_NAME=Claude"
 set "GIT_AUTHOR_EMAIL=noreply@anthropic.com"
 git am --abort >nul 2>&1
 if exist "%SRC%\.git\rebase-apply" rmdir /s /q "%SRC%\.git\rebase-apply"
-git checkout -B rb4-work 39e61201 || exit /b 22
+rem -f: files changed by hand in src\ (a copy of someone's changes) do not stop the checkout; the patches are what is built.
+git checkout -f -B rb4-work 39e61201 || exit /b 22
 rem Files a previous build's patches added and git no longer tracks would stop "git am": remove them.
 git reset -q --hard || exit /b 24
 git clean -fdq || exit /b 24
@@ -69,6 +71,6 @@ rem No part of Rock Band 4 is built into the executable: the package is shared w
 rem installs the player's copy, and RB4Recomp.exe builds its code into RB4Game.dll on the player's PC.
 cmake -S . -B "%ROOT%build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang-cl -DCMAKE_CXX_COMPILER=clang-cl -DENABLE_DISCORD_RPC=OFF || exit /b 30
 cmake --build "%ROOT%build" --parallel || exit /b 31
-if not exist "%ROOT%build\shadPS4.exe" (echo ERROR: build\shadPS4.exe was not produced. & exit /b 32)
-echo OUTPUT: "%ROOT%build\shadPS4.exe"
+if not exist "%ROOT%build\shadPS4.exe" (echo ERROR: the emulator was not produced. & exit /b 32)
+echo OUTPUT: the emulator, "%ROOT%build" (shipped as RB4Recomp.exe)
 exit /b 0

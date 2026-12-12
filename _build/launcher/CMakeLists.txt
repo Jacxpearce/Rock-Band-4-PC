@@ -1,6 +1,6 @@
 # Rock Band 4 Launcher: RecompLauncher (ElGuslml, MIT; recomp_launcher/, version 3.39.0 with its PlayStation 4
 # support, GAME_PS4_TITLE_ID) with Rock Band 4's profile (launcher/, src/project.h, res/). Its Play button starts
-# RB4Recomp.exe, this project's build of shadPS4; its first run has RB4Recomp.exe install the player's packages.
+# RB4Native.exe, which also installs the player's packages on the first run.
 #
 # The launcher's libraries come from a ReXGlue SDK tree (REXSDK_DIR): Dear ImGui, SDL3, toml++, inja's nlohmann
 # json and stb, built here as the SDK builds them (static SDL3, imgui as an object library).
@@ -67,3 +67,9 @@ recomp_launcher_add(rb4_launcher
     SDK_DIR "${REXSDK_DIR}"
     INCLUDE_DIRS "${CMAKE_CURRENT_SOURCE_DIR}/src" "${CMAKE_CURRENT_SOURCE_DIR}/res")
 target_compile_definitions(rb4_launcher PRIVATE RECOMP_HAS_ICON)
+
+# RB4Recomp.exe: a small stand-in that starts RB4Native.exe (src/rb4recomp_stub.c), so that launchers up to 0.1.3,
+# whose updater wants a file of that name in a release, can update.
+add_executable(rb4recomp_stub WIN32 src/rb4recomp_stub.c)
+set_target_properties(rb4recomp_stub PROPERTIES OUTPUT_NAME "RB4Recomp")
+target_compile_definitions(rb4recomp_stub PRIVATE UNICODE _UNICODE)

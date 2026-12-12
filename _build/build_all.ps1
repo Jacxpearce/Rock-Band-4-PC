@@ -1,0 +1,259 @@
+# Builds Rock Band 4 PC in one go and shows how far it is while it works:
+#   1. the Visual Studio tools (with the "C++ Clang Compiler for Windows" component)
+#   2. the source: the fork at its release commit, then this project's patches (patches\*.patch)
+#   3. RB4Native.exe, compiled (its output is also in build.log)
+#   4. the launcher, compiled (also in launcher\launcher_build.log)
+#   5. the package folder ..\RB4Recomp
+#   6. the release: ..\Releases\RB4Recomp-<version>-build<N> and its zip (version: launcher\res\version.h;
+#      N counts the builds, build_number.txt)
+# A summary goes to build_all.log. Double-click build_all.bat to run it, or run this file from PowerShell.
+#
+# No part of Rock Band 4 is built into anything here: the package is shared without the game. The launcher installs
+# the player's own copy, and RB4Native.exe runs its code.
+
+$ErrorActionPreference = 'Stop'
+$Root = $PSScriptRoot
+Set-Location -LiteralPath $Root
+$AllLog = Join-Path $Root 'build_all.log'
+$BuildLog = Join-Path $Root 'build.log'
+$LauncherDir = Join-Path $Root 'launcher'
+$LauncherLog = Join-Path $LauncherDir 'launcher_build.log'
+$Src = Join-Path $Root 'src'
+$Started = Get-Date
+$Steps = 6
+$Host.UI.RawUI.WindowTitle = 'Building Rock Band 4 PC'
+
+Set-Content -LiteralPath $AllLog -Value "started $Started"
+Set-Content -LiteralPath $BuildLog -Value "started $Started"
+Set-Content -LiteralPath $LauncherLog -Value "started $Started"
+
+function Say([string]$Text, [string]$Color = 'Gray') {
+    Write-Host $Text -ForegroundColor $Color
+    Add-Content -LiteralPath $AllLog -Value $Text
+}
+
+function Step([int]$Number, [string]$Text) {
+    $elapsed = (Get-Date) - $Started
+    Write-Host ''
+    Say ('[{0}/{1}] {2}   ({3:mm\:ss} so far)' -f $Number, $Steps, $Text, $elapsed) 'Yellow'
+    $Host.UI.RawUI.WindowTitle = "Building Rock Band 4 PC: step $Number of ${Steps}: $Text"
+}
+
+function Finish([int]$Code, [string]$Text) {
+    $elapsed = (Get-Date) - $Started
+    Write-Host ''
+    if ($Code -eq 0) {
+        Say ('{0} ({1:hh\:mm\:ss})' -f $Text, $elapsed) 'Green'
+    } else {
+        Say ('FAILED: {0} ({1:hh\:mm\:ss})' -f $Text, $elapsed) 'Red'
+    }
+    Add-Content -LiteralPath $AllLog -Value "finished $(Get-Date) exit code $Code"
+    $Host.UI.RawUI.WindowTitle = if ($Code -eq 0) { 'Rock Band 4 PC: built' } else { 'Rock Band 4 PC: build FAILED' }
+    if ($Host.Name -eq 'ConsoleHost') { Read-Host 'Press Enter to close' | Out-Null }
+    exit $Code
+}
+
+# Runs a program: its output shown here as it comes, and added to `Log`. Returns its exit code.
+function Run([string]$Log, [string]$Exe, [string[]]$Arguments) {
+    $saved = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'  # a program's messages on stderr are not errors of this script
+    try {
+        & $Exe @Arguments 2>&1 | ForEach-Object {
+            $text = if ($_ -is [System.Management.Automation.ErrorRecord]) { $_.Exception.Message } else { "$_" }
+            Write-Host $text
+            Add-Content -LiteralPath $Log -Value $text
+        }
+        return $LASTEXITCODE
+    } finally {
+        $ErrorActionPreference = $saved
+    }
+}
+
+# --- 1. Visual Studio's tools ---
+Step 1 'Finding Visual Studio and its Clang compiler'
+$vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+if (-not (Test-Path -LiteralPath $vswhere)) { Finish 10 'the Visual Studio Installer was not found' }
+$vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Llvm.Clang -property installationPath
+if (-not $vs) { Finish 11 'no Visual Studio install has the "C++ Clang Compiler for Windows" component' }
+Say "Visual Studio: $vs"
+# vcvars64.bat's environment, taken into this script.
+$vcvars = Join-Path $vs 'VC\Auxiliary\Build\vcvars64.bat'
+$env:RB4_VCVARS = $vcvars
+cmd /c 'call "%RB4_VCVARS%" >nul && set' | ForEach-Object {
+    if ($_ -match '^([^=]+)=(.*)$') { Set-Item -Path "env:$($Matches[1])" -Value $Matches[2] }
+}
+$env:PATH = (Join-Path $vs 'VC\Tools\Llvm\x64\bin') + ';' + $env:PATH
+foreach ($tool in 'git', 'cmake', 'ninja', 'clang-cl') {
+    if (-not (Get-Command $tool -ErrorAction SilentlyContinue)) { Finish 13 "$tool was not found" }
+}
+Say ((& clang-cl --version | Select-Object -First 1) + '; ' + (& cmake --version | Select-Object -First 1))
+
+# --- 2. The source ---
+Step 2 'Preparing the source and applying the patches'
+# Drives such as exFAT do not record file owners, so git calls the repositories "dubious": trusted for this script
+# only (the global git config is not changed). git also needs a name for the commits "git am" makes.
+$env:GIT_CONFIG_COUNT = '1'
+$env:GIT_CONFIG_KEY_0 = 'safe.directory'
+$env:GIT_CONFIG_VALUE_0 = '*'
+$env:GIT_COMMITTER_NAME = 'Claude'
+$env:GIT_COMMITTER_EMAIL = 'noreply@anthropic.com'
+$env:GIT_AUTHOR_NAME = 'Claude'
+$env:GIT_AUTHOR_EMAIL = 'noreply@anthropic.com'
+if (-not (Test-Path -LiteralPath (Join-Path $Src '.git'))) {
+    Say 'Downloading the source (first build only)...'
+    if ((Run $BuildLog 'git' @('clone', '--branch', 'rb4dx', 'https://github.com/mothership-q/shadPS4-rb4.git', $Src)) -ne 0) {
+        Finish 20 'the source could not be downloaded (see build.log)'
+    }
+}
+Set-Location -LiteralPath $Src
+cmd /c 'git am --abort >nul 2>&1'
+$rebase = Join-Path $Src '.git\rebase-apply'
+if (Test-Path -LiteralPath $rebase) { Remove-Item -LiteralPath $rebase -Recurse -Force }
+# -f: files changed by hand in src\ (a copy of someone's changes) do not stop the checkout; the patches are what is
+# built. Then files a previous build's patches added, which git no longer tracks, are removed.
+if ((Run $BuildLog 'git' @('checkout', '-q', '-f', '-B', 'rb4-work', '39e61201')) -ne 0) { Finish 22 'git checkout failed (see build.log)' }
+if ((Run $BuildLog 'git' @('reset', '-q', '--hard')) -ne 0) { Finish 24 'git reset failed (see build.log)' }
+if ((Run $BuildLog 'git' @('clean', '-fdq')) -ne 0) { Finish 24 'git clean failed (see build.log)' }
+$patches = Get-ChildItem -LiteralPath (Join-Path $Root 'patches') -Filter '*.patch' | Sort-Object Name
+$i = 0
+foreach ($patch in $patches) {
+    $i++
+    Write-Progress -Activity 'Applying the patches' -Status $patch.Name -PercentComplete ($i * 100 / $patches.Count)
+    Say ('  {0,3}/{1}  {2}' -f $i, $patches.Count, $patch.Name)
+    if ((Run $BuildLog 'git' @('am', '-q', $patch.FullName)) -ne 0) {
+        cmd /c 'git am --abort >nul 2>&1'
+        Write-Progress -Activity 'Applying the patches' -Completed
+        Finish 23 "$($patch.Name) did not apply (see build.log)"
+    }
+}
+Write-Progress -Activity 'Applying the patches' -Completed
+Say 'Updating the submodules...'
+if ((Run $BuildLog 'git' @('submodule', 'update', '--init', '--recursive', '--depth', '1')) -ne 0) { Finish 25 'the submodules could not be updated (see build.log)' }
+# Put back any file missing from the submodules (a copy of this folder can leave some out).
+if ((Run $BuildLog 'git' @('submodule', 'foreach', '--quiet', '--recursive', 'git checkout -q -- .')) -ne 0) { Finish 27 'the submodules could not be restored (see build.log)' }
+# OpenAL Soft takes the address of std::unique_ptr::operator*, which Visual Studio 18's library no longer allows:
+# the same with a lambda (done once; nothing else of the submodule is changed).
+$alc = Join-Path $Src 'externals\openal-soft\alc\alc.cpp'
+$text = [IO.File]::ReadAllText($alc)
+$fixed = $text.Replace('std::views::transform(&ContextBase::EffectSlotCluster::operator*)',
+    'std::views::transform([](ContextBase::EffectSlotCluster &cluster) -> auto& { return *cluster; })')
+if ($fixed -ne $text) { [IO.File]::WriteAllText($alc, $fixed); Say 'OpenAL fix applied' }
+
+# --- 3. RB4Native.exe ---
+Step 3 'Compiling RB4Native.exe (20-60 minutes the first time, less after)'
+$build = Join-Path $Root 'build'
+if ((Run $BuildLog 'cmake' @('-S', '.', '-B', $build, '-G', 'Ninja', '-DCMAKE_BUILD_TYPE=Release',
+            '-DCMAKE_C_COMPILER=clang-cl', '-DCMAKE_CXX_COMPILER=clang-cl', '-DENABLE_DISCORD_RPC=OFF')) -ne 0) {
+    Finish 30 'the game could not be configured (see build.log)'
+}
+# RB4Native.exe alone: the game's own code run natively, with the renderer. It also installs the game.
+if ((Run $BuildLog 'cmake' @('--build', $build, '--parallel', '--target', 'RB4Native')) -ne 0) { Finish 31 'the game did not compile (see build.log)' }
+$native = Join-Path $build 'RB4Native.exe'
+if (-not (Test-Path -LiteralPath $native)) { Finish 32 'RB4Native.exe was not produced (see build.log)' }
+Say 'RB4Native.exe built' 'Green'
+
+# --- 4. The launcher ---
+Step 4 'Compiling the launcher'
+Set-Location -LiteralPath $LauncherDir
+if ((Run $LauncherLog 'cmake' @('-S', '.', '-B', 'launcher_build', '-G', 'Ninja', '-DCMAKE_BUILD_TYPE=Release',
+            '-DCMAKE_C_COMPILER=clang-cl', '-DCMAKE_CXX_COMPILER=clang-cl')) -ne 0) {
+    Finish 40 'the launcher could not be configured (see launcher\launcher_build.log)'
+}
+if ((Run $LauncherLog 'cmake' @('--build', 'launcher_build', '--target', 'rb4_launcher', 'rb4recomp_stub')) -ne 0) { Finish 41 'the launcher did not compile (see launcher\launcher_build.log)' }
+$launcher = Join-Path $LauncherDir 'launcher_build\Rock Band 4 Launcher.exe'
+if (-not (Test-Path -LiteralPath $launcher)) { Finish 42 'the launcher was not produced (see launcher\launcher_build.log)' }
+$stub = Join-Path $LauncherDir 'launcher_build\RB4Recomp.exe'
+if (-not (Test-Path -LiteralPath $stub)) { Finish 43 'the RB4Recomp.exe stand-in was not produced (see launcher\launcher_build.log)' }
+Say 'launcher built' 'Green'
+Set-Location -LiteralPath $Root
+
+# --- 5. The package ---
+Step 5 'Writing the package folder ..\RB4Recomp'
+function Folder([string]$Path) { if (-not (Test-Path -LiteralPath $Path)) { New-Item -ItemType Directory -Path $Path | Out-Null }; $Path }
+function CopyFiles([string]$From, [string]$Filter, [string]$To) {
+    Folder $To | Out-Null
+    Get-ChildItem -Path $From -Filter $Filter -File | Copy-Item -Destination $To -Force
+}
+function CopyTree([string]$From, [string]$To) {
+    Folder $To | Out-Null
+    Copy-Item -Path (Join-Path $From '*') -Destination $To -Recurse -Force
+}
+$Out = [IO.Path]::GetFullPath((Join-Path $Root '..\RB4Recomp'))
+Folder $Out | Out-Null
+Folder (Join-Path $Out 'user') | Out-Null  # the emulator keeps its data there
+Copy-Item -LiteralPath $native -Destination $Out -Force
+# RB4Recomp.exe is now only a stand-in that starts RB4Native.exe (for launchers up to 0.1.3, whose updater wants a
+# file of that name), and RB4Game.dll is no longer used: an earlier build's is removed.
+Copy-Item -LiteralPath $stub -Destination $Out -Force
+foreach ($old in @('RB4Game.dll')) {
+    $path = Join-Path $Out $old
+    if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Force; Say "removed the old $old" }
+}
+Copy-Item -LiteralPath $launcher -Destination $Out -Force
+Copy-Item -LiteralPath (Join-Path $Src 'LICENSE') -Destination (Join-Path $Out 'LICENSE.txt') -Force
+CopyFiles (Join-Path $Src 'LICENSES') '*' (Join-Path $Out 'licenses')
+Copy-Item -LiteralPath (Join-Path $LauncherDir 'recomp_launcher\LICENSE') -Destination (Join-Path $Out 'licenses\RecompLauncher-MIT.txt') -Force
+Copy-Item -LiteralPath (Join-Path $LauncherDir 'recomp_launcher\THIRD_PARTY_NOTICES.md') -Destination (Join-Path $Out 'licenses\RecompLauncher-THIRD_PARTY_NOTICES.md') -Force
+CopyFiles (Join-Path $Root 'patches') '*.patch' (Join-Path $Out 'source\emulator')
+CopyFiles $LauncherDir '*.patch' (Join-Path $Out 'source\launcher')
+Copy-Item -LiteralPath (Join-Path $Root 'README_package.txt') -Destination (Join-Path $Out 'README.txt') -Force
+# The launcher's button glyphs (Xelu's free controller prompts, CC0), and its fonts (Oswald, Source Sans 3; SIL OFL),
+# which RB4Native.exe's quit prompt also uses.
+$glyphs = Join-Path $LauncherDir 'glyphs'
+if (Test-Path -LiteralPath $glyphs) { CopyTree $glyphs (Join-Path $Out 'glyphs') }
+$fonts = Join-Path $LauncherDir 'recomp_launcher\fonts'
+foreach ($filter in 'Oswald-SemiBold.ttf', 'SourceSans3-Regular.ttf', 'SourceSans3-SemiBold.ttf', 'OFL-*.txt') {
+    CopyFiles $fonts $filter (Join-Path $Out 'fonts')
+}
+# ForgeTool, the LibForge fork's command line (LGPL 2.1, D:\LibForge-RE\LibForge): the Convert tab's converter, in
+# forgetool\ next to the launcher. Built there with its build.ps1; skipped with a warning when it is not built.
+$LibForge = 'D:\LibForge-RE\LibForge'
+$ForgeTool = Join-Path $LibForge 'LibForge\ForgeTool\bin\Release'
+if (Test-Path -LiteralPath (Join-Path $ForgeTool 'ForgeTool.exe')) {
+    CopyTree $ForgeTool (Join-Path $Out 'forgetool')
+    Copy-Item -LiteralPath (Join-Path $LibForge 'LICENSE.txt') -Destination (Join-Path $Out 'licenses\LibForge-LGPL.txt') -Force
+    Say "ForgeTool copied from $ForgeTool"
+} else {
+    Say "WARNING: ForgeTool is not built in ${ForgeTool}: no Convert tab converter" 'DarkYellow'
+}
+Say "package written to $Out" 'Green'
+
+# --- 6. The release ---
+Step 6 'Writing the release folder and its zip'
+# The package as it is shared, without anything of an install (no game, RB4Game.dll, add-ons or user data).
+$version = '0.0.0'
+$versionLine = Select-String -LiteralPath (Join-Path $LauncherDir 'res\version.h') -Pattern 'RECOMP_VERSION_STR\s+"([^"]+)"'
+if ($versionLine) { $version = $versionLine.Matches[0].Groups[1].Value }
+$numberFile = Join-Path $Root 'build_number.txt'
+$number = 0
+if (Test-Path -LiteralPath $numberFile) { [int]::TryParse((Get-Content -LiteralPath $numberFile -TotalCount 1), [ref]$number) | Out-Null }
+$number++
+Set-Content -LiteralPath $numberFile -Value $number
+$name = "RB4Recomp-$version-build$number"
+$Releases = [IO.Path]::GetFullPath((Join-Path $Root '..\Releases'))
+Folder $Releases | Out-Null
+$dist = Join-Path $Releases $name
+if (Test-Path -LiteralPath $dist) { Remove-Item -LiteralPath $dist -Recurse -Force }
+Folder $dist | Out-Null
+foreach ($file in 'RB4Native.exe', 'RB4Recomp.exe', 'Rock Band 4 Launcher.exe', 'LICENSE.txt', 'README.txt') {
+    $path = Join-Path $Out $file
+    if (Test-Path -LiteralPath $path) { Copy-Item -LiteralPath $path -Destination $dist -Force }
+}
+CopyTree (Join-Path $Out 'licenses') (Join-Path $dist 'licenses')
+if (Test-Path -LiteralPath (Join-Path $Out 'glyphs')) { CopyTree (Join-Path $Out 'glyphs') (Join-Path $dist 'glyphs') }
+CopyTree (Join-Path $Out 'fonts') (Join-Path $dist 'fonts')
+CopyFiles (Join-Path $Root 'patches') '*.patch' (Join-Path $dist 'source\emulator')
+CopyFiles $LauncherDir '*.patch' (Join-Path $dist 'source\launcher')
+if (Test-Path -LiteralPath (Join-Path $Out 'forgetool\ForgeTool.exe')) {
+    CopyTree (Join-Path $Out 'forgetool') (Join-Path $dist 'forgetool')
+    Run $AllLog 'git' @('-C', $LibForge, 'archive', '--format=zip', '-o', (Join-Path $dist 'source\forgetool-src.zip'), 'HEAD') | Out-Null
+}
+# The zip with '/' between folders (Compress-Archive of Windows PowerShell 5.1 writes '\', which the launcher's
+# updater would not take): .NET's ZipFile, the files at the archive's top.
+$zip = Join-Path $Releases "$name.zip"
+if (Test-Path -LiteralPath $zip) { Remove-Item -LiteralPath $zip -Force }
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+[IO.Compression.ZipFile]::CreateFromDirectory($dist, $zip)
+Say "release written to $dist (and $name.zip)" 'Green'
+
+Finish 0 "Rock Band 4 PC $version (build $number) is built: ..\RB4Recomp to play, ..\Releases\$name.zip to share"

@@ -124,10 +124,14 @@ bool SafeRelative(const std::string& name) {
   return true;
 }
 
-// What an update never writes: the game's files, the user's data and settings.
+// What an update never writes: the game's files, the user's data and settings. Rock Band 4's too: its code built on
+// the player's PC (game_code\, RB4Game.dll), its add-ons and songs (addcont\, DLC\, rb4_addons.txt) and the
+// emulator's user folder (user\: saves, trophies, the shader cache).
 bool Kept(const std::string& relative) {
   std::string first = Lower(relative.substr(0, relative.find('/')));
-  return first == "assets" || first == "userdata" || first == "logs" || first == "update" || EndsWith(relative, ".toml");
+  return first == "assets" || first == "userdata" || first == "logs" || first == "update" || first == "game_code" ||
+         first == "addcont" || first == "dlc" || first == "user" || first == "rb4game.dll" ||
+         first == "rb4_addons.txt" || EndsWith(relative, ".toml");
 }
 
 }  // namespace
@@ -373,14 +377,20 @@ void Update::Run(Release release, std::filesystem::path exe_dir) {
     clean();
     return;
   }
+  // An archive made by Windows PowerShell's Compress-Archive (5.1) separates folders with '\\': taken as '/'.
+  auto name_of = [](const zip::Entry& entry) {
+    std::string name = entry.name;
+    std::replace(name.begin(), name.end(), '\\', '/');
+    return name;
+  };
   std::string prefix;
   if (!archive.entries().empty()) {
-    const std::string& first = archive.entries().front().name;
+    const std::string first = name_of(archive.entries().front());
     size_t slash = first.find('/');
     if (slash != std::string::npos) {
       prefix = first.substr(0, slash + 1);
       for (const zip::Entry& entry : archive.entries()) {
-        if (entry.name.rfind(prefix, 0) != 0) {
+        if (name_of(entry).rfind(prefix, 0) != 0) {
           prefix.clear();
           break;
         }
@@ -391,7 +401,7 @@ void Update::Run(Release release, std::filesystem::path exe_dir) {
   std::vector<uint8_t> data;
   for (const zip::Entry& entry : archive.entries()) {
     if (entry.directory()) continue;
-    std::string relative = entry.name.substr(prefix.size());
+    std::string relative = name_of(entry).substr(prefix.size());
     if (relative.empty()) continue;
     if (!SafeRelative(relative)) {
       Fail("unsafe path in the archive: " + entry.name);

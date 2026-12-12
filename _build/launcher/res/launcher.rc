@@ -30,7 +30,7 @@ BEGIN
   BEGIN
     BLOCK "040904B0"
     BEGIN
-      VALUE "FileDescription", "Rock Band 4 Launcher - options for RB4Recomp.exe"
+      VALUE "FileDescription", "Rock Band 4 Launcher - options for RB4Native.exe"
       VALUE "FileVersion", RECOMP_LAUNCHER_VERSION_STR
       VALUE "ProductName", "RB4Recomp"
       VALUE "ProductVersion", RECOMP_VERSION_STR

@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <map>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -416,6 +417,12 @@ inline constexpr double kAspect32x9 = 3.5556;
 bool SameAspect(double a, double b);
 // The image's aspect ratio on `output` for Options::native_aspect: the output's for 0.
 double ImageAspect(Size output, double chosen);
+// "W:H" as a ratio (game::kAspectRatioCvar); 0 for anything else ("auto").
+double AspectOf(const std::string& value);
+// The size a game with game::kAspectRatioCvar draws for the render resolution `chosen` and the image's aspect ratio, as
+// the emulator computes it: the chosen one when the image is no wider, else as wide as the image at the chosen height
+// but at most 3840 wide (the height lowered to fit); the height a multiple of 8, the width of 16.
+Size RenderShape(Size chosen, double aspect);
 // An aspect ratio's usual name: "16:9", "21:9", "16:10"... (the nearest within 4 %), or "2.10:1".
 std::string AspectName(double aspect);
 
@@ -477,6 +484,10 @@ struct Settings {
   std::string profile_name;  // the current profile's name, UTF-8 (a PlayStation 4 game: its user name)
 
   const Monitor& CurrentMonitor() const;
+  // Display mode Window with a game whose render resolution the window follows (game::kWindowFollowsChoice: Rock
+  // Band 4's rb4_render_resolution): the window's size, the render resolution's, or the largest window that fits
+  // the monitor when it does not; nullopt otherwise (the chosen window size).
+  std::optional<Size> FollowedWindow() const;
   Size OutputSize() const;
   Size EffectiveScale() const;
   // After the monitor changed: its window sizes, and a size it does not offer becomes 1280x720.

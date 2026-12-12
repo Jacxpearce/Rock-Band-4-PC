@@ -15,21 +15,39 @@ const GameTexts& GameTextsFor(uint32_t) {
                   "Player 2's instrument", "What the game sees player 2's controller as.",
                   "Player 3's instrument", "What the game sees player 3's controller as.",
                   "Player 4's instrument", "What the game sees player 4's controller as.",
-                  "Button glyphs", "The buttons the launcher shows. The game keeps its own."},
+                  "Render resolution", "The size the game draws at. 1920x1080 is the PS4's.",
+                  "Button glyphs", "The buttons the launcher shows. The game keeps its own.",
+                  "Player 1's auto strum", "Playing guitar, the frets play notes without strumming.",
+                  "Player 2's auto strum", "Playing guitar, the frets play notes without strumming.",
+                  "Player 3's auto strum", "Playing guitar, the frets play notes without strumming.",
+                  "Player 4's auto strum", "Playing guitar, the frets play notes without strumming."},
       .choice_help = {
           "Guitar: a guitar the PC sees as a controller (an Xbox 360 guitar, or a CRKD in PC mode), its frets on "
           "the face buttons, whammy and tilt read as the game expects. Drums: a drum kit read the same way.",
           nullptr, nullptr, nullptr,
+          "The game draws its picture at this size, and the window shows it scaled to fit. Higher looks sharper and "
+          "needs a faster graphics card and more video memory; lower is faster. 1920x1080 is what the PS4 draws. On "
+          "a screen wider than 16:9 (Image format, below) the game draws that much wider at this height, up to 3840 "
+          "pixels wide.",
           "Automatic shows the buttons of the controller you are using (keys while you use the keyboard). Xbox 360 "
-          "is the launcher's own drawn buttons. The others always show that controller's buttons."},
+          "is the launcher's own drawn buttons. The others always show that controller's buttons.",
+          "On: in a song, each fret you press strums by itself, so you play with the frets alone (the strum still "
+          "works). In the menus the frets work as always. For a player whose instrument is Guitar, on the keyboard "
+          "or a controller.",
+          nullptr, nullptr, nullptr},
       .choice_values = {{{"Controller", "Guitar", "Drums"},
                          {"Controller", "Guitar", "Drums"},
                          {"Controller", "Guitar", "Drums"},
                          {"Controller", "Guitar", "Drums"},
-                         {"Automatic", "Xbox 360", "Xbox Series", "PlayStation 5", "Steam Deck", "Nintendo Switch"}}},
+                         {"1280 x 720", "1600 x 900", "1920 x 1080 (PS4)", "2560 x 1440", "3200 x 1800", "3840 x 2160"},
+                         {"Automatic", "Xbox 360", "Xbox Series", "PlayStation 5", "Steam Deck", "Nintendo Switch"},
+                         {"Off", "On"},
+                         {"Off", "On"},
+                         {"Off", "On"},
+                         {"Off", "On"}}},
       .extracting_title = "Installing the game",
       .extracting_text =
-          "RB4Recomp.exe installs the game, its update and its add-ons from your packages. This takes 10 to 30 "
+          "RB4Native.exe installs the game, its update and its add-ons from your packages. This takes 10 to 30 "
           "minutes. Do not close the launcher.",
   };
   return kEnglish;
@@ -48,10 +66,11 @@ const std::vector<GameControlGroup>& GameControlsFor(uint32_t) {
            {int(Bind::kLeftShoulder), "", 0xF5821F, 0xFFFFFF, "Orange fret · L1"},
            {int(Bind::kRightShoulder), "R1", 0x3A3F4B, 0xFFFFFF, "R1"},
        }},
-      {"Strum and whammy",
+      {"Strum, whammy and Overdrive",
        {
            {int(Bind::kDpadUp), "\xE2\x86\x91", 0x3A3F4B, 0xFFFFFF, "Strum up · Up", "D-pad up"},
            {int(Bind::kDpadDown), "\xE2\x86\x93", 0x3A3F4B, 0xFFFFFF, "Strum down · Down", "D-pad down"},
+           {int(Bind::kDpadLeft), "\xE2\x86\x90", 0x3A3F4B, 0xFFFFFF, "Overdrive (tilt) · Left", "D-pad left"},
            {int(Bind::kLeftTrigger), "L2", 0x3A3F4B, 0xFFFFFF, "L2 · Whammy (a guitar seen as a controller)"},
            {int(Bind::kRightTrigger), "R2", 0x3A3F4B, 0xFFFFFF, "R2 · Whammy (a controller playing guitar)"},
            {int(Bind::kLStickPress), "L3", 0x3A3F4B, 0xFFFFFF, "Solo frets (with the frets) · L3"},

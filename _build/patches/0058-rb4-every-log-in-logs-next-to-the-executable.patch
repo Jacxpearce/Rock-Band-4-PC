@@ -1,0 +1,98 @@
+From 70a1a6e4d08eab6594b5328e85ac11326c39132f Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 8 Dec 2026 14:31:02 -0500
+Subject: [PATCH] rb4: every log in logs\ next to the executable
+
+shadPS4's logs (rb4recomp.log, rb4recomp_start.log, imgui_log.txt), rb4.log, rb4_profile.log and
+RB4Native.log go to logs\ beside user\, where the launcher writes launcher_*.log, instead of
+user\log\ and the executable's folder.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Jnri5zWEn2N7sPHcLwG3Bc
+---
+ src/common/path_util.cpp       | 5 ++++-
+ src/rb4/hooks.cpp              | 4 +++-
+ src/rb4/profiler.cpp           | 4 +++-
+ src/rb4native/host/runtime.cpp | 6 +++++-
+ 4 files changed, 15 insertions(+), 4 deletions(-)
+
+diff --git a/src/common/path_util.cpp b/src/common/path_util.cpp
+index c5adbb9d..7519c0c8 100644
+--- a/src/common/path_util.cpp
++++ b/src/common/path_util.cpp
+@@ -116,7 +116,10 @@ static auto UserPaths = [] {
+     };
+ 
+     create_path(PathType::UserDir, user_dir);
+-    create_path(PathType::LogDir, user_dir / LOG_DIR);
++    // Rock Band 4: every log in one place, logs\ beside user\ (next to the executable, where the
++    // launcher writes its own launcher_*.log), not user\log\.
++    create_path(PathType::LogDir, user_dir.filename() == "user" ? user_dir.parent_path() / "logs"
++                                                                : user_dir / "logs");
+     create_path(PathType::ScreenshotsDir, user_dir / SCREENSHOTS_DIR);
+     create_path(PathType::ShaderDir, user_dir / SHADER_DIR);
+     create_path(PathType::GameDataDir, user_dir / GAMEDATA_DIR);
+diff --git a/src/rb4/hooks.cpp b/src/rb4/hooks.cpp
+index 73d7f4a6..601ef942 100644
+--- a/src/rb4/hooks.cpp
++++ b/src/rb4/hooks.cpp
+@@ -10,6 +10,7 @@
+ 
+ #include <Zydis/Zydis.h>
+ 
++#include "common/path_util.h"
+ #include "rb4/game_image.h"
+ #include "rb4/hooks.h"
+ 
+@@ -248,7 +249,8 @@ std::filesystem::path ExecutableFolder() {
+ 
+ void Log(const std::string& line) {
+     static std::mutex mutex;
+-    static std::ofstream file{ExecutableFolder() / "rb4.log", std::ios::app};
++    static std::ofstream file{Common::FS::GetUserPath(Common::FS::PathType::LogDir) / "rb4.log",
++                              std::ios::app};
+     LOG_INFO(Loader, "rb4: {}", line);
+     std::scoped_lock lock{mutex};
+     const auto now = std::chrono::floor<std::chrono::seconds>(std::chrono::system_clock::now());
+diff --git a/src/rb4/profiler.cpp b/src/rb4/profiler.cpp
+index b2ac3d85..6746fc27 100644
+--- a/src/rb4/profiler.cpp
++++ b/src/rb4/profiler.cpp
+@@ -1,6 +1,7 @@
+ // SPDX-FileCopyrightText: Copyright 2026 shadPS4 Emulator Project
+ // SPDX-License-Identifier: GPL-2.0-or-later
+ 
++#include "common/path_util.h"
+ #include "rb4/profiler.h"
+ 
+ #ifdef _WIN32
+@@ -106,7 +107,8 @@ void Run(uintptr_t base, uintptr_t size, int seconds) {
+     std::vector<std::pair<uint32_t, uint64_t>> sorted(hits.begin(), hits.end());
+     std::sort(sorted.begin(), sorted.end(),
+               [](const auto& a, const auto& b) { return a.second > b.second; });
+-    std::ofstream log{ExecutableFolder() / "rb4_profile.log", std::ios::trunc};
++    std::ofstream log{Common::FS::GetUserPath(Common::FS::PathType::LogDir) / "rb4_profile.log",
++                      std::ios::trunc};
+     log << "# samples " << samples << ", in the game's code " << in_game << ", seconds " << seconds
+         << "\n# offset hits\n";
+     for (size_t i = 0; i < std::min<size_t>(sorted.size(), 4000); ++i) {
+diff --git a/src/rb4native/host/runtime.cpp b/src/rb4native/host/runtime.cpp
+index 13b52242..d34b20fd 100644
+--- a/src/rb4native/host/runtime.cpp
++++ b/src/rb4native/host/runtime.cpp
+@@ -385,7 +385,11 @@ namespace Rb4Native {
+ void InstallHooks() {
+     char exe[MAX_PATH] = {};
+     GetModuleFileNameA(nullptr, exe, MAX_PATH);
+-    rb4::OpenLog((fs::path(exe).parent_path() / "RB4Native.log").string().c_str());
++    // logs\ next to the executable, with the launcher's and shadPS4's logs.
++    const fs::path logs = fs::path(exe).parent_path() / "logs";
++    std::error_code ec;
++    fs::create_directories(logs, ec);
++    rb4::OpenLog((logs / "RB4Native.log").string().c_str());
+     rb4::Log("RB4Native: Rock Band 4's code on the native runtime, with shadPS4's renderer");
+     auto& hooks = Rb4::Native::Get();
+     hooks.enabled = true;
+-- 
+2.43.0
+

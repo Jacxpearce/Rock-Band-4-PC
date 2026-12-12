@@ -477,6 +477,12 @@ void App::SettingsPage(const ImRect& rect) {
         row.locked_value = value;
         row.sub = t_.from_monitor_hint;
         row.help = t_.resolution_hint_screen;
+      } else if (const auto followed = settings_.FollowedWindow()) {
+        // The window follows the game's render resolution (Rock Band 4): its size is that row's.
+        row.locked = true;
+        row.locked_value = SizeText(*followed);
+        row.sub = t_.window_follows_render;
+        row.help = t_.window_follows_render;
       }
       for (size_t i = 0; i < settings_.window_sizes.size(); ++i) {
         row.values.push_back(SizeText(settings_.window_sizes[i]));
@@ -488,23 +494,31 @@ void App::SettingsPage(const ImRect& rect) {
       row.child = true;  // under Display mode, which decides it
       push(std::move(row));
     }
+    // The game's own rows about the picture's size (Rock Band 4's render resolution), under the window's.
+    toggle_rows(game::ToggleGroup::kScreen);
     // Image format, the image's aspect ratio: NativeXRenderer renders the screen's (filling it), 16:9, 21:9 or 32:9, with
     // bars where it differs from the screen's (D104); Xenos the screen's, if the game widens its cameras
     // (game::kUltrawideCvar), or 16:9.
     {
-      double screen = ImageAspect(output, 0.0);
-      bool applies = o.native || *game::kUltrawideCvar;
+      // A game that widens what it draws itself (game::kAspectRatioCvar, Rock Band 4 on the emulator): the screen's,
+      // 16:9, 21:9 and 32:9 as NativeXRenderer offers them. In Window mode the window takes the shape chosen
+      // (Settings::FollowedWindow), so there the window's own is 16:9; a screen narrower than 16:9 gets 16:9 with bars.
+      const bool own_widening = *game::kAspectRatioCvar && !o.native;
+      double screen = own_widening && o.display == kWindow ? kAspect16x9 : ImageAspect(output, 0.0);
+      const bool narrow = own_widening && screen < kAspect16x9 && !SameAspect(screen, kAspect16x9);
+      if (narrow) screen = kAspect16x9;
+      bool applies = o.native || *game::kUltrawideCvar || own_widening;
       OptionRow row;
       row.id = "format";
       row.title = t_.format;
-      row.help = t_.format_hint;
+      row.help = own_widening ? t_.format_hint_own : t_.format_hint;
       std::vector<double> aspects;
       auto offer = [&](double aspect) {
         if (std::none_of(aspects.begin(), aspects.end(), [&](double a) { return SameAspect(a, aspect); })) {
           aspects.push_back(aspect);
         }
       };
-      if (o.native) {
+      if (o.native || own_widening) {
         for (double aspect : {screen, kAspect16x9, kAspect21x9, kAspect32x9, o.native_aspect}) {
           if (aspect > 0.0) offer(aspect);
         }
@@ -521,11 +535,19 @@ void App::SettingsPage(const ImRect& rect) {
         // Each stored as Options::native_aspect: 0 for the screen's, which follows another monitor or window size.
         std::vector<double> stored;
         bool bars = o.native_aspect > 0.0 && SameAspect(o.native_aspect, kAspect16x9);
-        double current = o.native ? (o.native_aspect > 0.0 ? o.native_aspect : screen) : bars ? kAspect16x9 : screen;
+        double current = o.native || own_widening ? (o.native_aspect > 0.0 ? o.native_aspect : screen)
+                         : bars                     ? kAspect16x9
+                                                    : screen;
         for (size_t i = 0; i < aspects.size(); ++i) {
           bool own = SameAspect(aspects[i], screen);
           row.values.push_back(AspectName(aspects[i]));
-          row.subs.push_back(own ? t_.format_fills : aspects[i] > screen ? t_.format_bars_top : t_.format_bars_sides);
+          if (own_widening && o.display == kWindow) {
+            row.subs.push_back(own ? t_.format_fills : t_.format_window_shape);
+          } else if (narrow && own) {
+            row.subs.push_back(t_.format_bars_top);
+          } else {
+            row.subs.push_back(own ? t_.format_fills : aspects[i] > screen ? t_.format_bars_top : t_.format_bars_sides);
+          }
           row.tags.push_back(own ? t_.format_your_screen : "");
           row.tag_accent.push_back(true);
           stored.push_back(own ? 0.0 : aspects[i]);

@@ -1,8 +1,8 @@
 // Rock Band 4's launcher profile: everything RecompLauncher (recomp_launcher\, the same code for every game) knows
 // about this game. game.cpp has the game's own texts, palette.h its colors, art\background.svg its art. Made from
 // Rock Band Blitz's profile (the same author's RBBNXR); the field meanings are in recomp_launcher\game_types.h.
-// The game runs in RB4Recomp.exe, this project's build of the shadPS4 emulator (GPL-2.0-or-later), from the
-// player's own PlayStation 4 packages; the launcher's PS4 support is GAME_PS4_TITLE_ID (src\project.h).
+// The game runs in RB4Native.exe: the game's own code natively, with this project's build of the shadPS4
+// renderer and libraries (GPL-2.0-or-later), from the player's own PlayStation 4 packages; the launcher's PS4 support is GAME_PS4_TITLE_ID (src\project.h).
 
 #pragma once
 
@@ -21,15 +21,14 @@ namespace launcher::game {
 inline constexpr const char* kName = GAME_TITLE;
 inline constexpr const char* kRecompExecutable = GAME_EXE;
 inline constexpr const char* kLauncherExecutable = GAME_LAUNCHER GAME_EXE_SUFFIX;
-// Play runs the game's own code natively (RB4Native.exe: the native runtime with shadPS4's renderer) when it is
-// there and the install left the game's code in game_code\ (the player's own copy, moved there by RB4Recomp.exe's
-// installer); otherwise RB4Recomp.exe, which also installs the game. Windows only.
+// RB4Native.exe is the only game executable (kRecompExecutable too): it installs the game, its installer leaving
+// the game's code in game_code\, and runs that code natively. Windows only.
 inline constexpr const char* kNativeExecutable = "RB4Native.exe";
 inline constexpr const char* kNativeCodeCheck = "game_code/eboot.bin";
 inline constexpr const char* kLauncherName = GAME_LAUNCHER;
 inline constexpr const char* kConfigFile = GAME_CONFIG;
 inline constexpr const char* kOptionsFile = GAME_OPTIONS;
-// User data when the folder next to RB4Recomp.exe cannot be written: Documents\rb4.
+// User data when the folder next to RB4Native.exe cannot be written: Documents\rb4.
 inline constexpr const char* kDocumentsFolder = "rb4";
 inline constexpr const char* kVersion = RECOMP_VERSION_STR;
 
@@ -53,7 +52,7 @@ inline constexpr bool kUppercaseTitles = false;
 // --- The game files ---
 
 // The player's PlayStation 4 packages (the game 1.00, its update 2.21 and the Rivals Expansion Pack, fake packages
-// of their own copy) or a dump, installed by RB4Recomp.exe into assets\ (eboot.bin last) and addcont\ beside it.
+// of their own copy) or a dump, installed by RB4Native.exe into assets\ (eboot.bin last) and addcont\ beside it.
 // The Xbox fields stay for the common code: no title ID or executable CRC (the executable checks the game itself).
 inline constexpr const char* kDiscExecutable = GAME_XEX;
 // The profiles' store keys a game by a 32-bit title ID (profile_store.h): Rock Band 4's own, made from its PS4 title ID
@@ -65,10 +64,11 @@ inline constexpr uint64_t kInstalledBytes = 24000000000;
 inline constexpr int kFrameWidth = GAME_FRAME_WIDTH;
 inline constexpr int kFrameHeight = GAME_FRAME_HEIGHT;
 
-// --- Updates: none (no public releases) ---
+// --- Updates: the project's GitHub releases (updater.h): each release's zip (the build folder build_all.bat makes, its
+// top folder left out), tagged "v0.1.3" and so on as res/version.h ---
 
-inline constexpr const char* kReleasesApi = "";
-inline constexpr const char* kReleasesPage = "";
+inline constexpr const char* kReleasesApi = "https://api.github.com/repos/Jacxpearce/Rock-Band-4-PC/releases";
+inline constexpr const char* kReleasesPage = "https://github.com/Jacxpearce/Rock-Band-4-PC/releases";
 
 // --- Graphics ---
 
@@ -91,6 +91,11 @@ inline constexpr int kFrameRateDefault = 60;
 inline constexpr const char* kNoMsaaCvar = "";
 inline constexpr const char* kMsaaLabel = "";
 inline constexpr const char* kUltrawideCvar = "";
+// The image format (Settings > Display, Image format; Options::native_aspect): rb4_aspect_ratio, "auto" for the
+// screen's or "W:H". The emulator makes the game's render resolution as wide as it at the chosen height (at most 3840
+// wide), so a 21:9 or 32:9 screen is filled (src/rb4/launcher_mode.cpp, ChooseRenderSize); in Window mode the window
+// takes its shape (Settings::FollowedWindow). "" for a game without it.
+inline constexpr const char* kAspectRatioCvar = "rb4_aspect_ratio";
 
 // The game asks for its language itself.
 inline constexpr std::array<Language, 0> kLanguages{};
@@ -108,12 +113,26 @@ inline constexpr std::array<const char*, 3> kInstrumentValues{"controller", "gui
 // Xelu's free controller prompts, CC0): the controller's own with Automatic. The game keeps the PS4's own prompts.
 inline constexpr std::array<const char*, 6> kGlyphValues{"auto", "original", "xbox_series", "ps5", "steam_deck",
                                                           "switch"};
-inline constexpr std::array<Choice, 5> kChoices{{
+// The game's render resolution (Settings > Display > Screen, under Resolution): it draws and outputs at this size, the window shows it scaled
+// (the emulator passes the game's own -resolution switch; 1920x1080 is the PS4's).
+inline constexpr std::array<const char*, 6> kRenderResolutionValues{"1280x720",  "1600x900",  "1920x1080",
+                                                                     "2560x1440", "3200x1800", "3840x2160"};
+// In display mode Window, the window's size is the render resolution's (Settings::FollowedWindow); "" for none.
+inline constexpr const char* kWindowFollowsChoice = "rb4_render_resolution";
+// Each player's auto strum (rb4_player<N>_auto_strum, read by RB4Native.exe's pad library): playing guitar, a fret
+// pressed in a song strums by itself.
+inline constexpr std::array<const char*, 2> kAutoStrumValues{"off", "on"};
+inline constexpr std::array<Choice, 10> kChoices{{
     {.cvar = "rb4_player1_instrument", .values = kInstrumentValues, .default_value = "controller", .group = ToggleGroup::kControlsGlyphs, .quoted = true},
     {.cvar = "rb4_player2_instrument", .values = kInstrumentValues, .default_value = "controller", .group = ToggleGroup::kControlsGlyphs, .quoted = true},
     {.cvar = "rb4_player3_instrument", .values = kInstrumentValues, .default_value = "controller", .group = ToggleGroup::kControlsGlyphs, .quoted = true},
     {.cvar = "rb4_player4_instrument", .values = kInstrumentValues, .default_value = "controller", .group = ToggleGroup::kControlsGlyphs, .quoted = true},
+    {.cvar = "rb4_render_resolution", .values = kRenderResolutionValues, .default_value = "1920x1080", .group = ToggleGroup::kScreen, .quoted = true},
     {.cvar = "rb4_launcher_glyphs", .values = kGlyphValues, .default_value = "auto", .group = ToggleGroup::kControlsLauncherGlyphs, .quoted = true},
+    {.cvar = "rb4_player1_auto_strum", .values = kAutoStrumValues, .default_value = "off", .group = ToggleGroup::kControlsGlyphs, .quoted = true},
+    {.cvar = "rb4_player2_auto_strum", .values = kAutoStrumValues, .default_value = "off", .group = ToggleGroup::kControlsGlyphs, .quoted = true},
+    {.cvar = "rb4_player3_auto_strum", .values = kAutoStrumValues, .default_value = "off", .group = ToggleGroup::kControlsGlyphs, .quoted = true},
+    {.cvar = "rb4_player4_auto_strum", .values = kAutoStrumValues, .default_value = "off", .group = ToggleGroup::kControlsGlyphs, .quoted = true},
 }};
 inline constexpr bool kHighwayPreview = false;
 inline constexpr HighwayGallery kHighwayGallery{};

@@ -88,7 +88,7 @@ void ResetDisplay(Options& o) {
   o.native_aspect = defaults.native_aspect;
   o.frame_rate = defaults.frame_rate;
   o.vsync = defaults.vsync;
-  ResetToggles(o, {game::ToggleGroup::kSmoothness});
+  ResetToggles(o, {game::ToggleGroup::kScreen, game::ToggleGroup::kSmoothness});
 }
 
 void ResetGraphics(Options& o) {
@@ -755,6 +755,10 @@ Options OptionsFromConfig(const Config& c, unsigned primary_dpi) {
     // The image format: 16:9 when the screen is not filled, else the ratio asked (0: the screen's).
     double aspect = GetDouble(c, "native_x_renderer_aspect", 0.0);
     o.native_aspect = !GetBool(c, "native_x_renderer_fill_screen", true) ? kAspect16x9 : aspect > 0.0 ? aspect : 0.0;
+    // Or the game's own (game::kAspectRatioCvar): "auto" (or none) for the screen's, else "W:H".
+    if (*game::kAspectRatioCvar) {
+      o.native_aspect = AspectOf(GetString(c, game::kAspectRatioCvar));
+    }
   }
   double native_scale = std::strtod(GetString(c, "native_x_renderer_resolution_scale").c_str(), nullptr);
   o.native_height = native_scale > 0.0 ? int(std::lround(native_scale * kGuestHeight)) : 0;
@@ -1083,6 +1087,18 @@ Size AutoScale(Size output) {
 
 bool SameAspect(double a, double b) { return a > 0.0 && b > 0.0 && std::abs(a / b - 1.0) <= 0.02; }
 
+double AspectOf(const std::string& value) {
+  double a = 0.0, b = 0.0;
+  if (std::sscanf(value.c_str(), "%lf:%lf", &a, &b) == 2 && a > 0.0 && b > 0.0) return a / b;
+  return 0.0;
+}
+
+Size RenderShape(Size chosen, double aspect) {
+  if (aspect <= 0.0 || chosen.second <= 0 || double(chosen.first) / chosen.second + 0.01 >= aspect) return chosen;
+  const int height = int(std::min(3840.0 / aspect, double(chosen.second)) / 8) * 8;
+  return {int((height * aspect + 0.5) / 16) * 16, height};
+}
+
 double ImageAspect(Size output, double chosen) {
   if (chosen > 0.0) return chosen;
   return output.second ? double(output.first) / output.second : kAspect16x9;
@@ -1316,8 +1332,49 @@ Settings LoadSettings(const std::filesystem::path& exe_dir) {
   return s;
 }
 
+std::optional<Size> Settings::FollowedWindow() const {
+  if (!*game::kWindowFollowsChoice || o.display != kWindow) return std::nullopt;
+  for (size_t i = 0; i < game::kChoices.size(); ++i) {
+    if (std::string_view(game::kChoices[i].cvar) != game::kWindowFollowsChoice) continue;
+    const auto& values = game::kChoices[i].values;
+    const int index = std::clamp(o.choices[i], 0, int(values.size()) - 1);
+    const std::string_view value = values[size_t(index)];
+    const size_t x = value.find('x');
+    if (x == std::string_view::npos) return std::nullopt;
+    Size wanted{std::atoi(std::string(value.substr(0, x)).c_str()),
+                std::atoi(std::string(value.substr(x + 1)).c_str())};
+    // window_sizes: what fits the monitor, largest first.
+    if (std::find(window_sizes.begin(), window_sizes.end(), wanted) != window_sizes.end() &&
+        !(*game::kAspectRatioCvar && o.native_aspect > 0.0 && RenderShape(wanted, o.native_aspect) != wanted)) {
+      return wanted;
+    }
+    // A wider image format (game::kAspectRatioCvar) widens what the game draws (RenderShape, as the emulator does), and
+    // the window takes that shape: as large as fits the largest window size.
+    if (*game::kAspectRatioCvar && o.native_aspect > 0.0) {
+      const Size shaped = RenderShape(wanted, o.native_aspect);
+      if (shaped != wanted && !window_sizes.empty()) {
+        const Size bound = window_sizes.front();
+        const double scale = std::min({1.0, double(bound.first) / shaped.first, double(bound.second) / shaped.second});
+        return Size{int(shaped.first * scale) & ~1, int(shaped.second * scale) & ~1};
+      }
+    }
+    Size fit{0, 0};
+    for (Size size : window_sizes) {
+      if (size.first <= wanted.first && size.second <= wanted.second && Is16x9(size)) {
+        fit = size;
+        break;
+      }
+    }
+    if (fit.first > 0) return fit;
+    return window_sizes.empty() ? std::optional<Size>{} : std::optional<Size>{window_sizes.back()};
+  }
+  return std::nullopt;
+}
+
 bool SaveOptions(const Settings& s) {
-  const Options& o = s.o;
+  Options o_copy = s.o;
+  if (const auto followed = s.FollowedWindow()) o_copy.window = *followed;  // the window follows the render resolution
+  const Options& o = o_copy;
   Size scale = s.EffectiveScale();
   std::ofstream f(s.options_path, std::ios::trunc);
   if (!f) {
@@ -1401,6 +1458,16 @@ bool SaveOptions(const Settings& s) {
   if (*game::kNoMsaaCvar) {
     // Render surfaces without the game's MSAA (src/msaa.cpp): less GPU work, no edge antialiasing.
     f << game::kNoMsaaCvar << " = " << boolean(o.no_msaa) << "\n";
+  }
+  if (*game::kAspectRatioCvar) {
+    // The image format the game draws (game::kAspectRatioCvar): the screen's, or the one chosen.
+    if (o.native_aspect > 0.0) {
+      char text[32];
+      std::snprintf(text, sizeof(text), "%.4f:1", o.native_aspect);
+      f << game::kAspectRatioCvar << " = \"" << text << "\"\n";
+    } else {
+      f << game::kAspectRatioCvar << " = \"auto\"\n";
+    }
   }
   if (*game::kUltrawideCvar) {
     // The image format for both renderers: the cameras widened (src/widescreen.cpp) and the Xenos path's image
