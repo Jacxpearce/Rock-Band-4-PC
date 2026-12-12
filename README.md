@@ -5,7 +5,7 @@ Rock Band 4 for the PlayStation 4 (USA, CUSA02084, update 2.21), running on Wind
 > **The game is not included.** You need your own copy of Rock Band 4 for PS4, as a fake package, update 2.21 and any add-ons, or as a dump. This repository and its releases contain no game code, data, art or keys
 > the launcher extracts ans installs on your PC the first time it runs.
 
-**Latest version: 0.1.8**
+**Latest version: 0.1.9**
 
 ## 🎸 How it runs
 

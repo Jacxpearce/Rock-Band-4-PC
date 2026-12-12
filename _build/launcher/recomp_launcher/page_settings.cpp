@@ -405,6 +405,23 @@ void App::SettingsPage(const ImRect& rect) {
         const char* label = j < own.choice_values[i].size() ? own.choice_values[i][j] : nullptr;
         row.values.push_back(label ? std::string(label) : std::string(choice.values[j]) + choice.suffix);
       }
+      // A game that shapes its render resolution to the image (game::kAspectRatioCvar, Rock Band 4): each size shown
+      // as the game draws it for the Image format chosen (RenderShape: wider for 21:9 or 32:9, taller for 16:10), as
+      // the Image format row works it out (in Window mode the window's own is 16:9; narrower than 16:10, 16:9).
+      if (*game::kAspectRatioCvar && !o.native && std::string_view(choice.cvar) == game::kWindowFollowsChoice) {
+        double screen = o.display == kWindow ? kAspect16x9 : ImageAspect(output, 0.0);
+        if (screen < kAspect16x10 && !SameAspect(screen, kAspect16x10)) screen = kAspect16x9;
+        const double aspect = o.native_aspect > 0.0 ? o.native_aspect : screen;
+        for (size_t j = 0; j < choice.values.size(); ++j) {
+          int w = 0, h = 0;
+          if (std::sscanf(choice.values[j], "%dx%d", &w, &h) != 2) continue;
+          const Size shaped = RenderShape(Size{w, h}, aspect);
+          if (shaped == Size{w, h}) continue;  // 16:9: its own label ("1920 x 1080 (PS4)")
+          char text[48];
+          std::snprintf(text, sizeof(text), "%d x %d", shaped.first, shaped.second);
+          row.values[j] = text;
+        }
+      }
       row.index = std::clamp(o.choices[i], 0, int(choice.values.size()) - 1);
       row.child = children || choice.needs;
       // Launcher 3.30: a row that needs a switch, locked with its value while that one is off.
@@ -609,6 +626,26 @@ void App::SettingsPage(const ImRect& rect) {
       push(std::move(row));
     }
     toggle_rows(game::ToggleGroup::kSmoothness);
+#ifdef GAME_PS4_TITLE_ID
+  } else if (category == kCategoryGraphics && !o.native) {
+    // A PlayStation 4 game draws with the emulator's renderer, which none of the Xbox renderers' rows below apply to
+    // (API, graphics card, internal resolution, upscaling): its own picture rows (game.h's kUpscaling: AMD FSR 1,
+    // sharpening, brightness, texture filtering), then Anisotropic filtering, which it reads too.
+    group(t_.group_image);
+    toggle_rows(game::ToggleGroup::kUpscaling);
+    {
+      constexpr int kValues[] = {0, 2, 3, 4, 5};
+      OptionRow row;
+      row.id = "anisotropic";
+      row.title = t_.anisotropic;
+      row.sub = t_.anisotropic_hint;
+      row.help = t_.anisotropic_hint;
+      row.values = {t_.off, "2\xC3\x97", "4\xC3\x97", "8\xC3\x97", "16\xC3\x97"};
+      row.index = int(std::find(std::begin(kValues), std::end(kValues), o.anisotropic) - std::begin(kValues));
+      row.apply = [&o](int index) { o.anisotropic = kValues[index]; };
+      push(std::move(row));
+    }
+#endif
   } else if (category == kCategoryGraphics) {
     // What draws the game (it decides what can be chosen below), how its 3D scene is enlarged, and the image's detail.
     // With Xenos the internal resolution is the scale's, among the image's rows.
@@ -677,9 +714,6 @@ void App::SettingsPage(const ImRect& rect) {
       push(std::move(row));
     }
     group(o.native ? t_.scaling : t_.group_image);
-    // A game whose renderer is its own (Rock Band 4 on the emulator): its picture's switches and rows (kUpscaling)
-    // first in Image, before Anisotropic filtering.
-    if (!o.native) toggle_rows(game::ToggleGroup::kUpscaling);
     // NativeXRenderer's upscaling (launcher 3.9, settings.h): off, AMD FSR 1, NVIDIA NIS, and AMD FSR 3.1 and NVIDIA DLSS
     // where the game marks its views (game::kHasDlaa); then its quality, which sets the internal resolution.
     if (o.native) {
@@ -1480,9 +1514,9 @@ void App::SettingsPage(const ImRect& rect) {
     for (int c = first; c <= last; ++c) {
       if ((c == kCategoryEffects && !has_effects) || (c == kCategoryOnline && !game::kHasOnline)) continue;
 #ifdef GAME_PS4_TITLE_ID
-      // A PlayStation 4 game runs in an emulator that reads the Display options only: Graphics (the Xbox
-      // recompilation's renderer) and Audio do not apply to it.
-      if (c == kCategoryGraphics || c == kCategoryAudio) continue;
+      // A PlayStation 4 game runs in an emulator: Audio (the Xbox recompilation's) does not apply to it, and Graphics
+      // has its own rows (the picture's, above).
+      if (c == kCategoryAudio) continue;
 #endif
       if (mods_tab && c != kCategoryTools && !ModsSectionHasRows(c - kCategoryHighway)) continue;
       categories.push_back({PageOf(c), category_labels[c]});
