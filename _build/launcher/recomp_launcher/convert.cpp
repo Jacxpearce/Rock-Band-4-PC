@@ -558,6 +558,95 @@ fs::path MadeSongFolder(const fs::path& folder) {
 }  // namespace
 #endif
 
+namespace {
+
+// The song sources of community songs ported from other games, as RB4Native.exe names them too (song_sources.cpp):
+// a Rock Band 3 custom's game_origin, a Clone Hero song's source icon.
+struct KnownSourceName {
+  const char* code;
+  const char* name;
+};
+constexpr KnownSourceName kKnownSources[] = {
+    {"gh1", "Guitar Hero"},
+    {"gh2", "Guitar Hero II"},
+    {"gh2dlc", "Guitar Hero II DLC"},
+    {"gh3", "Guitar Hero III"},
+    {"gh3dlc", "Guitar Hero III DLC"},
+    {"gh5", "Guitar Hero 5"},
+    {"gh5dlc", "Guitar Hero 5 DLC"},
+    {"gh80s", "Guitar Hero Encore: Rocks the 80s"},
+    {"ghm", "Guitar Hero Metallica"},
+    {"ghmdlc", "Guitar Hero Metallica DLC"},
+    {"gha", "Guitar Hero Aerosmith"},
+    {"ghsh", "Guitar Hero Smash Hits"},
+    {"ghvh", "Guitar Hero Van Halen"},
+    {"ghwor", "Guitar Hero Warriors of Rock"},
+    {"ghwordlc", "Guitar Hero Warriors of Rock DLC"},
+    {"ghwt", "Guitar Hero World Tour"},
+    {"ghwtdlc", "Guitar Hero World Tour DLC"},
+};
+
+std::string LowerAscii(std::string text) {
+  for (char& c : text) {
+    if (c >= 'A' && c <= 'Z') c = char(c - 'A' + 'a');
+  }
+  return text;
+}
+
+}  // namespace
+
+bool KnownSource(const std::string& typed, std::string* code, std::string* name) {
+  const std::string lower = LowerAscii(typed);
+  for (const KnownSourceName& known : kKnownSources) {
+    if (lower == known.code || lower == LowerAscii(known.name) || SourceCode(typed) == known.code) {
+      *code = known.code;
+      *name = known.name;
+      return true;
+    }
+  }
+  return false;
+}
+
+std::string SourceCode(const std::string& name) {
+  std::string code;
+  for (char c : name) {
+    const char lower = c >= 'A' && c <= 'Z' ? char(c - 'A' + 'a') : c;
+    if ((lower >= 'a' && lower <= 'z') || (lower >= '0' && lower <= '9')) {
+      code += lower;
+    } else if ((c == ' ' || c == '_' || c == '-') && !code.empty() && code.back() != '_') {
+      code += '_';
+    }
+  }
+  while (!code.empty() && code.back() == '_') code.pop_back();
+  if (code.size() > 17) code.resize(17);
+  while (!code.empty() && code.back() == '_') code.pop_back();
+  return code;
+}
+
+void SaveSourceName(const fs::path& exe_dir, const std::string& code, const std::string& name) {
+  const fs::path file = exe_dir / "rb4_sources.txt";
+  std::vector<std::string> lines;
+  {
+    std::ifstream in(file, std::ios::binary);
+    std::string line;
+    while (std::getline(in, line)) {
+      if (!line.empty() && line.back() == '\r') line.pop_back();
+      const size_t equals = line.find('=');
+      std::string key = equals == std::string::npos ? std::string() : line.substr(0, equals);
+      while (!key.empty() && key.back() == ' ') key.pop_back();
+      if (key != code) lines.push_back(line);
+    }
+  }
+  if (lines.empty()) {
+    lines.push_back("# The names of song sources of your own, for the game's song list: code = Name (the Convert tab "
+                    "writes them).");
+  }
+  lines.push_back(code + " = " + name);
+  std::ofstream out(file, std::ios::binary | std::ios::trunc);
+  for (const std::string& line : lines) out << line << "\r\n";
+  Log("convert: song source \"%s\" is %s (rb4_sources.txt)", name.c_str(), code.c_str());
+}
+
 #ifdef GAME_PS4_TITLE_ID
 void Conversion::Run(fs::path onyx, fs::path work, fs::path output) { RunForgeTool(onyx, work, output); }
 
@@ -601,9 +690,15 @@ void Conversion::RunForgeTool(fs::path forgetool, fs::path work, fs::path output
     // A Clone Hero song with ch2folder, an rb3con with con2folder: the same folder either way, named
     // by the 16 characters of its content ID's end (CHHOLLYWOODU0494, as official add-ons' folders
     // are), not the whole content ID (UP8802-CUSA02084_00-CHHOLLYWOODU0494).
-    int code = RunOnyx(forgetool, {source.path, made_in},
-                       {source.con ? "con2folder" : "ch2folder", "--16-char-id", "@0", "@1"}, log,
-                       cancel_, error);
+    // The source chosen on the Convert tab, for every song (else each song's own).
+    std::vector<std::string> words = {source.con ? "con2folder" : "ch2folder", "--16-char-id"};
+    if (!origin_.empty()) {
+      words.push_back("--origin");
+      words.push_back(origin_);
+    }
+    words.push_back("@0");
+    words.push_back("@1");
+    int code = RunOnyx(forgetool, {source.path, made_in}, words, log, cancel_, error);
     const fs::path song = code == 0 ? MadeSongFolder(made_in) : fs::path();
     if (code == 0 && song.empty()) {
       code = 1;

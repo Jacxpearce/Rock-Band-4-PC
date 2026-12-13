@@ -845,6 +845,9 @@ Options OptionsFromConfig(const Config& c, unsigned primary_dpi) {
     o.whammy_calibration = GetEscapedString(c, "gamepad_whammy_calibration");
     o.tilt_calibration = GetEscapedString(c, "gamepad_tilt_calibration");
   }
+  for (int i = 0; i < 4; ++i) {
+    o.player_controllers[size_t(i)] = GetEscapedString(c, "player" + std::to_string(i + 1) + "_controller");
+  }
   if (game::kHasMicrophones) {
     for (int i = 0; i < 2; ++i) {
       std::string n = std::to_string(i + 1);
@@ -1722,6 +1725,10 @@ bool SaveOptions(const Settings& s) {
     f << "gamepad_whammy_calibration = \"" << Escaped(o.whammy_calibration) << "\"\n";
     // The tilts assigned: each controller's axis, or ax ay az for its accelerometer, its value at rest and tilted.
     f << "gamepad_tilt_calibration = \"" << Escaped(o.tilt_calibration) << "\"\n";
+  }
+  // Each player's controller (the Controls tab): its serial number or GUID; empty, the next one connected.
+  for (int i = 0; i < 4; ++i) {
+    f << "player" << (i + 1) << "_controller = \"" << Escaped(o.player_controllers[size_t(i)]) << "\"\n";
   }
   if (game::kHasMicrophones) {
     f << "# Singing: usb_microphone_1/2 are the recording devices of the game's two microphones (\"default\" = the\n"

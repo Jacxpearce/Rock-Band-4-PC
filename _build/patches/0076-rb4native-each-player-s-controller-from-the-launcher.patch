@@ -1,0 +1,86 @@
+From 15e18c9b9eaf4159ce4ae3447cd6f9ee80d9e189 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sun, 13 Dec 2026 09:35:47 -0500
+Subject: [PATCH] rb4native: each player's controller from the launcher's
+ Controls tab
+
+The launcher writes player<N>_controller (a controller's serial number or GUID,
+as its layouts name it). The pad library gives that controller to that player;
+the others fill the remaining players in connection order, as before.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Jnri5zWEn2N7sPHcLwG3Bc
+---
+ src/rb4/launcher_mode.cpp      | 23 +++++++++++++++++------
+ src/rb4native/host/lib_pad.cpp | 16 +++++++++++++++-
+ 2 files changed, 32 insertions(+), 7 deletions(-)
+
+diff --git a/src/rb4/launcher_mode.cpp b/src/rb4/launcher_mode.cpp
+index 2a26b07c..8a0d96a7 100644
+--- a/src/rb4/launcher_mode.cpp
++++ b/src/rb4/launcher_mode.cpp
+@@ -326,15 +326,26 @@ void ApplyLauncherOptions() {
+     {
+         auto players = EmulatorSettings.GetPlayers();
+         bool changed = false;
++        if (players.size() < 4) {
++            players.resize(4);
++            changed = true;
++        }
+         for (size_t i = 0; i < players.size() && i < 4; ++i) {
+             const std::string key = "rb4_player" + std::to_string(i + 1) + "_instrument";
+-            const auto* value = get(key.c_str());
+-            if (!value) {
+-                continue;
++            if (const auto* value = get(key.c_str())) {
++                const int instrument = *value == "guitar" ? 1 : *value == "drums" ? 2 : 0;
++                if (players[i].instrument != instrument) {
++                    players[i].instrument = instrument;
++                    changed = true;
++                }
+             }
+-            const int instrument = *value == "guitar" ? 1 : *value == "drums" ? 2 : 0;
+-            if (players[i].instrument != instrument) {
+-                players[i].instrument = instrument;
++            // The controller the launcher's Controls tab gave this player (its serial number or
++            // GUID, as gamepad_device_remap names it); empty: the next one connected.
++            const std::string controller_key = "player" + std::to_string(i + 1) + "_controller";
++            const auto* controller = get(controller_key.c_str());
++            const std::string chosen = controller ? *controller : std::string();
++            if (players[i].controller != chosen) {
++                players[i].controller = chosen;
+                 changed = true;
+             }
+         }
+diff --git a/src/rb4native/host/lib_pad.cpp b/src/rb4native/host/lib_pad.cpp
+index 5137cc3a..88c41e26 100644
+--- a/src/rb4native/host/lib_pad.cpp
++++ b/src/rb4native/host/lib_pad.cpp
+@@ -144,9 +144,23 @@ void ScanControllers() {
+         if (!pad) continue;
+         const char* path_c = SDL_GetGamepadPath(pad);
+         const std::string path = path_c ? path_c : "";
++        // The launcher names a controller by its serial number, else its GUID (as its layouts).
++        std::string key;
++        if (const char* serial = SDL_GetGamepadSerial(pad); serial && *serial) {
++            key = serial;
++        } else {
++            char guid[33] = {};
++            SDL_GUIDToString(SDL_GetJoystickGUID(SDL_GetGamepadJoystick(pad)), guid, int(sizeof(guid)));
++            key = guid;
++        }
+         int slot = -1;
+         for (int i = 1; i <= 4; ++i) {
+-            if (!path.empty() && AssignedController(i) == path) slot = i;
++            const std::string assigned = AssignedController(i);
++            if (assigned.empty() || g_players[size_t(i - 1)].gamepad) continue;
++            if (assigned == path || assigned == key) {
++                slot = i;
++                break;
++            }
+         }
+         if (slot < 0) {
+             for (int i = 1; i <= 4; ++i) {
+-- 
+2.43.0
+

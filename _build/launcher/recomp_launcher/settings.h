@@ -270,6 +270,9 @@ struct Options {
   std::string whammy_calibration;
   // The tilts assigned there: the SDK's gamepad_tilt_calibration (recomp change 72).
   std::string tilt_calibration;
+  // Each player's controller (the Controls tab's P1-P4): its serial number or GUID (App::PadKey), "" for the next one
+  // connected. RB4Native.exe's pad library reads player1_controller to player4_controller.
+  std::array<std::string, 4> player_controllers;
 
   // Singing (game::kHasMicrophones, the Controls tab): the recording device of each of the game's USB microphones
   // (the SDK's usb_microphone_1 and _2, recomp change 55: a device's name, kSystemMicrophone for the system's default,

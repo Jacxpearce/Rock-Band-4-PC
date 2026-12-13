@@ -463,6 +463,14 @@ class App {
   // The Controls tab's microphone (page_microphone.cpp): chosen among the devices; its recording device heard for the
   // level meter while its rows are drawn (closed in the first frame without them).
   bool microphone_selected_ = false;
+  // The Controls tab's table (launcher next, option C): the controller whose layout is open under its row; the
+  // keyboard card's keys open; a whammy bar's or tilt's assignment asked from a row's button, started by AxisRow; the
+  // keyboard card drawing KeyRows without its on/off switch (the card has it).
+  SDL_JoystickID controls_open_pad_ = 0;
+  bool controls_keys_open_ = false;
+  SDL_JoystickID pending_calibration_id_ = 0;
+  bool pending_calibration_tilt_ = false;
+  bool key_rows_without_switch_ = false;
   struct MicMeter {
     SDL_AudioStream* stream = nullptr;
     std::string device;  // the usb_microphone_1 value it was opened for
@@ -620,6 +628,7 @@ class App {
   std::vector<std::string> convert_pending_;  // added while a search runs: searched after it
   std::string convert_searched_;              // the last search's folder or file name (UTF-8), for its notice
   std::vector<ConvertSource> convert_list_;   // the songs to convert
+  std::string convert_source_;                // a PlayStation 4 game: the songs' source (empty: each song's own)
   Conversion conversion_;
   Conversion::State convert_state_seen_ = Conversion::State::kIdle;
   std::string convert_notice_;

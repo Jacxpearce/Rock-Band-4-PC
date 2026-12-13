@@ -1,0 +1,93 @@
+From 6f702f77ce82b6c49c8e1bf3aea10e4bbe8e30a5 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sun, 13 Dec 2026 11:10:11 -0500
+Subject: [PATCH] rb4native: the sources of songs ported from other games named
+
+gh1 to ghwtdlc (Guitar Hero to Guitar Hero World Tour DLC) are named as the
+community's ported songs have them, without rb4_sources.txt; a Clone Hero
+song with one of these icons (ch_gh3) goes into the same source (gh3).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Jnri5zWEn2N7sPHcLwG3Bc
+---
+ src/rb4native/host/song_sources.cpp | 44 +++++++++++++++++++++++++++--
+ 1 file changed, 41 insertions(+), 3 deletions(-)
+
+diff --git a/src/rb4native/host/song_sources.cpp b/src/rb4native/host/song_sources.cpp
+index 5642fbcb..93c0b231 100644
+--- a/src/rb4native/host/song_sources.cpp
++++ b/src/rb4native/host/song_sources.cpp
+@@ -74,7 +74,7 @@ const std::map<std::string, std::string>& CloneHeroIcons() {
+         {"ch", "Clone Hero"},          {"clonehero", "Clone Hero"},
+         {"customs", "Customs"},        {"custom", "Customs"},
+         {"gh1", "Guitar Hero"},        {"gh", "Guitar Hero"},
+-        {"gh2", "Guitar Hero II"},     {"gh80s", "Guitar Hero Rocks the 80s"},
++        {"gh2", "Guitar Hero II"},     {"gh80s", "Guitar Hero Encore: Rocks the 80s"},
+         {"gh3", "Guitar Hero III"},    {"gha", "Guitar Hero Aerosmith"},
+         {"ghwt", "Guitar Hero World Tour"}, {"ghm", "Guitar Hero Metallica"},
+         {"ghsh", "Guitar Hero Smash Hits"}, {"ghvh", "Guitar Hero Van Halen"},
+@@ -90,11 +90,43 @@ const std::map<std::string, std::string>& CloneHeroIcons() {
+     return kIcons;
+ }
+ 
++// The sources of community songs ported from other games (the launcher's Convert tab has the same list, convert.cpp):
++// a Rock Band 3 custom's game_origin, or a Clone Hero song's source icon ("ch_gh3" is "gh3"'s source). rb4_sources.txt
++// can rename them.
++const std::map<std::string, std::string>& PortedSources() {
++    static const std::map<std::string, std::string> kPorted = {
++        {"gh1", "Guitar Hero"},
++        {"gh2", "Guitar Hero II"},
++        {"gh2dlc", "Guitar Hero II DLC"},
++        {"gh3", "Guitar Hero III"},
++        {"gh3dlc", "Guitar Hero III DLC"},
++        {"gh5", "Guitar Hero 5"},
++        {"gh5dlc", "Guitar Hero 5 DLC"},
++        {"gh80s", "Guitar Hero Encore: Rocks the 80s"},
++        {"ghm", "Guitar Hero Metallica"},
++        {"ghmdlc", "Guitar Hero Metallica DLC"},
++        {"gha", "Guitar Hero Aerosmith"},
++        {"ghsh", "Guitar Hero Smash Hits"},
++        {"ghvh", "Guitar Hero Van Halen"},
++        {"ghwor", "Guitar Hero Warriors of Rock"},
++        {"ghwordlc", "Guitar Hero Warriors of Rock DLC"},
++        {"ghwt", "Guitar Hero World Tour"},
++        {"ghwtdlc", "Guitar Hero World Tour DLC"}};
++    return kPorted;
++}
++
++// A code as its source: a Clone Hero icon of a ported game's source ("ch_gh3") is that source ("gh3").
++std::string SourceOfCode(const std::string& code) {
++    if (code.rfind("ch_", 0) == 0 && PortedSources().contains(code.substr(3))) return code.substr(3);
++    return code;
++}
++
+ // "clone_hero" -> "Clone Hero"; "ugc_plus", the code ForgeTool and Onyx give customs, is "Customs";
+ // "ch_" and a Clone Hero icon its game's name ("ch_gh3" -> "Guitar Hero III"), an icon not known
+ // in capitals ("ch_xyz" -> "XYZ").
+ std::string NameOfCode(const std::string& code) {
+     if (code == "ugc_plus" || code == "ugc") return "Customs";
++    if (auto it = PortedSources().find(code); it != PortedSources().end()) return it->second;
+     if (code.rfind("ch_", 0) == 0 && code.size() > 3) {
+         const std::string icon = code.substr(3);
+         if (auto it = CloneHeroIcons().find(icon); it != CloneHeroIcons().end()) return it->second;
+@@ -166,9 +198,15 @@ SYSV u32 SongSourceNumber(const char* origin) {
+     if (const int known = KnownNumber(origin); known >= 0) return u32(known);
+     std::lock_guard lock(g_mutex);
+     if (auto it = g_numbers.find(origin); it != g_numbers.end()) return it->second;
++    const std::string source = SourceOfCode(origin);
++    if (auto it = g_numbers.find(source); it != g_numbers.end()) {
++        g_numbers[origin] = it->second;
++        return it->second;
++    }
+     const u32 number = kFirstCustom + u32(g_tokens.size());
+-    const auto named = g_names.find(origin);
+-    const std::string name = named != g_names.end() ? named->second : NameOfCode(origin);
++    const auto named = g_names.find(source);
++    const std::string name = named != g_names.end() ? named->second : NameOfCode(source);
++    g_numbers[source] = number;
+     g_numbers[origin] = number;
+     g_tokens.push_back(MakeSymbol(name));
+     Log("song sources: \"%s\" is source %u, \"%s\"", origin, number, name.c_str());
+-- 
+2.43.0
+

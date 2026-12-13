@@ -1,7 +1,8 @@
-// The Controls tab (Gustavo's 2026-10-28 mockup): the devices on the left (the controllers SDL sees, then the keyboard,
-// then the microphone where the game sings: page_microphone.cpp), the chosen one's mapping in the middle (each of the
-// game's functions, or each Xbox 360 control, and what presses it; the microphone's device) and its help on the right,
-// with Reset. Every change is saved at once.
+// The Controls tab (launcher next, option C of the 2026-12-13 mockups), one page: a table of the controllers SDL sees,
+// each with its player (P1-P4, player<N>_controller), its player's instrument and auto strum (auto strum a guitar's
+// only), its buttons (the layout opening under its row, with Reset) and its whammy bar and tilt; then the keyboard
+// (player 1, its switch beside its name, its keys under Edit keys) and the microphone (page_microphone.cpp, greyed out
+// until a player sings). The launcher's button glyphs at the top right. Every change is saved at once.
 //
 // A controller's mapping is its own: the SDK's gamepad_device_remap (recomp change 59,
 // thirdparty/rexglue-sdk/src/input/sdl/sdl_input_driver.cpp), a section per controller named by its serial number or
@@ -630,8 +631,6 @@ struct DeviceLook {
   ImU32 ink;
   ImU32 tile;
 };
-
-constexpr DeviceLook kMicrophoneLook = {Icon::kMicrophone, col::kTextSoft, col::kField};
 
 DeviceLook LookOf(SDL_JoystickType kind, bool keyboard) {
   if (keyboard) {
@@ -1267,7 +1266,10 @@ float App::AxisRow(ImVec2 origin, float width, SDL_JoystickID id, SDL_JoystickTy
   ImGui::PopID();
   if (!mapping_first_) mapping_first_ = ImGui::GetItemID();
   mapping_rows_.push_back({ImGui::GetItemID(), ImGui::GetItemID()});
-  if (state.pressed && !active) {
+  // Asked from the table's Whammy or Tilt button (ControlsPage): as pressed here.
+  const bool asked = pending_calibration_id_ == id && pending_calibration_tilt_ == tilt;
+  if (asked) pending_calibration_id_ = 0;
+  if ((state.pressed || asked) && !active) {
     StopListening();
     cal = WhammyCalibration{};
     cal.step = WhammyCalibration::kHold;
@@ -1285,409 +1287,418 @@ float App::AxisRow(ImVec2 origin, float width, SDL_JoystickID id, SDL_JoystickTy
   return Px(kMappingRow);
 }
 
+namespace {
+
+// The Controls tab's table (option C of the 2026-12-13 mockups), dp: the columns right of the controller's name.
+constexpr float kTablePad = 18.0f;
+constexpr float kColumnGap = 16.0f;
+constexpr float kPlayerChip = 42.0f;
+constexpr float kPlayerGap = 4.0f;
+constexpr float kPlayerColumn = 4 * kPlayerChip + 3 * kPlayerGap;
+constexpr float kInstrumentColumn = 246.0f;
+constexpr float kStrumColumn = 84.0f;
+constexpr float kEditColumn = 96.0f;
+constexpr float kAxisColumn = 196.0f;
+constexpr float kTableHeader = 40.0f;
+constexpr float kTableRow = 64.0f;
+
+// Player n's (1-4) row of `what` (rb4_player<n>_instrument, rb4_player<n>_auto_strum), or -1.
+int PlayerChoice(int player, const char* what) {
+  for (size_t i = 0; i < game::kChoices.size(); ++i) {
+    const std::string_view cvar = game::kChoices[i].cvar;
+    const std::string wanted = "_player" + std::to_string(player) + "_" + what;
+    if (cvar.size() > wanted.size() && cvar.ends_with(wanted)) return int(i);
+  }
+  return -1;
+}
+
+int ValueIndex(int choice, std::string_view value) {
+  if (choice < 0) return -1;
+  const auto& values = game::kChoices[size_t(choice)].values;
+  for (size_t j = 0; j < values.size(); ++j) {
+    if (value == values[j]) return int(j);
+  }
+  return -1;
+}
+
+}  // namespace
+
 void App::ControlsPage(const ImRect& rect) {
-  ImGuiContext& g = *GImGui;
+  Options& o = settings_.o;
   std::vector<Pad> pads = ConnectedPads();
-  // The chosen device: the controller picked while it stays connected, else the first guitar, drum kit or other
-  // controller (as the footer names them); the keyboard when it was picked or when no controller is connected.
-  auto chosen = std::find_if(pads.begin(), pads.end(), [&](const Pad& p) { return p.id == selected_device_; });
-  if (chosen == pads.end()) {
-    auto rank = [](const Pad& p) {
-      return p.kind == SDL_JOYSTICK_TYPE_GUITAR ? 0 : p.kind == SDL_JOYSTICK_TYPE_DRUM_KIT ? 1 : 2;
-    };
-    chosen = std::min_element(pads.begin(), pads.end(), [&](const Pad& a, const Pad& b) { return rank(a) < rank(b); });
-  }
-  bool microphone = game::kHasMicrophones && microphone_selected_;
-  const Pad* pad = microphone || keyboard_selected_ || pads.empty() ? nullptr : &*chosen;
-  SDL_GamepadType type = pad ? pad->type : SDL_GAMEPAD_TYPE_UNKNOWN;
-  if (type != pad_type_) {
-    if (pad_listen_ >= 0 || song_listen_ >= 0) StopListening();
-    pad_type_ = type;
-  }
+  const game::GameTexts& own = game::GameTextsFor(language_);
   auto name_of = [&](const Pad& p) { return p.name.empty() ? std::string(TypeName(p.type, t_)) : p.name; };
   auto kind_of = [&](SDL_JoystickType kind) {
     return kind == SDL_JOYSTICK_TYPE_GUITAR     ? t_.help_guitar_kicker
            : kind == SDL_JOYSTICK_TYPE_DRUM_KIT ? t_.help_drums_kicker
                                                 : t_.help_pad_kicker;
   };
-
-  // --- The layout (launcher 3.18, the mockup's boards 6-10; dp from the page's top left): the title at 56, 20; the
-  // devices from 40, 126, 320 wide; the mapping from 392 to 56 from the right edge: its title at 28, its hint at 70,
-  // its rows from 104. No help column: Y opens the tips. ---
-  const float page_left = rect.Min.x;
-  const float page_top = rect.Min.y;
-  const float map_left = page_left + Px(392.0f);
-  const float map_right = rect.Max.x - Px(56.0f);
-
-  // The devices: a row each (icon, name, a dot and its status), an accent dot left of the chosen one.
-  ImGuiID device_focus = 0;
-  std::vector<ImGuiID> device_ids;
-  // Launcher next: the sections over the devices (Controllers, Glyphs), and how far they move the devices down.
-  std::vector<ImGuiID> section_ids;
-  constexpr float kSectionsShift = 112.0f;
-  // A device chosen with A (or right on one): its mapping is drawn now; the focus goes to its first row after it, once
-  // A is up (ImGui keeps the focus on an item held active).
-  bool focus_mapping = controls_focus_mapping_ && g.ActiveId == 0;
-  if (focus_mapping) controls_focus_mapping_ = false;
   mapping_first_ = 0;
   mapping_rows_.clear();
+
+  // Each controller's player: the one given to it here (player<N>_controller, its PadKey), else the first player no
+  // controller was given and none connected before it has, as RB4Native.exe's pad library hands them out.
+  std::vector<int> player_of(pads.size(), 0);
+  {
+    std::array<bool, 4> taken{};
+    for (size_t i = 0; i < pads.size(); ++i) {
+      const std::string& key = PadKey(pads[i].id);
+      for (int n = 0; n < 4; ++n) {
+        if (!taken[size_t(n)] && !key.empty() && o.player_controllers[size_t(n)] == key) {
+          player_of[i] = n + 1;
+          taken[size_t(n)] = true;
+          break;
+        }
+      }
+    }
+    for (size_t i = 0; i < pads.size(); ++i) {
+      if (player_of[i]) continue;
+      for (int n = 0; n < 4; ++n) {
+        if (!taken[size_t(n)] && o.player_controllers[size_t(n)].empty()) {
+          player_of[i] = n + 1;
+          taken[size_t(n)] = true;
+          break;
+        }
+      }
+    }
+  }
+  auto instrument_of = [&](int player) {
+    const int c = PlayerChoice(player, "instrument");
+    return c < 0 ? -1 : o.choices[size_t(c)];
+  };
+  const int guitar_value = ValueIndex(PlayerChoice(1, "instrument"), "guitar");
+  const int vocals_value = ValueIndex(PlayerChoice(1, "instrument"), "controller");
+  auto value_label = [&](int choice, int value) -> std::string {
+    if (choice < 0 || value < 0) return std::string();
+    const auto& labels = own.choice_values[size_t(choice)];
+    if (size_t(value) < labels.size() && labels[size_t(value)]) return labels[size_t(value)];
+    return game::kChoices[size_t(choice)].values[size_t(value)];
+  };
+
+  // The microphone is for a player who sings (Vocals): a controller's, or the keyboard's (player 1).
+  bool someone_sings = false;
+  for (size_t i = 0; i < pads.size(); ++i) {
+    someone_sings |= player_of[i] > 0 && instrument_of(player_of[i]) == vocals_value;
+  }
+  someone_sings |= o.mnk && instrument_of(1) == vocals_value;
+
+  const float page_left = rect.Min.x;
+  const float page_top = rect.Min.y;
+
+  // --- The title, and the launcher's button glyphs at its right ---
   {
     constexpr Type kTitle{Font::kDisplaySemiBold, 44, 0.015f};
-    // Launcher next: as the Mods and Settings tabs' titles, 12 dp down.
     DrawLabel(kTitle, ImVec2(page_left + Px(56.0f), page_top + Px(12.0f)), col::kText, Title(t_.nav_controls),
               Px(44.0f * 1.1f));
-    // Launcher next: the tab's sections under the title, drawn as the Mods tab's: Controllers (this page, its dot)
-    // and Glyphs (page_settings.cpp's rows). The devices below them.
-    {
-      constexpr Type kCategory{Font::kDisplayMedium, 26};
-      constexpr float kCategoryStep = 46.0f;
-      const std::pair<Page, const char*> sections[] = {{Page::kControls, t_.group_controllers},
-                                                       {Page::kControlsGlyphs, t_.group_glyphs}};
-      float y = page_top + Px(112.0f);
-      for (const auto& [section_page, section_name] : sections) {
-        ImRect item(ImVec2(page_left + Px(40.0f), y), ImVec2(page_left + Px(240.0f), y + Px(kCategoryStep)));
-        ImGui::PushID(int(section_page));
-        ItemState state = Item("##category", item);
-        ImGui::PopID();
-        const ImGuiID id = ImGui::GetItemID();
-        const bool on = page_ == section_page;
-        if (on) controls_section_focus_ = id;
-        ImU32 color = on ? col::kText : state.hovered ? col::kTextSoft : col::kLabel;
-        DrawLabel(kCategory, ImVec2(item.Min.x + Px(18.0f), item.Min.y), color, section_name, item.GetHeight());
-        if (on) {
-          float dot = Px(8.0f);
-          ImGui::GetWindowDrawList()->AddCircleFilled(ImVec2(item.Min.x - Px(4.0f), item.GetCenter().y), dot * 0.5f,
-                                                      col::kAccent, 16);
-        }
-        if (state.focused) {
-          float text_width = MeasureText(kCategory, section_name).x;
-          FocusRing(ImRect(ImVec2(item.Min.x + Px(10.0f), item.Min.y + Px(6.0f)),
-                           ImVec2(item.Min.x + Px(26.0f) + text_width, item.Max.y - Px(6.0f))),
-                    8.0f);
-        }
-        // The controller's focus on the other section shows it (a click or A too), as on the Mods tab.
-        const bool focus_here = g.NavId == id && g.NavCursorVisible && !on;
-        if ((state.pressed || focus_here) && !on) Navigate(section_page, false);
-        section_ids.push_back(id);
-        y += Px(kCategoryStep);
+    int glyphs = -1;
+    for (size_t i = 0; i < game::kChoices.size(); ++i) {
+      if (std::string_view(game::kChoices[i].cvar).ends_with("_launcher_glyphs")) glyphs = int(i);
+    }
+    if (glyphs >= 0) {
+      std::vector<std::string> values;
+      for (size_t j = 0; j < game::kChoices[size_t(glyphs)].values.size(); ++j) {
+        values.push_back(value_label(glyphs, int(j)));
+      }
+      const float width = Px(400.0f);
+      const int picked = SelectorRow("glyphs", ImVec2(rect.Max.x - Px(40.0f) - width, page_top + Px(18.0f)), width,
+                                     own.choices[size_t(glyphs) * 2], values, o.choices[size_t(glyphs)]);
+      if (picked >= 0) {
+        o.choices[size_t(glyphs)] = picked;
+        Changed();
       }
     }
-    constexpr Type kSection{Font::kSemiBold, 14};
-    DrawLabel(kSection, ImVec2(page_left + Px(56.0f), page_top + Px(98.0f + kSectionsShift)), col::kTextMuted,
-              t_.devices_detected);
-    constexpr Type kName{Font::kSemiBold, 16};
-    constexpr Type kStatus{Font::kRegular, 14};
-    const float left = page_left + Px(40.0f);
-    const float width = Px(320.0f);
-    const float height = Px(64.0f);
-    float y = page_top + Px(126.0f + kSectionsShift);
-    // Last, while Microsoft GameInput is missing: Xbox One guitars, which need it (pressed: its installer).
-    const GameInputState gameinput = GameInputStatus();
-    const bool gameinput_row = (gameinput == GameInputState::kMissing && GameInputInstallerFound()) ||
-                               gameinput == GameInputState::kInstalling;
-    int entries = int(pads.size()) + 1 + (game::kHasMicrophones ? 1 : 0) + (gameinput_row ? 1 : 0);
-    for (int i = 0; i < entries; ++i) {
-      bool gi = gameinput_row && i == entries - 1;
-      bool keyboard = i == int(pads.size());
-      bool mic = !gi && i == int(pads.size()) + 1;
-      const Pad* p = keyboard || mic || gi ? nullptr : &pads[size_t(i)];
-      if (keyboard && pads.empty()) {
-        // No controller: a dashed place for one above the keyboard.
-        ImRect place(ImVec2(left, y), ImVec2(left + width, y + height));
-        DashedRect(place, col::kOutline, 12.0f);
-        DrawLabel(kStatus, ImVec2(place.Min.x + Px(30.0f), place.Min.y), col::kTextDim, t_.no_controller_title,
-                  place.GetHeight());
-        y += height + Px(6.0f);
-      }
-      ImRect r(ImVec2(left, y), ImVec2(left + width, y + height));
-      ImGui::PushID(gi ? -3 : mic ? -2 : keyboard ? -1 : int(p->id));
-      ItemState state = Item("##device", r);
-      ImGuiID id = ImGui::GetItemID();
-      ImGui::PopID();
-      device_ids.push_back(id);
-      bool on = gi ? false : mic ? microphone : keyboard ? !pad && !microphone : pad == p;
-      if (on) {
-        device_focus = id;
-      }
-      if (gi && state.pressed) {
-        if (gameinput != GameInputState::kInstalling) {
-          AskConfirm(t_.gameinput_title, t_.gameinput_text, t_.gameinput_action, [] { InstallGameInput(); });
-        }
-      } else if (state.pressed) {
-        if (!on) {
-          StopListening();
-          microphone_selected_ = mic;
-          keyboard_selected_ = keyboard;
-          if (p) selected_device_ = p->id;
-        }
-        controls_focus_mapping_ = PressedByNav();
-      }
-      if (state.focused) {
-        FocusRow(r, 12.0f);
-      } else if (state.hovered) {
-        FillRect(r, Fade(col::kFocus, 0.03f), 12.0f);
-      }
-      if (on) {
-        float dot = Px(8.0f);
-        ImGui::GetWindowDrawList()->AddCircleFilled(ImVec2(r.Min.x + Px(10.0f) + dot * 0.5f, r.GetCenter().y), dot * 0.5f,
-                                                    col::kAccent, 16);
-      }
-      DeviceLook device = mic ? kMicrophoneLook
-                          : LookOf(gi ? SDL_JOYSTICK_TYPE_GUITAR : p ? p->kind : SDL_JOYSTICK_TYPE_GAMEPAD, keyboard);
-      DrawIcon(device.icon, ImVec2(r.Min.x + Px(30.0f), r.GetCenter().y - Px(13.0f)), 26.0f, col::kTextMuted, 1.75f);
-      // The name, and under it a dot and the status: connected (green) with its kind, or the keyboard on or off.
-      float text_x = r.Min.x + Px(30.0f) + Px(26.0f) + Px(14.0f);
-      float text_width = r.Max.x - Px(14.0f) - text_x;
-      std::string name = gi         ? std::string(t_.gameinput_row)
-                         : keyboard ? std::string(t_.device_keyboard)
-                         : mic      ? std::string(t_.device_microphone)
-                                    : name_of(*p);
-      std::string status;
-      ImU32 dot = col::kSuccess;
-      if (gi) {
-        status = gameinput == GameInputState::kInstalling ? t_.gameinput_installing
-                 : GameInputInstallFailed()               ? t_.gameinput_failed
-                                                          : t_.gameinput_missing;
-        dot = gameinput == GameInputState::kInstalling ? col::kTextDim : col::kError;
-      } else if (mic) {
-        status = MicStatus(&dot);
-      } else if (keyboard) {
-        status = settings_.o.mnk ? t_.keyboard_status_on : t_.keyboard_status_off;
-        dot = settings_.o.mnk ? col::kSuccess : col::kTextDim;
-      } else {
-        status = kind_of(p->kind);
-        const char* type_name = TypeName(p->type, t_);
-        if (type_name != t_.controller) status += std::string(" \xC2\xB7 ") + type_name;
-      }
-      // The singer's controller says so, and a controller playing drums (its part: page_microphone.cpp).
-      if (!gi && game::kHasMicrophones && !mic &&
-          (keyboard ? settings_.o.mnk && Sings(kKeyboardKey)
-                    : p->kind == SDL_JOYSTICK_TYPE_GAMEPAD && Sings(PadKey(p->id)))) {
-        const game::GameTexts& own = game::GameTextsFor(language_);
-        status += std::string(" \xC2\xB7 ") + (own.part_vocals ? own.part_vocals : t_.part_vocals);
-      } else if (!gi && game::kHasDrums && !mic &&
-                 (keyboard ? settings_.o.mnk && PlaysDrums(kKeyboardKey)
-                           : p->kind == SDL_JOYSTICK_TYPE_GAMEPAD && PlaysDrums(PadKey(p->id)))) {
-        status += std::string(" \xC2\xB7 ") + t_.part_drums;
-      }
-      float block = LineHeight(kName) + Px(1.0f) + LineHeight(kStatus);
-      float top = r.GetCenter().y - block * 0.5f;
-      DrawLabel(kName, ImVec2(text_x, top), col::kText, Ellipsize(kName, name, text_width));
-      float status_y = top + LineHeight(kName) + Px(1.0f);
-      float dot_size = Px(8.0f);
-      ImGui::GetWindowDrawList()->AddCircleFilled(
-          ImVec2(text_x + dot_size * 0.5f, status_y + LineHeight(kStatus) * 0.5f), dot_size * 0.5f, dot, 16);
-      DrawLabel(kStatus, ImVec2(text_x + dot_size + Px(7.0f), status_y), col::kTextDim,
-                Ellipsize(kStatus, status, text_width - dot_size - Px(7.0f)));
-      y += height + Px(6.0f);
-    }
-    // The controller starts on the chosen device; up and down go through the devices, right to the mapping.
-    page_focus_ = device_focus;
-    std::vector<std::array<ImGuiID, 2>> column;
-    for (ImGuiID section : section_ids) column.push_back({section, section});
-    for (ImGuiID device : device_ids) column.push_back({device, device});
-    ColumnNav(column);
-    // Right (or A) from Controllers: its devices, at the one chosen.
-    if (!section_ids.empty() && g.NavId == section_ids.front() && device_focus &&
-        g.NavMoveSubmitted && g.NavMoveDir == ImGuiDir_Right) {
-      RequestFocus(device_focus);
-      ImGui::NavMoveRequestCancel();
-    }
-    auto focused = std::find(device_ids.begin(), device_ids.end(), g.NavId);
-    if (g.NavMoveSubmitted && g.NavMoveDir == ImGuiDir_Right && focused != device_ids.end()) {
-      // Right chooses the device in focus, as A does, and goes to its mapping's first row next frame (its id is known
-      // once that mapping is drawn).
-      size_t index = size_t(focused - device_ids.begin());
-      bool keyboard = index == pads.size();
-      bool mic = index == pads.size() + 1;
-      if (mic != microphone || keyboard != keyboard_selected_ ||
-          (!keyboard && !mic && pads[index].id != selected_device_)) {
-        StopListening();
-        microphone_selected_ = mic;
-        keyboard_selected_ = keyboard;
-        if (!keyboard && !mic) selected_device_ = pads[index].id;
-      }
-      controls_focus_mapping_ = true;
-      ImGui::NavMoveRequestCancel();
-    }
-    // "Connect another guitar…" at the foot, 28 dp over the footer.
-    constexpr Type kNote{Font::kRegular, 14};
-    float note_width = Px(290.0f);
-    float note_height = DrawParagraph(kNote, ImVec2(0, 0), note_width, 1.45f, 0, t_.connect_more, false);
-    DrawParagraph(kNote, ImVec2(page_left + Px(56.0f), rect.Max.y - Px(28.0f) - note_height), note_width, 1.45f,
-                  col::kTextDim, t_.connect_more);
   }
 
-  // The mapping: its title (with "Experimental" for the keyboard and the microphone) and Reset at its right, the hint,
-  // the rows (scrolling when they do not fit).
-  ImGuiID reset_id = 0;
-  bool reset = false;
+  // --- The table, the keyboard and the microphone, scrolling together ---
+  ImRect list(ImVec2(page_left + Px(40.0f), page_top + Px(88.0f)), ImVec2(rect.Max.x - Px(24.0f), rect.Max.y - Px(20.0f)));
+  BeginScroll("##controls", list);
+  ImDrawList* dl = ImGui::GetWindowDrawList();
+  dl->ChannelsSplit(2);  // 0: the cards, drawn once their heights are known; 1: what is on them
+  dl->ChannelsSetCurrent(1);
+  const ImVec2 origin = ImGui::GetCursorScreenPos();
+  const float width = rect.Max.x - Px(40.0f) - (page_left + Px(40.0f));
+  const float left = origin.x + Px(kTablePad);
+  const float right = origin.x + width - Px(kTablePad);
+  const float axis_x = right - Px(kAxisColumn);
+  const float edit_x = axis_x - Px(kColumnGap) - Px(kEditColumn);
+  const float strum_x = edit_x - Px(kColumnGap) - Px(kStrumColumn);
+  const float instrument_x = strum_x - Px(kColumnGap) - Px(kInstrumentColumn);
+  const float player_x = instrument_x - Px(kColumnGap) - Px(kPlayerColumn);
+  const float name_right = player_x - Px(kColumnGap);
+  ImGuiID first_item = 0;
+  auto remember_first = [&]() {
+    if (!first_item) first_item = ImGui::GetItemID();
+  };
+
+  float y = origin.y;
   {
-    constexpr Type kTitle{Font::kDisplayMedium, 26, 0.015f};
-    char title[192];
-    if (microphone) {
-      std::snprintf(title, sizeof(title), "%s", t_.device_microphone);
-    } else {
-      std::snprintf(title, sizeof(title), t_.mapping_of, pad ? name_of(*pad).c_str() : t_.device_keyboard);
-    }
-    ButtonSpec spec{ButtonKind::kGhost, Type{Font::kSemiBold, 14}, 34, 16, 10};
-    float reset_width = ButtonWidth(spec, t_.hint_reset);
-    float title_y = page_top + Px(28.0f);
-    float title_center = title_y + LineHeight(kTitle) * 0.5f;
-    if (Button("##reset", ImVec2(map_right - reset_width, title_center - Px(17.0f)), spec, t_.hint_reset)) {
-      reset = true;
-    }
-    reset_id = ImGui::GetItemID();
-    bool experimental = microphone || !pad;
-    std::string tag = experimental ? std::string(t_.experimental) : std::string();
-    if (!tag.empty() && tag[0] >= 'a' && tag[0] <= 'z') tag[0] = char(tag[0] - 'a' + 'A');
-    float tag_width = tag.empty() ? 0.0f : Px(14.0f) + ChipWidth(tag);
-    std::string shown = Ellipsize(kTitle, title, map_right - reset_width - Px(24.0f) - tag_width - map_left);
-    DrawLabel(kTitle, ImVec2(map_left, title_y), col::kText, shown);
-    if (!tag.empty()) {
-      DrawChip(ImVec2(map_left + MeasureText(kTitle, shown).x + Px(14.0f), title_center), tag, true);
-    }
-    // The hint (the microphone's: who sings); for a moment after Shift, Ctrl or Alt was pressed alone, why it was not
-    // taken.
-    constexpr Type kHint{Font::kRegular, 14};
-    bool notice = !pad && !microphone && std::chrono::steady_clock::now() < notice_until_;
-    std::string hint = microphone ? (game::kMicrophoneParts ? SingersText() : std::string(t_.microphone_singers_players))
-                       : pad      ? t_.mapping_select_hint
-                                  : t_.mapping_select_key_hint;
-    if (game::kHasMicrophones && pad && pad->kind != SDL_JOYSTICK_TYPE_GUITAR &&
-        pad->kind != SDL_JOYSTICK_TYPE_DRUM_KIT && Sings(PadKey(pad->id))) {
-      // The singer's controller has nothing to assign: the microphone it sings with.
-      ImU32 dot = 0;
-      hint = std::string(t_.device_microphone) + ": " + MicStatus(&dot);
-    }
-    DrawLabel(kHint, ImVec2(map_left, page_top + Px(70.0f)), notice ? col::kAccentLight : col::kTextDim,
-              Ellipsize(kHint, notice ? notice_ : hint, map_right - map_left));
-    float rows_top = page_top + Px(104.0f);
-    FillRect(ImRect(ImVec2(map_left, rows_top), ImVec2(map_right, rows_top + Snap(Px(1.0f)))), col::kHairline);
-    // The scroll bar 16 dp right of the rows.
-    ImRect list(ImVec2(map_left, rows_top + Snap(Px(1.0f))), ImVec2(map_right + Px(16.0f), rect.Max.y - Px(28.0f)));
-    BeginScroll("##mapping", list);
-    ImVec2 origin = ImGui::GetCursorScreenPos();
-    float rows_width = map_right - map_left;
-    float height = microphone ? MicRows(origin, rows_width)
-                   : pad      ? PadRows(origin, rows_width, pad->id, pad->type, pad->kind,
-                                        game::kHasMicrophones && game::kMicrophoneParts)
-                              : KeyRows(origin, rows_width);
-    ImGui::SetCursorScreenPos(origin);
-    ImGui::Dummy(ImVec2(rows_width, height));
-    // Reset is above the rows: up from the first reaches it, up from it the header.
-    mapping_rows_.insert(mapping_rows_.begin(), {reset_id, reset_id});
-    // The rows: up and down in their column; left from a row's first control (or B) back to the device.
-    ColumnNav(mapping_rows_);
-    bool in_mapping = g.NavWindow == ImGui::GetCurrentWindow() || g.NavId == reset_id;
-    if (in_mapping) {
-      back_focus_ = device_focus;
-      bool first_column = std::any_of(mapping_rows_.begin(), mapping_rows_.end(),
-                                      [&](const std::array<ImGuiID, 2>& row) { return row[0] == g.NavId; });
-      if (g.NavMoveSubmitted && g.NavMoveDir == ImGuiDir_Left && first_column) {
-        RequestFocus(device_focus);
-        ImGui::NavMoveRequestCancel();
-      }
-    }
-    EndScroll();
-    if (focus_mapping && mapping_first_) {
-      RequestFocus(mapping_first_);
-    }
+    constexpr Type kHead{Font::kSemiBold, 13};
+    const float head_y = y;
+    auto head = [&](float x, const char* text) {
+      DrawLabel(kHead, ImVec2(x, head_y), col::kLabel, Upper(text), Px(kTableHeader));
+    };
+    head(left, t_.controls_col_controller);
+    head(player_x, t_.controls_col_player);
+    head(instrument_x, t_.controls_col_instrument);
+    head(strum_x, t_.controls_col_auto_strum);
+    head(edit_x, t_.controls_col_buttons);
+    head(axis_x, t_.controls_col_whammy_tilt);
+    y += Px(kTableHeader);
+    FillRect(ImRect(ImVec2(origin.x, y), ImVec2(origin.x + width, y + Snap(Px(1.0f)))), col::kHairline);
   }
 
-  // The tips (Y): the device's kind, what to do, its tips, as the help column showed them before launcher 3.18.
-  const bool popup = ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId);
-  // Not the Y just assigned, still held (ImGui reads the controller's buttons as state).
-  if (!popup && !Listening() && !pad_release_wait_ && ButtonPressed(PadButton::kY)) {
-    SDL_JoystickType kind = pad ? pad->kind : SDL_JOYSTICK_TYPE_GAMEPAD;
-    bool guitar = kind == SDL_JOYSTICK_TYPE_GUITAR;
-    bool drums = kind == SDL_JOYSTICK_TYPE_DRUM_KIT || (pad && PlaysDrums(PadKey(pad->id)));
-    bool singer = game::kHasMicrophones && pad && !guitar && !drums && Sings(PadKey(pad->id));
-    const char* kicker = microphone ? t_.help_mic_kicker : !pad ? t_.help_keyboard_kicker
-                         : guitar ? t_.help_guitar_kicker : drums ? t_.help_drums_kicker : t_.help_pad_kicker;
-    const char* title = microphone ? t_.help_mic_title : !pad ? t_.help_keyboard_title
-                        : singer ? t_.help_vocals_title : guitar ? t_.help_guitar_title
-                        : drums ? t_.help_drums_title : t_.help_pad_title;
-    const char* body = microphone ? t_.help_mic_text : !pad ? t_.help_keyboard_text
-                       : singer ? t_.help_vocals_text : guitar ? t_.help_guitar_text
-                       : drums ? t_.help_drums_text : t_.help_pad_text;
-    std::vector<std::string> tips;
-    if (microphone) {
-      tips = {t_.help_mic_tip_level, t_.help_mic_tip_channel, t_.help_mic_tip_privacy};
-    } else if (singer) {
-      tips = {t_.help_tip_part};
-    } else if (pad) {
-      if (((game::kHasMicrophones && game::kMicrophoneParts) || game::kHasDrums) && !guitar &&
-          kind != SDL_JOYSTICK_TYPE_DRUM_KIT) {
-        tips.push_back(t_.help_tip_part);
-      }
-      if (game::kHasDrums && drums) tips.push_back(t_.help_tip_drum_kit);
-      const bool gh3 = game::kHasGh3PadLayout && !guitar && !drums &&
-                       Gh3StyleOf(settings_.o.guitar_layouts, PadKey(pad->id), settings_.o.gh3_pad);
-      if (game::kHasGh3PadLayout && !guitar && !drums) tips.push_back(t_.help_tip_gh3_layout);
-      if (*game::kKeyboardTapTarget && !guitar && !drums && !gh3) tips.push_back(t_.help_tip_gamepad_tap);
-      if (game::kHasWhammy && !drums && !gh3) {
-        tips.push_back(t_.help_tip_whammy);
-        tips.push_back(t_.help_tip_tilt);
-      }
-      tips.push_back(t_.help_tip_this_controller);
-      tips.push_back(t_.help_tip_fixed);
-    } else {
-      if ((game::kHasMicrophones && game::kMicrophoneParts) || game::kHasDrums) tips.push_back(t_.help_tip_part);
-      if (KeyboardDrums(settings_.o)) tips.push_back(t_.help_tip_drum_kit);
-      tips.push_back(t_.mnk_hint);
-      // Its play style (launcher 3.33, game::kHasGh3PadLayout): what each does; the strum switch only as a guitar.
-      const bool keyboard_guitar = !KeyboardDrums(settings_.o) && !(game::kHasMicrophones && Sings(kKeyboardKey));
-      const bool keyboard_gh3 = game::kHasGh3PadLayout && keyboard_guitar && settings_.o.gh3_keyboard;
-      if (game::kHasGh3PadLayout && keyboard_guitar) tips.push_back(t_.help_tip_gh3_keyboard);
-      // The game's own switch (game.h, kKeyboardTapTarget): what it does.
-      const game::GameTexts& own = game::GameTextsFor(language_);
-      if (*game::kKeyboardTapTarget && own.keyboard_tap_hint && !keyboard_gh3) tips.push_back(own.keyboard_tap_hint);
-      tips.push_back(t_.help_tip_escape);
-      tips.push_back(t_.help_tip_clear);
-    }
-    // The kicker as a word ("Guitar"), not in capitals.
-    std::string word = kicker;
-    if (word.size() > 1) {
-      std::string lower = word.substr(1);
-      bool caps = std::none_of(lower.begin(), lower.end(), [](char c) { return c >= 'a' && c <= 'z'; });
-      if (caps) {
-        for (char& c : lower) c = char(std::tolower(static_cast<unsigned char>(c)));
-        word = word.substr(0, 1) + lower;
-      }
-    }
-    OpenInfo(word, title, body, std::move(tips));
+  constexpr Type kName{Font::kSemiBold, 16};
+  constexpr Type kStatus{Font::kRegular, 14};
+  constexpr Type kSmall{Font::kSemiBold, 14};
+  const ButtonSpec small{ButtonKind::kGhost, kSmall, 34, 12, 8};
+  if (pads.empty()) {
+    ImRect place(ImVec2(left, y + Px(10.0f)), ImVec2(right, y + Px(kTableRow) - Px(10.0f)));
+    DashedRect(place, col::kOutline, 10.0f);
+    DrawLabel(kStatus, ImVec2(place.Min.x + Px(16.0f), place.Min.y), col::kTextDim, t_.no_controller_title,
+              place.GetHeight());
+    y += Px(kTableRow);
   }
+  for (size_t i = 0; i < pads.size(); ++i) {
+    const Pad& p = pads[i];
+    const int player = player_of[i];
+    const bool open = controls_open_pad_ == p.id;
+    const float row_top = y;
+    const float cy = y + Px(kTableRow) * 0.5f;
+    ImGui::PushID(int(p.id));
 
-  // An open selector's list (Instrument, Drum kit, Play style), over the rows.
+    // The controller: its icon, its name, its kind.
+    DeviceLook look = LookOf(p.kind, false);
+    DrawIcon(look.icon, ImVec2(left, cy - Px(11.0f)), 22.0f, col::kTextMuted, 1.75f);
+    const float text_x = left + Px(34.0f);
+    std::string status = kind_of(p.kind);
+    const char* type_name = TypeName(p.type, t_);
+    if (type_name != t_.controller) status += std::string(" \xC2\xB7 ") + type_name;
+    if (!player) status += std::string(" \xC2\xB7 ") + t_.controls_no_player;
+    const float block = LineHeight(kName) + Px(1.0f) + LineHeight(kStatus);
+    DrawLabel(kName, ImVec2(text_x, cy - block * 0.5f), col::kText, Ellipsize(kName, name_of(p), name_right - text_x));
+    DrawLabel(kStatus, ImVec2(text_x, cy - block * 0.5f + LineHeight(kName) + Px(1.0f)), col::kTextMuted,
+              Ellipsize(kStatus, status, name_right - text_x));
+
+    // Its player, 1 to 4: given to this controller here; a controller given that player before loses it.
+    for (int n = 1; n <= 4; ++n) {
+      ImRect chip(ImVec2(player_x + float(n - 1) * Px(kPlayerChip + kPlayerGap), cy - Px(17.0f)),
+                  ImVec2(player_x + float(n - 1) * Px(kPlayerChip + kPlayerGap) + Px(kPlayerChip), cy + Px(17.0f)));
+      ImGui::PushID(n);
+      ItemState state = Item("##player", chip);
+      ImGui::PopID();
+      remember_first();
+      const bool on = n == player;
+      if (on) {
+        FillRect(chip, state.hovered ? Brighten(col::kAccent) : col::kAccent, 8.0f);
+      } else {
+        FillRect(chip, state.hovered ? Brighten(col::kField) : col::kField, 8.0f);
+        StrokeRect(chip, col::kFieldBorder, 8.0f);
+      }
+      const std::string label = "P" + std::to_string(n);
+      const float w = MeasureText(kSmall, label).x;
+      DrawLabel(kSmall, ImVec2(chip.GetCenter().x - w * 0.5f, chip.Min.y), on ? col::kOnAccent : col::kTextSoft, label,
+                chip.GetHeight());
+      if (state.focused) FocusRing(chip, 8.0f);
+      if (state.pressed) {
+        const std::string& key = PadKey(p.id);
+        for (std::string& given : o.player_controllers) {
+          if (given == key) given.clear();
+        }
+        o.player_controllers[size_t(n - 1)] = key;
+        Changed();
+      }
+    }
+
+    // Its player's instrument (rb4_player<N>_instrument): Vocals, Guitar or Drums.
+    const int instrument_choice = player ? PlayerChoice(player, "instrument") : -1;
+    const int instrument = instrument_choice >= 0 ? o.choices[size_t(instrument_choice)] : -1;
+    if (instrument_choice >= 0) {
+      ImRect track(ImVec2(instrument_x, cy - Px(18.0f)), ImVec2(instrument_x + Px(kInstrumentColumn), cy + Px(18.0f)));
+      FillRect(track, col::kField, 9.0f);
+      const int count = int(game::kChoices[size_t(instrument_choice)].values.size());
+      const float seg = (track.GetWidth() - Px(6.0f)) / float(count);
+      for (int j = 0; j < count; ++j) {
+        ImRect r(ImVec2(track.Min.x + Px(3.0f) + seg * float(j), track.Min.y + Px(3.0f)),
+                 ImVec2(track.Min.x + Px(3.0f) + seg * float(j + 1), track.Max.y - Px(3.0f)));
+        ImGui::PushID(100 + j);
+        ItemState state = Item("##instrument", r);
+        ImGui::PopID();
+        const bool on = j == instrument;
+        if (on) {
+          FillRect(r, col::kAccent, 7.0f);
+        } else if (state.hovered) {
+          FillRect(r, Fade(col::kFocus, 0.06f), 7.0f);
+        }
+        const std::string label = value_label(instrument_choice, j);
+        const std::string shown = Ellipsize(kSmall, label, r.GetWidth() - Px(8.0f));
+        const float w = MeasureText(kSmall, shown).x;
+        DrawLabel(kSmall, ImVec2(r.GetCenter().x - w * 0.5f, r.Min.y), on ? col::kOnAccent : col::kTextSoft, shown,
+                  r.GetHeight());
+        if (state.focused) FocusRing(r, 7.0f);
+        if (state.pressed && !on) {
+          o.choices[size_t(instrument_choice)] = j;
+          Changed();
+        }
+      }
+    }
+    const bool guitar = instrument >= 0 && instrument == guitar_value;
+
+    // Auto strum (rb4_player<N>_auto_strum): a guitar's only, greyed out and off otherwise.
+    const int strum_choice = player ? PlayerChoice(player, "auto_strum") : -1;
+    if (strum_choice >= 0) {
+      const int on_value = std::max(0, ValueIndex(strum_choice, "on"));
+      bool value = guitar && o.choices[size_t(strum_choice)] == on_value;
+      if (Toggle("##strum", ImVec2(strum_x, cy - Px(15.0f)), &value, guitar)) {
+        o.choices[size_t(strum_choice)] = value ? on_value : std::max(0, ValueIndex(strum_choice, "off"));
+        Changed();
+      }
+    }
+
+    // Its buttons: the layout opens under the row (one controller's at a time).
+    if (Button("##edit", ImVec2(edit_x, cy - Px(17.0f)), small, open ? t_.close : t_.edit, true, Px(kEditColumn))) {
+      StopListening();
+      controls_open_pad_ = open ? 0 : p.id;
+    }
+
+    // Its whammy bar and tilt: assigned in the open layout (AxisRow), which they open.
+    const float axis_w = (Px(kAxisColumn) - Px(8.0f)) * 0.5f;
+    for (int t = 0; t < 2; ++t) {
+      const bool tilt = t == 1;
+      const bool busy = WhammyCalibrating() && whammy_cal_.id == p.id && whammy_cal_.tilt == tilt;
+      ImGui::PushID(200 + t);
+      if (Button("##axis", ImVec2(axis_x + float(t) * (axis_w + Px(8.0f)), cy - Px(17.0f)),
+                 busy ? ButtonSpec{ButtonKind::kPrimary, kSmall, 34, 12, 8} : small,
+                 tilt ? t_.controls_tilt : t_.controls_whammy, guitar && game::kHasWhammy, axis_w)) {
+        StopListening();
+        controls_open_pad_ = p.id;
+        pending_calibration_id_ = p.id;
+        pending_calibration_tilt_ = tilt;
+      }
+      ImGui::PopID();
+    }
+    y += Px(kTableRow);
+
+    // The open layout: the controller's rows (page_controls.cpp's PadRows: its buttons, whammy bar and tilt), and Reset.
+    if (controls_open_pad_ == p.id) {
+      if (p.type != pad_type_) {
+        if (pad_listen_ >= 0 || song_listen_ >= 0) StopListening();
+        pad_type_ = p.type;
+      }
+      const float panel_top = y;
+      y += Px(4.0f);
+      y += PadRows(ImVec2(left, y), right - left, p.id, p.type, p.kind, false);
+      y += Px(12.0f);
+      if (Button("##reset", ImVec2(left, y), small, t_.hint_reset)) {
+        StopListening();
+        o.whammy_calibration = WithWhammyEntry(o.whammy_calibration, PadKey(p.id), "");
+        o.tilt_calibration = WithWhammyEntry(o.tilt_calibration, PadKey(p.id), "");
+        const std::string type_key = TypeKey(p.type);
+        o.device_remap = WithDeviceLayout(o.device_remap, PadKey(p.id), SourcesFor(o.gamepad_remap, type_key, false),
+                                          SourcesFor(o.gamepad_remap, type_key, true));
+        Changed();
+      }
+      y += Px(34.0f) + Px(14.0f);
+      dl->ChannelsSetCurrent(0);
+      FillRect(ImRect(ImVec2(origin.x, row_top), ImVec2(origin.x + width, y)), col::kCardRaised);
+      (void)panel_top;
+      dl->ChannelsSetCurrent(1);
+    }
+    if (i + 1 < pads.size()) {
+      FillRect(ImRect(ImVec2(origin.x, y - Snap(Px(1.0f))), ImVec2(origin.x + width, y)), col::kHairline);
+    }
+    ImGui::PopID();
+  }
+  y += Px(4.0f);
+  dl->ChannelsSetCurrent(0);
+  FillRect(ImRect(origin, ImVec2(origin.x + width, y)), col::kCard, 14.0f);
+  dl->ChannelsSetCurrent(1);
+
+  // --- The keyboard and the microphone, side by side ---
+  y += Px(16.0f);
+  const float card_w = (width - Px(14.0f)) * 0.5f;
+  constexpr Type kCardTitle{Font::kDisplayMedium, 22};
+  float bottom = y;
+  {
+    // The keyboard (player 1): on or off by its switch beside its name; its keys under it while Edit keys is open.
+    const float cx = origin.x;
+    const float top = y;
+    const float title_y = top + Px(16.0f);
+    DrawLabel(kCardTitle, ImVec2(cx + Px(kTablePad), title_y), col::kText, t_.device_keyboard);
+    const float title_center = title_y + LineHeight(kCardTitle) * 0.5f;
+    const float switch_x = cx + Px(kTablePad) + MeasureText(kCardTitle, t_.device_keyboard).x + Px(14.0f);
+    if (Toggle("##keyboard", ImVec2(switch_x, title_center - Px(15.0f)), &o.mnk)) {
+      StopListening();
+      Changed();
+    }
+    remember_first();
+    const char* label = controls_keys_open_ && o.mnk ? t_.close : t_.controls_edit_keys;
+    const float button_w = ButtonWidth(small, label);
+    if (Button("##keys", ImVec2(cx + card_w - Px(kTablePad) - button_w, title_center - Px(17.0f)), small, label, o.mnk)) {
+      StopListening();
+      controls_keys_open_ = !controls_keys_open_;
+    }
+    std::string note;
+    if (o.mnk) {
+      char text[160];
+      std::snprintf(text, sizeof(text), t_.controls_keyboard_plays, value_label(PlayerChoice(1, "instrument"), instrument_of(1)).c_str());
+      note = text;
+    } else {
+      note = t_.keyboard_status_off;
+    }
+    float ky = top + Px(60.0f);
+    DrawLabel(kStatus, ImVec2(cx + Px(kTablePad), ky), col::kTextMuted, Ellipsize(kStatus, note, card_w - Px(2 * kTablePad)));
+    ky += LineHeight(kStatus) + Px(14.0f);
+    if (controls_keys_open_ && o.mnk) {
+      key_rows_without_switch_ = true;
+      ky += KeyRows(ImVec2(cx + Px(8.0f), ky), card_w - Px(16.0f));
+      key_rows_without_switch_ = false;
+      ky += Px(12.0f);
+    }
+    dl->ChannelsSetCurrent(0);
+    FillRect(ImRect(ImVec2(cx, top), ImVec2(cx + card_w, ky)), col::kCard, 14.0f);
+    dl->ChannelsSetCurrent(1);
+    bottom = std::max(bottom, ky);
+  }
+  if (game::kHasMicrophones) {
+    // The microphone: greyed out until a player sings (Vocals).
+    const float cx = origin.x + card_w + Px(14.0f);
+    const float top = y;
+    const float title_y = top + Px(16.0f);
+    DrawLabel(kCardTitle, ImVec2(cx + Px(kTablePad), title_y), someone_sings ? col::kText : col::kTextDim,
+              t_.device_microphone);
+    ImU32 dot = col::kSuccess;
+    const std::string note = someone_sings ? MicStatus(&dot) : std::string(t_.controls_mic_needs_vocals);
+    float my = top + Px(60.0f);
+    DrawLabel(kStatus, ImVec2(cx + Px(kTablePad), my), someone_sings ? col::kTextMuted : col::kAccentLight,
+              Ellipsize(kStatus, note, card_w - Px(2 * kTablePad)));
+    my += LineHeight(kStatus) + Px(8.0f);
+    if (someone_sings) {
+      my += MicRows(ImVec2(cx + Px(8.0f), my), card_w - Px(16.0f));
+    } else {
+      // Its device, greyed: nothing to choose until someone sings.
+      ImRect r(ImVec2(cx + Px(8.0f), my), ImVec2(cx + card_w - Px(8.0f), my + Px(kMappingRow)));
+      const std::string& device = o.microphones[0];
+      const std::string name = device.empty() ? std::string(t_.microphone_none)
+                               : device == kSystemMicrophone ? std::string(t_.microphone_system) : device;
+      MappingRow(r, 0, name, r.Max.x - Px(16.0f), false, false);
+      FillRect(r, Fade(col::kCard, 0.55f));
+      my += Px(kMappingRow);
+    }
+    my += Px(12.0f);
+    dl->ChannelsSetCurrent(0);
+    FillRect(ImRect(ImVec2(cx, top), ImVec2(cx + card_w, my)), col::kCard, 14.0f);
+    dl->ChannelsSetCurrent(1);
+    bottom = std::max(bottom, my);
+  }
+  dl->ChannelsMerge();
+  ImGui::SetCursorScreenPos(origin);
+  ImGui::Dummy(ImVec2(width, bottom - origin.y + Px(8.0f)));
+  EndScroll();
+
+  // The controller enters the page on the first player's chip (or the keyboard's switch).
+  page_focus_ = first_item;
+  // A selector's open list (the glyphs, the microphone's rows), over the page.
   ChoiceList();
-
-  // Reset: the button (with A on it, or a click). Back to the standard layout for this controller, its whammy bar and
-  // tilt to the SDK's own judgment; the keyboard's defaults; the microphone's.
-  if (reset) {
-    StopListening();
-    if (microphone) {
-      settings_.o.microphones = {};
-      settings_.o.microphone_channels = {};
-      settings_.o.microphone_gains = {game::kMicrophoneGainDefault, game::kMicrophoneGainDefault};
-    } else if (pad) {
-      settings_.o.whammy_calibration = WithWhammyEntry(settings_.o.whammy_calibration, PadKey(pad->id), "");
-      settings_.o.tilt_calibration = WithWhammyEntry(settings_.o.tilt_calibration, PadKey(pad->id), "");
-      std::string type_key = TypeKey(type);
-      settings_.o.device_remap =
-          WithDeviceLayout(settings_.o.device_remap, PadKey(pad->id), SourcesFor(settings_.o.gamepad_remap, type_key, false),
-                           SourcesFor(settings_.o.gamepad_remap, type_key, true));
-      if (game::kHasGh3PadLayout) {
-        settings_.o.song_binds = WithSongTokens(settings_.o.song_binds, PadKey(pad->id), DefaultSongTokens());
-        settings_.o.guitar_layouts = WithWhammyEntry(settings_.o.guitar_layouts, PadKey(pad->id), "");
-      }
-    } else if (KeyboardDrums(settings_.o)) {
-      ResetDrumKeys(settings_.o, KeyboardFourLanes(settings_.o));
-    } else {
-      ResetKeyboard(settings_.o);
-    }
-    Changed();
-  }
 }
 
 }  // namespace launcher

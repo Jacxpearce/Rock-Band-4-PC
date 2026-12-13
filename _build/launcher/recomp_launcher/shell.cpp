@@ -577,12 +577,7 @@ std::vector<App::Hint> App::PageHints() const {
               {HintKey::kB, t_.cancel}};
     case Page::kControls:
       if (AnyRowEditing()) return {{HintKey::kArrows, t_.hint_change}, {HintKey::kA, t_.hint_done}};
-      if (game::kHasMicrophones && microphone_selected_) {
-        return {{HintKey::kA, t_.hint_change}, {HintKey::kX, t_.hint_clear}, {HintKey::kY, t_.tips},
-                {HintKey::kB, t_.hint_back}};
-      }
-      return {{HintKey::kA, t_.hint_reassign}, {HintKey::kX, t_.hint_clear}, {HintKey::kY, t_.tips},
-              {HintKey::kB, t_.hint_back}};
+      return {{HintKey::kA, t_.hint_select}, {HintKey::kX, t_.hint_clear}, {HintKey::kB, t_.hint_back}};
     case Page::kConvert:
       // Launcher next: a song to convert can be removed (X); the buttons and a song converted are pressed or read.
       if (convert_focus_kind_ == 1) {

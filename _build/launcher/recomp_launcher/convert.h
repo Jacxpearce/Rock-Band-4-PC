@@ -44,6 +44,16 @@ std::vector<ConvertSource> FindConvertSources(const std::filesystem::path& path)
 // Onyx's program next to the launcher (empty when it is not there).
 std::filesystem::path OnyxProgram(const std::filesystem::path& exe_dir);
 
+// A song source's code, as ForgeTool makes it for a song's game_origin (17 characters: lower case letters, digits,
+// underscores): "Clone Hero" -> "clone_hero". Empty when the name has none of those.
+std::string SourceCode(const std::string& name);
+// A song source of community songs ported from other games (Guitar Hero III, ...), typed as its code ("gh3") or its
+// name in any case: true, with the code and the name every player gets for it.
+bool KnownSource(const std::string& typed, std::string* code, std::string* name);
+// rb4_sources.txt next to the game ("code = Name" lines): the name the game's song list shows for a source of the
+// player's (RB4Native.exe, song_sources.cpp). The code's line is replaced, the others kept.
+void SaveSourceName(const std::filesystem::path& exe_dir, const std::string& code, const std::string& name);
+
 // Where the packages go: <DLC folder>\RB3-Blitz Conversions.
 inline std::filesystem::path ConversionsFolder(const std::filesystem::path& dlc_folder) {
 #ifdef GAME_PS4_TITLE_ID
@@ -85,6 +95,9 @@ class Conversion {
   Progress Get() const;
   // Back to kIdle once it ended (the page's list emptied).
   void Reset();
+  // A PlayStation 4 game: the source the next conversion gives its songs (ForgeTool's --origin, a SourceCode);
+  // empty: each song's own.
+  void SetOrigin(std::string code) { origin_ = std::move(code); }
 
  private:
   void Run(std::filesystem::path onyx, std::filesystem::path work, std::filesystem::path output);
@@ -98,6 +111,7 @@ class Conversion {
   Progress progress_;
   std::thread thread_;
   std::atomic<bool> cancel_{false};
+  std::string origin_;
 };
 
 }  // namespace launcher

@@ -469,7 +469,8 @@ float App::KeyRows(ImVec2 origin, float width) {
     mapping_rows_.push_back({ImGui::GetItemID(), ImGui::GetItemID()});
     y += Px(kRow);
   };
-  switch_row("##mnk", t_.mnk, &o.mnk);
+  // The Controls tab's keyboard card has the switch beside its name.
+  if (!key_rows_without_switch_) switch_row("##mnk", t_.mnk, &o.mnk);
   const game::GameTexts& own = game::GameTextsFor(language_);
   const bool drums = KeyboardDrums(o);
   // The keyboard playing guitar (not drums, not the vocals): its play style (launcher 3.33, game::kHasGh3PadLayout:

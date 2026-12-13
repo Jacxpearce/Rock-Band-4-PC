@@ -287,6 +287,12 @@ struct Texts {
   const char* wrong_version_text;  // %s: the game, the region
   // A PlayStation 4 game's packages (install.cpp, CheckPs4Folder): the game's own or its update missing beside the one
   // chosen. %s: the game.
+  // The Convert tab's song source (a PlayStation 4 game; ForgeTool's --origin, the game's song list's sources).
+  const char* convert_source = "Song source";
+  const char* convert_source_hint = "Each song's own";
+  const char* convert_source_note =
+      "Where these songs are listed in the game's source filter, such as \"Clone Hero\" or \"My Charts\". Empty: "
+      "Customs, or a Clone Hero song's own source icon (Guitar Hero III...).";
   const char* no_base_title = "The game's own package is missing";
   const char* no_base_text =
       "That folder has packages of %s, but not the game's own package. Put the game's package (fPKG) in the same folder "
@@ -990,6 +996,19 @@ struct Texts {
   const char* dlc_pkg_failed;         // followed by an add-on's name
   const char* dlc_pkg_none;           // none of the packages is one of this game's add-ons
   const char* dlc_pkg_all_installed;  // all of them are installed already
+  // The Controls tab's table (launcher next): its columns, a row's buttons, the keyboard's and microphone's cards.
+  const char* controls_col_controller = "Controller";
+  const char* controls_col_player = "Player";
+  const char* controls_col_instrument = "Instrument";
+  const char* controls_col_auto_strum = "Auto strum";
+  const char* controls_col_buttons = "Buttons";
+  const char* controls_col_whammy_tilt = "Whammy / Tilt";
+  const char* controls_whammy = "Whammy";
+  const char* controls_tilt = "Tilt";
+  const char* controls_no_player = "no free player";
+  const char* controls_edit_keys = "Edit keys";
+  const char* controls_keyboard_plays = "Player 1 \xC2\xB7 plays as %s";
+  const char* controls_mic_needs_vocals = "Pick Vocals for a player to use a microphone";
 };
 
 // The Windows display language as an XLanguage id, like the SDK's user_language: 1 English, 3 German,

@@ -1,0 +1,358 @@
+From f8482d7b3d9fd22b8ce2e55075d4a0610ffea1ee Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 12 Dec 2026 23:22:29 -0500
+Subject: [PATCH] rb4native: song sources of the player's own
+
+A song's game_origin that the game does not know (every custom's
+"ugc_plus", or a code the player chose) was counted as DLC. Now each such
+code is a source of its own in the song list's source filter and its
+headers, named from rb4_sources.txt next to RB4Native.exe ("code = Name",
+written by the launcher's Convert tab), else from the code ("ugc_plus" is
+"Customs", "clone_hero" is "Clone Hero").
+
+The game's numbers for the origins it knows (0 DLC, 1 rb4_rivals, 2 rb4,
+3 rb3, 4 rb2, 5 rb1, 6 lego, 7 greenday, 8 legacy_rbn) stay; a code of
+the player's gets 9 and up. Three places of 2.21 are patched before the
+game starts, each checked for its bytes first:
+- c6fa0a, the song library's loader, after its strcmps of the origin:
+  SongSourceNumber(origin);
+- c7ea13, the source filter's new option: SongSourceToken(number), the
+  game's filter token for 0-8, a symbol of the name above;
+- ca68e3, the list's header for a source above 8 (it took the empty
+  symbol): SongSourceToken through a stub, by an address put in the
+  padding at ca6c18.
+A token the game has no text for is shown as it is (Localize returns the
+symbol's own string), so the symbol of a name shows the name.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Jnri5zWEn2N7sPHcLwG3Bc
+---
+ CMakeLists.txt                      |   1 +
+ src/rb4native/host/runtime.cpp      |   9 +
+ src/rb4native/host/song_sources.cpp | 268 ++++++++++++++++++++++++++++
+ 3 files changed, 278 insertions(+)
+ create mode 100644 src/rb4native/host/song_sources.cpp
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index e1ba967f..b334b84d 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -1403,6 +1403,7 @@ set(RB4NATIVE_SOURCES
+     src/rb4native/loader/linker.cpp
+     src/rb4native/loader/linker.h
+     src/rb4native/host/discord_presence.cpp
++    src/rb4native/host/song_sources.cpp
+     src/rb4native/host/errors.h
+     src/rb4native/host/game.h
+     src/rb4native/host/imports.cpp
+diff --git a/src/rb4native/host/runtime.cpp b/src/rb4native/host/runtime.cpp
+index 4a94640d..94a99be7 100644
+--- a/src/rb4native/host/runtime.cpp
++++ b/src/rb4native/host/runtime.cpp
+@@ -60,6 +60,8 @@ std::vector<LoadedModule>& Modules() {
+     return modules;
+ }
+ 
++void PatchSongSources();  // song_sources.cpp
++
+ const LoadedModule* ModuleAt(u64 address) {
+     for (const LoadedModule& m : Modules()) {
+         if (address >= m.base && address < m.base + m.size) return &m;
+@@ -310,6 +312,7 @@ void PrepareImage(const fs::path& game_folder) {
+     }
+     std::memcpy(memory, g_image.memory.data(), g_image.memory.size());
+     GrowGpuHeap();
++    PatchSongSources();
+     g_prepared = true;
+ }
+ 
+@@ -451,6 +454,12 @@ void RunGame(Core::Loader::SymbolsResolver& hle, const std::vector<std::string>&
+ }
+ 
+ } // namespace
++
++// Where the game's image is mapped (song_sources.cpp patches it there).
++u64 GameImageBase() {
++    return g_image.base;
++}
++
+ } // namespace rb4
+ 
+ namespace Rb4Native {
+diff --git a/src/rb4native/host/song_sources.cpp b/src/rb4native/host/song_sources.cpp
+new file mode 100644
+index 00000000..5642fbcb
+--- /dev/null
++++ b/src/rb4native/host/song_sources.cpp
+@@ -0,0 +1,268 @@
++// SPDX-FileCopyrightText: Copyright 2026 RB4Recomp
++// SPDX-License-Identifier: GPL-2.0-or-later
++
++// Song sources of the player's own: a song's game_origin (its .songdta_ps4, up to 17 characters)
++// that Rock Band 4 does not know becomes a source of its own in the song list's source filter and
++// its headers, named from rb4_sources.txt next to RB4Native.exe ("code = Name" lines, which the
++// launcher's Convert tab writes), else from the code itself ("clone_hero" -> "Clone Hero").
++//
++// The game (2.21) knows eleven origins, as a number for each song (its record's 0x24, the song's
++// 0xa0): 0 the DLC (rb1_dlc, rb3_dlc, rb4_dlc and anything else), 1 rb4_rivals, 2 rb4, 3 rb3,
++// 4 rb2, 5 rb1, 6 lego, 7 greenday, 8 legacy_rbn. Three places are patched:
++//
++//   c6fa0a  the song library's loader, after the last of its strcmps of the origin ("legacy_rbn"):
++//           SongSourceNumber(origin) gives the number instead, 9 and up for a code of the player's.
++//   c7ea13  the source filter's option for a number not seen yet (SongLibraryFilters, its
++//           "cmp $8; ja; table[number]" of the options' tokens: filter_dlc ... filter_rbn):
++//           SongSourceToken(number), the game's token for 0-8, a symbol of the source's name above.
++//   ca68e3  the song list's header for a source (ca67c0, its jump table for 0-8; above 8 it took
++//           the empty symbol): SongSourceToken through a stub (a jump through an address put in
++//           the padding at ca6c18), then on to where the function localizes the token.
++//
++// A token the game has no text for is shown as it is (its Localize, 35e9b0, returns the symbol's
++// own string), so a symbol made of the name is the name on screen.
++
++#include <cctype>
++#include <cstdio>
++#include <cstring>
++#include <deque>
++#include <filesystem>
++#include <fstream>
++#include <map>
++#include <mutex>
++#include <string>
++#include <vector>
++
++#include <windows.h>
++
++#include "log.h"
++#include "sysv.h"
++
++namespace rb4 {
++
++extern u64 GameImageBase();  // runtime.cpp
++
++namespace {
++
++constexpr u64 kLoaderAt = 0xC6FA0A;
++constexpr u64 kLoaderContinue = 0xC6FA46;
++constexpr u64 kFilterAt = 0xC7EA13;
++constexpr u64 kHeaderAt = 0xCA68E3;
++constexpr u64 kHeaderSlot = 0xCA6C18;
++constexpr u64 kHeaderContinue = 0xCA6BD6;
++constexpr u64 kFilterTokens = 0x1975E10;  // 9 pointers to the filter tokens' static symbols
++constexpr u64 kEmptySymbol = 0x18EFB28;
++constexpr u64 kMakeSymbol = 0x256FD0;     // Symbol::Symbol(Symbol* out, const char*)
++constexpr u32 kFirstCustom = 9;
++
++std::mutex g_mutex;
++std::map<std::string, std::string> g_names;   // code -> name, from rb4_sources.txt
++std::map<std::string, u32> g_numbers;         // code -> number (9 and up), as songs come
++std::vector<u64> g_tokens;                    // number - 9 -> the symbol of its name
++std::deque<std::string> g_strings;            // the names the symbols were made of
++
++std::string Trim(std::string text) {
++    while (!text.empty() && std::isspace(static_cast<unsigned char>(text.back()))) text.pop_back();
++    size_t start = 0;
++    while (start < text.size() && std::isspace(static_cast<unsigned char>(text[start]))) ++start;
++    return text.substr(start);
++}
++
++// Clone Hero's source icons (a song.ini's "icon"), which ForgeTool makes "ch_" and the icon.
++const std::map<std::string, std::string>& CloneHeroIcons() {
++    static const std::map<std::string, std::string> kIcons = {
++        {"ch", "Clone Hero"},          {"clonehero", "Clone Hero"},
++        {"customs", "Customs"},        {"custom", "Customs"},
++        {"gh1", "Guitar Hero"},        {"gh", "Guitar Hero"},
++        {"gh2", "Guitar Hero II"},     {"gh80s", "Guitar Hero Rocks the 80s"},
++        {"gh3", "Guitar Hero III"},    {"gha", "Guitar Hero Aerosmith"},
++        {"ghwt", "Guitar Hero World Tour"}, {"ghm", "Guitar Hero Metallica"},
++        {"ghsh", "Guitar Hero Smash Hits"}, {"ghvh", "Guitar Hero Van Halen"},
++        {"gh5", "Guitar Hero 5"},      {"bh", "Band Hero"},
++        {"ghwor", "Guitar Hero Warriors of Rock"}, {"ghl", "Guitar Hero Live"},
++        {"gh3dlc", "Guitar Hero III DLC"}, {"ghwtdlc", "Guitar Hero World Tour DLC"},
++        {"rb1", "Rock Band (Clone Hero)"}, {"rb2", "Rock Band 2 (Clone Hero)"},
++        {"rb3", "Rock Band 3 (Clone Hero)"}, {"rb4", "Rock Band 4 (Clone Hero)"},
++        {"rbn", "Rock Band Network (Clone Hero)"}, {"tbrb", "The Beatles Rock Band"},
++        {"lrb", "LEGO Rock Band"},     {"gdrb", "Green Day Rock Band"},
++        {"rbb", "Rock Band Blitz"},    {"ps", "Phase Shift"},
++        {"fnf", "Fortnite Festival"},  {"yarg", "YARG"}};
++    return kIcons;
++}
++
++// "clone_hero" -> "Clone Hero"; "ugc_plus", the code ForgeTool and Onyx give customs, is "Customs";
++// "ch_" and a Clone Hero icon its game's name ("ch_gh3" -> "Guitar Hero III"), an icon not known
++// in capitals ("ch_xyz" -> "XYZ").
++std::string NameOfCode(const std::string& code) {
++    if (code == "ugc_plus" || code == "ugc") return "Customs";
++    if (code.rfind("ch_", 0) == 0 && code.size() > 3) {
++        const std::string icon = code.substr(3);
++        if (auto it = CloneHeroIcons().find(icon); it != CloneHeroIcons().end()) return it->second;
++        std::string upper;
++        for (char c : icon) upper += char(std::toupper(static_cast<unsigned char>(c)));
++        return upper;
++    }
++    std::string name;
++    bool start = true;
++    for (char c : code) {
++        if (c == '_' || c == '-') {
++            name += ' ';
++            start = true;
++        } else {
++            name += start ? char(std::toupper(static_cast<unsigned char>(c))) : c;
++            start = false;
++        }
++    }
++    return name;
++}
++
++void LoadNames() {
++    wchar_t exe[MAX_PATH] = {};
++    GetModuleFileNameW(nullptr, exe, MAX_PATH);
++    const auto file = std::filesystem::path(exe).parent_path() / "rb4_sources.txt";
++    std::ifstream in(file);
++    std::string line;
++    while (std::getline(in, line)) {
++        line = Trim(line);
++        if (line.empty() || line[0] == '#') continue;
++        const size_t equals = line.find('=');
++        if (equals == std::string::npos) continue;
++        const std::string code = Trim(line.substr(0, equals));
++        const std::string name = Trim(line.substr(equals + 1));
++        if (!code.empty() && !name.empty()) g_names[code] = name;
++    }
++    if (!g_names.empty()) Log("song sources: %zu names from rb4_sources.txt", g_names.size());
++}
++
++u64 MakeSymbol(const std::string& text) {
++    using Make = SYSV void (*)(u64* out, const char* text);
++    g_strings.push_back(text);
++    u64 symbol = 0;
++    reinterpret_cast<Make>(GameImageBase() + kMakeSymbol)(&symbol, g_strings.back().c_str());
++    return symbol;
++}
++
++u64 EmptySymbol() {
++    return *reinterpret_cast<const u64*>(GameImageBase() + kEmptySymbol);
++}
++
++// The game's numbers for the origins it knows (its loader's strcmps, in the same order).
++int KnownNumber(const char* origin) {
++    static const std::pair<const char*, int> kKnown[] = {
++        {"rb4", 2},  {"rb4_rivals", 1}, {"rb1_dlc", 0}, {"rb3_dlc", 0}, {"rb4_dlc", 0},
++        {"rb1", 5},  {"rb2", 4},        {"rb3", 3},     {"lego", 6},    {"greenday", 7},
++        {"legacy_rbn", 8}};
++    for (const auto& [code, number] : kKnown) {
++        if (std::strcmp(origin, code) == 0) return number;
++    }
++    return -1;
++}
++
++}  // namespace
++
++// The song library's loader: an origin's number (c6fa0a).
++SYSV u32 SongSourceNumber(const char* origin) {
++    if (!origin || !*origin) return 0;
++    if (const int known = KnownNumber(origin); known >= 0) return u32(known);
++    std::lock_guard lock(g_mutex);
++    if (auto it = g_numbers.find(origin); it != g_numbers.end()) return it->second;
++    const u32 number = kFirstCustom + u32(g_tokens.size());
++    const auto named = g_names.find(origin);
++    const std::string name = named != g_names.end() ? named->second : NameOfCode(origin);
++    g_numbers[origin] = number;
++    g_tokens.push_back(MakeSymbol(name));
++    Log("song sources: \"%s\" is source %u, \"%s\"", origin, number, name.c_str());
++    return number;
++}
++
++// A number's token: the game's own for 0-8 (its filter tokens), the source's name above.
++SYSV u64 SongSourceToken(u32 number) {
++    if (number < kFirstCustom) {
++        const u64* static_symbol =
++            *reinterpret_cast<u64* const*>(GameImageBase() + kFilterTokens + 8ull * number);
++        return static_symbol ? *static_symbol : EmptySymbol();
++    }
++    std::lock_guard lock(g_mutex);
++    const size_t index = number - kFirstCustom;
++    return index < g_tokens.size() ? g_tokens[index] : EmptySymbol();
++}
++
++// Patched into the game before it starts (runtime.cpp, with GrowGpuHeap). Each place is checked
++// for the bytes 2.21 has there first; anything else is left alone.
++void PatchSongSources() {
++    const u64 base = GameImageBase();
++    auto at = [base](u64 offset) { return reinterpret_cast<unsigned char*>(base + offset); };
++    static const unsigned char kLoader[] = {
++        0x48, 0x89, 0xDF, 0x48, 0x8D, 0x35, 0x38, 0x50, 0x69, 0x00, 0xE8, 0xF7, 0x3B, 0x5D, 0x00,
++        0x45, 0x31, 0xF6, 0x85, 0xC0, 0x41, 0x0F, 0x94, 0xC6, 0x41, 0xC1, 0xE6, 0x03, 0xEB, 0x1E};
++    static const unsigned char kFilter[] = {0x41, 0x83, 0xFC, 0x08, 0x77, 0x0E, 0x48,
++                                            0x8D, 0x05, 0xF0, 0x73, 0xCF, 0x00, 0x4A,
++                                            0x8B, 0x04, 0xE0, 0x48, 0x8B, 0x18};
++    static const unsigned char kHeader[] = {0x48, 0x8B, 0x7D, 0xC0, 0xE9, 0xEA, 0x02, 0x00, 0x00};
++    if (std::memcmp(at(kLoaderAt), kLoader, sizeof(kLoader)) != 0 ||
++        std::memcmp(at(kFilterAt), kFilter, sizeof(kFilter)) != 0 ||
++        std::memcmp(at(kHeaderAt), kHeader, sizeof(kHeader)) != 0) {
++        Log("song sources: the game is not version 2.21 where they are patched; left as it is");
++        return;
++    }
++    for (int i = 0; i < 8; ++i) {
++        if (at(kHeaderSlot)[i] != 0x90) {
++            Log("song sources: no room for the header's address; left as it is");
++            return;
++        }
++    }
++    LoadNames();
++    const u64 number_fn = reinterpret_cast<u64>(&SongSourceNumber);
++    const u64 token_fn = reinterpret_cast<u64>(&SongSourceToken);
++
++    // The loader: mov rdi, rbx; mov rax, SongSourceNumber; call rax; mov r14d, eax; jmp c6fa46.
++    {
++        unsigned char* p = at(kLoaderAt);
++        std::memset(p, 0x90, sizeof(kLoader));
++        const unsigned char head[] = {0x48, 0x89, 0xDF, 0x48, 0xB8};
++        std::memcpy(p, head, sizeof(head));
++        std::memcpy(p + 5, &number_fn, 8);
++        const unsigned char tail[] = {0xFF, 0xD0, 0x41, 0x89, 0xC6, 0xEB, 0x00};
++        std::memcpy(p + 13, tail, sizeof(tail));
++        p[19] = static_cast<unsigned char>(kLoaderContinue - (kLoaderAt + 20));
++    }
++    // The filter: mov edi, r12d; mov rax, SongSourceToken; call rax; mov rbx, rax.
++    {
++        unsigned char* p = at(kFilterAt);
++        std::memset(p, 0x90, sizeof(kFilter));
++        const unsigned char head[] = {0x44, 0x89, 0xE7, 0x48, 0xB8};
++        std::memcpy(p, head, sizeof(head));
++        std::memcpy(p + 5, &token_fn, 8);
++        const unsigned char tail[] = {0xFF, 0xD0, 0x48, 0x89, 0xC3};
++        std::memcpy(p + 13, tail, sizeof(tail));
++    }
++    // The header, above 8: jmp [ca6c18], to a stub of ours: mov edi, ebx; mov rax,
++    // SongSourceToken; call rax; mov rdi, rax; jmp [rip] to ca6bd6.
++    {
++        auto* stub = static_cast<unsigned char*>(
++            VirtualAlloc(nullptr, 64, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
++        if (!stub) {
++            Log("song sources: no memory for the header's stub; headers stay as they are");
++        } else {
++            const u64 back = base + kHeaderContinue;
++            size_t n = 0;
++            const unsigned char a[] = {0x89, 0xDF, 0x48, 0xB8};
++            std::memcpy(stub + n, a, sizeof(a)), n += sizeof(a);
++            std::memcpy(stub + n, &token_fn, 8), n += 8;
++            const unsigned char b[] = {0xFF, 0xD0, 0x48, 0x89, 0xC7, 0xFF, 0x25, 0, 0, 0, 0};
++            std::memcpy(stub + n, b, sizeof(b)), n += sizeof(b);
++            std::memcpy(stub + n, &back, 8), n += 8;
++            FlushInstructionCache(GetCurrentProcess(), stub, n);
++            const u64 stub_address = reinterpret_cast<u64>(stub);
++            std::memcpy(at(kHeaderSlot), &stub_address, 8);
++            unsigned char* p = at(kHeaderAt);
++            const s32 rel = s32(s64(kHeaderSlot) - s64(kHeaderAt + 6));
++            p[0] = 0xFF, p[1] = 0x25;
++            std::memcpy(p + 2, &rel, 4);
++            p[6] = p[7] = p[8] = 0x90;
++        }
++    }
++    Log("song sources: the player's own sources on (song library, source filter, headers)");
++}
++
++}  // namespace rb4
+-- 
+2.43.0
+

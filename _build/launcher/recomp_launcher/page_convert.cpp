@@ -197,6 +197,17 @@ void App::StartConversion() {
   const std::filesystem::path onyx = OnyxProgram(exe_dir_);
   const std::filesystem::path output = ConvertOutput(exe_dir_, dlc_library_);
   if (onyx.empty() || output.empty()) return;
+#ifdef GAME_PS4_TITLE_ID
+  // The source typed for these songs: its code for ForgeTool, its name for the game (rb4_sources.txt).
+  std::string name = convert_source_;
+  while (!name.empty() && name.back() == ' ') name.pop_back();
+  while (!name.empty() && name.front() == ' ') name.erase(name.begin());
+  // A source of ported community songs ("gh3", "Guitar Hero III") gets its own code and name, as every player's.
+  std::string code = SourceCode(name);
+  KnownSource(name, &code, &name);
+  if (!code.empty()) SaveSourceName(exe_dir_, code, name);
+  conversion_.SetOrigin(code);
+#endif
   const std::filesystem::path work = GameUserDataFolder(exe_dir_) / "Convert";
   convert_notice_.clear();
   if (conversion_.Start(onyx, work, output, convert_list_)) {
@@ -211,10 +222,10 @@ void App::ConvertPage(const ImRect& rect) {
   const float page_top = rect.Min.y;
   constexpr Type kTitle{Font::kDisplaySemiBold, 44, 0.015f};
   constexpr Type kIntro{Font::kRegular, 16};
-  constexpr Type kHeading{Font::kDisplayMedium, 26, 0.015f};
-  constexpr Type kText{Font::kRegular, 15};
-  constexpr Type kSmall{Font::kRegular, 14};
-  constexpr Type kPath{Font::kSemiBold, 16};
+  constexpr Type kHeading{Font::kDisplayMedium, 22, 0.015f};
+  constexpr Type kText{Font::kRegular, 14};
+  constexpr Type kSmall{Font::kRegular, 13};
+  constexpr Type kPath{Font::kSemiBold, 15};
   constexpr Type kName{Font::kSemiBold, 16};
   DrawLabel(kTitle, ImVec2(page_left + Px(56.0f), page_top + Px(20.0f)), col::kText, Title(t_.nav_convert),
             Px(44.0f * 1.1f));
@@ -241,14 +252,18 @@ void App::ConvertPage(const ImRect& rect) {
   std::vector<std::array<ImGuiID, 2>> ids;
   ImGuiID first = 0;
 
-  // --- The left column: what the tab does, where the packages go (or what is missing), the buttons. ---
+  // --- The left column: what the tab does, where the packages go (or what is missing), the buttons. It scrolls when
+  // the window is too short for it, so its buttons stay reachable. ---
   {
-    const float x = page_left + Px(56.0f);
+    BeginScroll("##convert_left", ImRect(ImVec2(page_left + Px(56.0f), columns_top),
+                                         ImVec2(page_left + Px(56.0f) + Px(340.0f) + Px(16.0f), foot)));
+    const ImVec2 left_origin = ImGui::GetCursorScreenPos();
+    const float x = left_origin.x;
     const float width = Px(340.0f);
-    float y = columns_top;
+    float y = left_origin.y;
     DrawLabel(kHeading, ImVec2(x, y), col::kText, t_.convert_heading);
-    y += LineHeight(kHeading) + Px(12.0f);
-    y += DrawParagraph(kText, ImVec2(x, y), width, 1.5f, col::kTextMuted, t_.convert_text) + Px(20.0f);
+    y += LineHeight(kHeading) + Px(10.0f);
+    y += DrawParagraph(kText, ImVec2(x, y), width, 1.4f, col::kTextMuted, t_.convert_text) + Px(16.0f);
 
     // Where they go: <DLC folder>\RB3-Blitz Conversions between two hairlines; or why nothing can be converted yet.
     FillRect(ImRect(ImVec2(x, y), ImVec2(x + width, y + Snap(Px(1.0f)))), col::kHairline);
@@ -269,9 +284,24 @@ void App::ConvertPage(const ImRect& rect) {
                 FitPath(kPath, Utf8Of(output), tw));
       y += LineHeight(kSmall) + LineHeight(kPath);
     }
-    y += Px(14.0f);
+    y += Px(12.0f);
     FillRect(ImRect(ImVec2(x, y), ImVec2(x + width, y + Snap(Px(1.0f)))), col::kHairline);
-    y += Px(22.0f);
+    y += Px(16.0f);
+#ifdef GAME_PS4_TITLE_ID
+    // The songs' source in the game's song list: one typed for them all, or each song's own.
+    DrawLabel(kSmall, ImVec2(x, y), col::kTextDim, t_.convert_source);
+    y += LineHeight(kSmall) + Px(6.0f);
+    if (!running) {
+      TextField("##convert_source", ImRect(ImVec2(x, y), ImVec2(x + width, y + Px(44.0f))), &convert_source_, 40,
+                t_.convert_source_hint);
+      ids.push_back({ImGui::GetItemID(), ImGui::GetItemID()});
+    } else {
+      DrawLabel(kPath, ImVec2(x, y + Px(10.0f)), col::kText,
+                convert_source_.empty() ? std::string(t_.convert_source_hint) : convert_source_);
+    }
+    y += Px(44.0f) + Px(6.0f);
+    y += DrawParagraph(kSmall, ImVec2(x, y), width, 1.35f, col::kTextMuted, t_.convert_source_note) + Px(14.0f);
+#endif
 
     // The buttons: Convert (the main one, once there are songs), then the two ways to add some; Stop while it runs.
     const int waiting = int(convert_list_.size());
@@ -346,7 +376,11 @@ void App::ConvertPage(const ImRect& rect) {
         convert_notice_.clear();
       }
       ids.push_back({ImGui::GetItemID(), ImGui::GetItemID()});
+      y += LineHeight(Type{Font::kSemiBold, link_size}) + Px(10.0f);
     }
+    ImGui::SetCursorScreenPos(left_origin);
+    ImGui::Dummy(ImVec2(width, y - left_origin.y + Px(8.0f)));
+    EndScroll();
   }
 
   // --- The right column: the songs. While a conversion runs (or after it), its songs and their states; before, the
