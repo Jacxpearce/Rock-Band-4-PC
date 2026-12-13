@@ -1,0 +1,86 @@
+From 08e748bcf9ba62044b5647f8abd06ca9a0304c44 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sun, 13 Dec 2026 12:30:54 -0500
+Subject: [PATCH] rb4native: a song whose game_origin is no code gets its
+ source from its short name
+
+Packages made from a songs.dta whose game_origin held a preprocessor line
+("#ifdef") showed a source named #ifdef. Such a song's source now comes from
+its short name's end, as ported Guitar Hero songs are named (_wtdlc, _5dlc,
+_wordlc, _3dlc, _2dlc, _dmdlc), else Customs. rbvr is Rock Band VR.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Jnri5zWEn2N7sPHcLwG3Bc
+---
+ src/rb4native/host/song_sources.cpp | 38 ++++++++++++++++++++++++++++-
+ 1 file changed, 37 insertions(+), 1 deletion(-)
+
+diff --git a/src/rb4native/host/song_sources.cpp b/src/rb4native/host/song_sources.cpp
+index 93c0b231..55766566 100644
+--- a/src/rb4native/host/song_sources.cpp
++++ b/src/rb4native/host/song_sources.cpp
+@@ -31,6 +31,7 @@
+ #include <map>
+ #include <mutex>
+ #include <string>
++#include <string_view>
+ #include <vector>
+ 
+ #include <windows.h>
+@@ -111,10 +112,40 @@ const std::map<std::string, std::string>& PortedSources() {
+         {"ghwor", "Guitar Hero Warriors of Rock"},
+         {"ghwordlc", "Guitar Hero Warriors of Rock DLC"},
+         {"ghwt", "Guitar Hero World Tour"},
+-        {"ghwtdlc", "Guitar Hero World Tour DLC"}};
++        {"ghwtdlc", "Guitar Hero World Tour DLC"},
++        {"rbvr", "Rock Band VR"}};
+     return kPorted;
+ }
+ 
++// A song's short name, from the origin's place in its song data (the songdta's game_origin is the
++// object's 0x6, its short name 0x3ad: the game's reader, f27bc2), at most 64 characters.
++constexpr size_t kShortNameFromOrigin = 0x3AD - 0x6;
++
++// A game_origin that is no code (letters, digits, underscores): a package made from a songs.dta
++// whose (game_origin ...) held a preprocessor line, as "#ifdef". The song's source then comes from
++// its short name's end, as ported Guitar Hero songs are named ("1979_wtdlc"); else Customs.
++std::string OriginOfBadCode(const char* origin) {
++    char shortname[65] = {};
++    std::memcpy(shortname, origin + kShortNameFromOrigin, 64);
++    const std::string name = shortname;
++    static const std::pair<const char*, const char*> kSuffixes[] = {
++        {"_2dlc", "gh2dlc"},   {"_3dlc", "gh3dlc"},       {"_5dlc", "gh5dlc"},
++        {"_wtdlc", "ghwtdlc"}, {"_wordlc", "ghwordlc"},   {"_dmdlc", "ghmdlc"},
++        {"_mdlc", "ghmdlc"},   {"_80s", "gh80s"},         {"_gh80s", "gh80s"}};
++    for (const auto& [suffix, code] : kSuffixes) {
++        const std::string_view end = suffix;
++        if (name.size() > end.size() && name.ends_with(end)) return code;
++    }
++    return "ugc_plus";
++}
++
++bool IsCode(const char* origin) {
++    for (const char* c = origin; *c; ++c) {
++        if (!((*c >= 'a' && *c <= 'z') || (*c >= '0' && *c <= '9') || *c == '_')) return false;
++    }
++    return true;
++}
++
+ // A code as its source: a Clone Hero icon of a ported game's source ("ch_gh3") is that source ("gh3").
+ std::string SourceOfCode(const std::string& code) {
+     if (code.rfind("ch_", 0) == 0 && PortedSources().contains(code.substr(3))) return code.substr(3);
+@@ -196,6 +227,11 @@ int KnownNumber(const char* origin) {
+ SYSV u32 SongSourceNumber(const char* origin) {
+     if (!origin || !*origin) return 0;
+     if (const int known = KnownNumber(origin); known >= 0) return u32(known);
++    std::string fixed;
++    if (!IsCode(origin)) {
++        fixed = OriginOfBadCode(origin);
++        origin = fixed.c_str();
++    }
+     std::lock_guard lock(g_mutex);
+     if (auto it = g_numbers.find(origin); it != g_numbers.end()) return it->second;
+     const std::string source = SourceOfCode(origin);
+-- 
+2.43.0
+
