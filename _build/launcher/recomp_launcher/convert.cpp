@@ -20,6 +20,7 @@
 #include "posix.h"
 #endif
 
+#include "dlc.h"
 #include "launcher_log.h"
 
 namespace launcher {
@@ -624,6 +625,100 @@ std::string SourceCode(const std::string& name) {
   return code;
 }
 
+#ifdef GAME_PS4_TITLE_ID
+namespace {
+
+// A Clone Hero source icon's game (ForgeTool's "ch_" and the icon), as RB4Native.exe names them (song_sources.cpp).
+constexpr KnownSourceName kCloneHeroIcons[] = {
+    {"ch", "Clone Hero"},          {"clonehero", "Clone Hero"},   {"customs", "Customs"},
+    {"custom", "Customs"},         {"gh", "Guitar Hero"},         {"ghl", "Guitar Hero Live"},
+    {"bh", "Band Hero"},           {"rb1", "Rock Band (Clone Hero)"}, {"rb2", "Rock Band 2 (Clone Hero)"},
+    {"rb3", "Rock Band 3 (Clone Hero)"}, {"rb4", "Rock Band 4 (Clone Hero)"},
+    {"rbn", "Rock Band Network (Clone Hero)"}, {"tbrb", "The Beatles Rock Band"},
+    {"lrb", "LEGO Rock Band"},     {"gdrb", "Green Day Rock Band"}, {"rbb", "Rock Band Blitz"},
+    {"ps", "Phase Shift"},         {"fnf", "Fortnite Festival"},  {"yarg", "YARG"}};
+
+// The song's game_origin, from its song data (.songdta_ps4: 18 bytes at 10).
+std::string SongOrigin(const fs::path& song_folder) {
+  std::error_code ec;
+  for (const auto& song : fs::directory_iterator(song_folder / "songs", ec)) {
+    std::error_code inner_ec;
+    for (const auto& file : fs::directory_iterator(song.path(), inner_ec)) {
+      if (Lower(Utf8Of(file.path().extension())) != ".songdta_ps4") continue;
+      std::ifstream in(file.path(), std::ios::binary);
+      char origin[18] = {};
+      in.seekg(10);
+      if (in.read(origin, sizeof(origin))) return std::string(origin, strnlen(origin, sizeof(origin)));
+    }
+  }
+  return {};
+}
+
+const char* KnownName(const std::string& code) {
+  for (const KnownSourceName& known : kKnownSources) {
+    if (code == known.code) return known.name;
+  }
+  return nullptr;
+}
+
+// A source's name, as the game shows it: rb4_sources.txt's, the built-in one, else made of the code.
+std::string SourceName(const fs::path& exe_dir, const std::string& code) {
+  {
+    std::ifstream in(exe_dir / "rb4_sources.txt");
+    std::string line;
+    while (std::getline(in, line)) {
+      const size_t equals = line.find('=');
+      if (line.empty() || line[0] == '#' || equals == std::string::npos) continue;
+      if (Trim(line.substr(0, equals)) == code) {
+        const std::string name = Trim(line.substr(equals + 1));
+        if (!name.empty()) return name;
+      }
+    }
+  }
+  const bool is_code = !code.empty() && std::all_of(code.begin(), code.end(), [](char c) {
+    return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_';
+  });
+  if (!is_code || code == "ugc_plus" || code == "ugc") return "Customs";
+  if (const char* known = KnownName(code)) return known;
+  if (code.rfind("ch_", 0) == 0 && code.size() > 3) {
+    const std::string icon = code.substr(3);
+    if (const char* known = KnownName(icon)) return SourceName(exe_dir, icon);
+    for (const KnownSourceName& ch : kCloneHeroIcons) {
+      if (icon == ch.code) return ch.name;
+    }
+    std::string upper = icon;
+    for (char& c : upper) c = char(std::toupper(static_cast<unsigned char>(c)));
+    return upper;
+  }
+  std::string name;
+  bool start = true;
+  for (char c : code) {
+    if (c == '_') {
+      name += ' ';
+      start = true;
+    } else {
+      name += start ? char(std::toupper(static_cast<unsigned char>(c))) : c;
+      start = false;
+    }
+  }
+  return name;
+}
+
+// A source's name as a folder's: without the characters Windows does not allow, nor a dot or space at its end.
+fs::path SourceFolderName(const std::string& name) {
+  std::string out;
+  for (char c : name) {
+    if (static_cast<unsigned char>(c) < 32 || std::strchr("<>:\"/\\|?*", c)) continue;
+    out += c;
+  }
+  while (!out.empty() && (out.back() == '.' || out.back() == ' ')) out.pop_back();
+  if (out.empty()) out = "Customs";
+  return PathOf(out);
+}
+
+}  // namespace
+#endif
+
 void SaveSourceName(const fs::path& exe_dir, const std::string& code, const std::string& name) {
   const fs::path file = exe_dir / "rb4_sources.txt";
   std::vector<std::string> lines;
@@ -719,9 +814,26 @@ void Conversion::RunForgeTool(fs::path forgetool, fs::path work, fs::path output
       continue;
     }
     // Copied as <name>.part first, so that the DLC page never reads a song half written; a song converted again
-    // replaces its earlier folder.
+    // replaces its earlier folder, wherever it was. Each song goes in its source's folder (addcont\CUSA02084\Hazbin
+    // Hotel\ROBHAZBS2BAD3660), named as the game names the source; the game reads add-ons one folder down.
     const std::string name = Utf8Of(song.filename());
-    const fs::path target = output / song.filename();
+    const fs::path exe_dir = output.parent_path().parent_path();
+    const fs::path group = output / SourceFolderName(SourceName(exe_dir, SongOrigin(song)));
+    const fs::path target = group / song.filename();
+    for (const fs::path& top : {output, DisabledDlcFolder(exe_dir)}) {
+      std::error_code old_ec;
+      if (top / song.filename() != target) fs::remove_all(top / song.filename(), old_ec);
+      for (const auto& other : fs::directory_iterator(top, old_ec)) {
+        std::error_code inner_ec;
+        const fs::path earlier = other.path() / song.filename();
+        if (earlier != target && other.is_directory(inner_ec) &&
+            !fs::exists(other.path() / "sce_sys" / "param.sfo", inner_ec) && fs::is_directory(earlier, inner_ec)) {
+          fs::remove_all(earlier, inner_ec);
+          if (fs::is_empty(other.path(), inner_ec)) fs::remove(other.path(), inner_ec);
+        }
+      }
+    }
+    fs::create_directories(group, ec);
     fs::path part = target;
     part += ".part";
     fs::remove_all(part, ec);

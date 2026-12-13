@@ -1,0 +1,42 @@
+From caa4edb660b15d4eef6eeccd867064e78c195f7c Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sun, 13 Dec 2026 13:31:17 -0500
+Subject: [PATCH] app_content: add-ons in a folder of add-ons, one level down
+
+Rock Band 4: the launcher's Convert tab puts the songs of one source in a
+folder named after it (addcont\CUSA02084\Hazbin Hotel\ROBHAZBS2BAD3660). A
+folder without a param.sfo is read as such a group.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Jnri5zWEn2N7sPHcLwG3Bc
+---
+ src/core/libraries/app_content/app_content.cpp | 13 +++++++++++++
+ 1 file changed, 13 insertions(+)
+
+diff --git a/src/core/libraries/app_content/app_content.cpp b/src/core/libraries/app_content/app_content.cpp
+index 33554e27..bf0c3c6d 100644
+--- a/src/core/libraries/app_content/app_content.cpp
++++ b/src/core/libraries/app_content/app_content.cpp
+@@ -427,6 +427,19 @@ static void LoadAddonFolder(const std::filesystem::path& addon_path, u32 service
+         if (!entry.is_directory() && entry.path().extension() != ".zar") {
+             continue;
+         }
++        // Rock Band 4: a folder without a param.sfo groups add-ons (the launcher's Convert tab puts
++        // the songs of one source in a folder named after it): the add-ons in it, one level down.
++        std::error_code sfo_ec;
++        if (entry.is_directory() &&
++            !std::filesystem::exists(entry.path() / "sce_sys" / "param.sfo", sfo_ec)) {
++            std::error_code group_ec;
++            for (const auto& inner : std::filesystem::directory_iterator(entry.path(), group_ec)) {
++                if (inner.is_directory() || inner.path().extension() == ".zar") {
++                    LoadAddon(inner, service_label);
++                }
++            }
++            continue;
++        }
+         LoadAddon(entry, service_label);
+     }
+ }
+-- 
+2.43.0
+

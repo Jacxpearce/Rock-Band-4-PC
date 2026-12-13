@@ -2,7 +2,7 @@
 
 Play Rock Band 4 natively on Windows from your own PlayStation 4 copy
 
-**Latest version: 0.2.9**
+**Latest version: 0.3.1**
 
 > **The game is not included.** This project and its releases contain no game code, data, art or keys. You need your
 > own copy of Rock Band 4 for PS4. The launcher installs it on your PC

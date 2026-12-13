@@ -289,6 +289,25 @@ bool IsPlainName(const std::wstring& name) {
   return !name.empty() && name != L"." && name != L".." && name.find_first_of(L"\\/:") == std::wstring::npos;
 }
 
+// An installed add-on's folder: a plain name, or (a PlayStation 4 game) a group's and one in it, "Group/Folder" (the
+// Convert tab's folder of a song source).
+bool IsDlcName(const std::wstring& name) {
+#ifdef GAME_PS4_TITLE_ID
+  const size_t slash = name.find(L'/');
+  if (slash != std::wstring::npos) return IsPlainName(name.substr(0, slash)) && IsPlainName(name.substr(slash + 1));
+#endif
+  return IsPlainName(name);
+}
+
+// A group's folder left empty by a move or a removal goes too.
+void RemoveEmptyGroup(const std::filesystem::path& parent, const std::wstring& name) {
+  const size_t slash = name.find(L'/');
+  if (slash == std::wstring::npos) return;
+  std::error_code ec;
+  const std::filesystem::path group = parent / name.substr(0, slash);
+  if (std::filesystem::is_empty(group, ec) && !ec) std::filesystem::remove(group, ec);
+}
+
 // The packages the player turned on although the game does not read them (DisabledDlcFolder's list), UTF-8.
 std::filesystem::path TurnedOnListPath(const std::filesystem::path& exe_dir) {
   return DisabledDlcFolder(exe_dir) / L"turned on by the player.txt";
@@ -903,19 +922,34 @@ std::vector<InstalledDlc> ListInstalledDlc(const std::filesystem::path& exe_dir)
     std::vector<InstalledDlc> list;
     for (bool folder_on : {true, false}) {
       std::error_code ec;
+      auto add = [&](const std::filesystem::path& path, const std::wstring& group) {
+        RepairPreviews(path);
+        auto sfo = ReadParamSfo(path);
+        InstalledDlc dlc;
+        const std::wstring name = path.filename().wstring();
+        dlc.folder = Utf8(group.empty() ? name : group + L"/" + name);
+        dlc.display_name = AddonName(sfo, Utf8(name));
+        // In a song source's folder (the Convert tab's): the source first, so that its songs are listed together.
+        if (!group.empty()) dlc.display_name = Utf8(group) + " \xC2\xB7 " + dlc.display_name;
+        dlc.on = folder_on;
+        dlc.fits = IsGameAddon(sfo);
+        dlc.bytes = FolderBytes(path);
+        list.push_back(std::move(dlc));
+      };
       for (const auto& entry :
            std::filesystem::directory_iterator(folder_on ? DlcFolder(exe_dir) : DisabledDlcFolder(exe_dir), ec)) {
         std::error_code dir_ec;
         if (!entry.is_directory(dir_ec)) continue;
-        RepairPreviews(entry.path());
-        auto sfo = ReadParamSfo(entry.path());
-        InstalledDlc dlc;
-        dlc.folder = Utf8(entry.path().filename().wstring());
-        dlc.display_name = AddonName(sfo, dlc.folder);
-        dlc.on = folder_on;
-        dlc.fits = IsGameAddon(sfo);
-        dlc.bytes = FolderBytes(entry.path());
-        list.push_back(std::move(dlc));
+        // A folder without a param.sfo: a group of add-ons (the game reads them one folder down).
+        if (!std::filesystem::exists(entry.path() / L"sce_sys" / L"param.sfo", dir_ec)) {
+          std::error_code group_ec;
+          for (const auto& inner : std::filesystem::directory_iterator(entry.path(), group_ec)) {
+            std::error_code inner_ec;
+            if (inner.is_directory(inner_ec)) add(inner.path(), entry.path().filename().wstring());
+          }
+          continue;
+        }
+        add(entry.path(), L"");
       }
     }
     std::sort(list.begin(), list.end(),
@@ -979,7 +1013,7 @@ std::vector<InstalledDlc> ListInstalledDlc(const std::filesystem::path& exe_dir)
 
 bool SetDlcOn(const std::filesystem::path& exe_dir, const std::string& folder, bool on) {
   std::wstring name = WideFromUtf8(folder);
-  if (!IsPlainName(name)) {
+  if (!IsDlcName(name)) {
     return false;
   }
   std::filesystem::path from = (on ? DisabledDlcFolder(exe_dir) : DlcFolder(exe_dir)) / name;
@@ -991,6 +1025,7 @@ bool SetDlcOn(const std::filesystem::path& exe_dir, const std::string& folder, b
   if (ec) {
     return false;
   }
+  RemoveEmptyGroup(on ? DisabledDlcFolder(exe_dir) : DlcFolder(exe_dir), name);
   std::set<std::string> turned_on = ReadTurnedOn(exe_dir);
   if (on ? turned_on.insert(folder).second : turned_on.erase(folder) != 0) {
     WriteTurnedOn(exe_dir, turned_on);
@@ -1000,8 +1035,8 @@ bool SetDlcOn(const std::filesystem::path& exe_dir, const std::string& folder, b
 
 bool RemoveDlc(const std::filesystem::path& exe_dir, const std::string& folder) {
   std::wstring name = WideFromUtf8(folder);
-  // Only a folder directly in the DLC folders.
-  if (!IsPlainName(name)) {
+  // Only a folder directly in the DLC folders (or in a group's folder there).
+  if (!IsDlcName(name)) {
     return false;
   }
   std::error_code ec;
@@ -1010,6 +1045,7 @@ bool RemoveDlc(const std::filesystem::path& exe_dir, const std::string& folder) 
     if (std::filesystem::is_directory(parent / name, ec)) {
       std::filesystem::remove_all(parent / name, ec);
       removed = !ec;
+      RemoveEmptyGroup(parent, name);
     }
   }
   std::filesystem::remove(HeaderPath(exe_dir, name), ec);
