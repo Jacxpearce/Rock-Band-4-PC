@@ -598,8 +598,11 @@ void Conversion::RunForgeTool(fs::path forgetool, fs::path work, fs::path output
     }
     std::string error;
     SetSong(i, SongState::kBuilding);
-    // A Clone Hero song with ch2folder, an rb3con with con2folder: the same folder either way.
-    int code = RunOnyx(forgetool, {source.path, made_in}, {source.con ? "con2folder" : "ch2folder", "@0", "@1"}, log,
+    // A Clone Hero song with ch2folder, an rb3con with con2folder: the same folder either way, named
+    // by the 16 characters of its content ID's end (CHHOLLYWOODU0494, as official add-ons' folders
+    // are), not the whole content ID (UP8802-CUSA02084_00-CHHOLLYWOODU0494).
+    int code = RunOnyx(forgetool, {source.path, made_in},
+                       {source.con ? "con2folder" : "ch2folder", "--16-char-id", "@0", "@1"}, log,
                        cancel_, error);
     const fs::path song = code == 0 ? MadeSongFolder(made_in) : fs::path();
     if (code == 0 && song.empty()) {

@@ -1,0 +1,140 @@
+From 1bcca0f280ef468cff5aad3c804340678fe05a2f Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 12 Dec 2026 22:09:14 -0500
+Subject: [PATCH] rb4native: closed audio ports' streams kept for reuse; crash
+ logs name the code and thread
+
+A crash a moment after the game closes its intro video's audio port
+(sceAudioOutClose at 26.83 s, the fault at 26.85 s): a thread that never
+called the runtime locked an SDL mutex whose pointer held text (a freed
+object's memory reused), as in the crash 0.1.5 put down to controllers.
+sceAudioOutClose destroyed the port's SDL audio stream, and with it the
+audio device SDL opened for it. Now the stream is paused and emptied and
+kept; the next port opened takes it (at most one a port, 25).
+
+The crash log now says where a fault outside the game is: RB4Native.exe
+and its offset, or a Windows DLL by name; the thread's name; and the
+calls that led there, unwound with the executable's and the DLLs' unwind
+tables.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Jnri5zWEn2N7sPHcLwG3Bc
+---
+ src/rb4native/host/lib_audio.cpp | 24 ++++++++++++++++++---
+ src/rb4native/host/runtime.cpp   | 36 ++++++++++++++++++++++++++++++++
+ 2 files changed, 57 insertions(+), 3 deletions(-)
+
+diff --git a/src/rb4native/host/lib_audio.cpp b/src/rb4native/host/lib_audio.cpp
+index c2b54ce7..39221e72 100644
+--- a/src/rb4native/host/lib_audio.cpp
++++ b/src/rb4native/host/lib_audio.cpp
+@@ -98,6 +98,11 @@ std::mutex g_mutex;
+ bool g_initialized = false;
+ u32 g_queue_frames = 0;  // more than one buffer the game may queue ahead (rb4_audio_queue_ms)
+ std::array<std::shared_ptr<Port>, 25> g_ports;
++// Streams of closed ports, kept for the next port opened: a closed port's stream is paused and
++// emptied, not destroyed. Destroying one (and with it the SDL audio device it was opened on)
++// while the game runs crashed now and then in SDL, a moment after the game closed its intro
++// video's port: a mutex of a freed object locked by a thread of SDL's. At most one a port.
++std::vector<SDL_AudioStream*> g_spare_streams;
+ 
+ std::shared_ptr<Port> PortOf(s32 handle, s32& error) {
+     const int id = handle & 0xFF;
+@@ -225,8 +230,14 @@ SYSV s32 sceAudioOutOpen(s32 user, s32 type, s32 index, u32 length, u32 rate, u3
+     port->stereo.resize(size_t(length) * 2);
+     port->volume.fill(kVolume0dB);
+     const SDL_AudioSpec spec{SDL_AUDIO_F32, 2, 48000};
+-    port->stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, nullptr,
+-                                             nullptr);
++    if (!g_spare_streams.empty()) {
++        port->stream = g_spare_streams.back();
++        g_spare_streams.pop_back();
++        SDL_ClearAudioStream(port->stream);
++    } else {
++        port->stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, nullptr,
++                                                 nullptr);
++    }
+     if (!port->stream) {
+         Log("audio: no output device (%s)", SDL_GetError());
+         return s32(0x80260012);  // ORBIS_AUDIO_OUT_ERROR_TRANS_EVENT
+@@ -252,12 +263,19 @@ SYSV s32 sceAudioOutClose(s32 handle) {
+     auto port = PortOf(handle, error);
+     if (!port) return error;
+     port->closing = true;
++    SDL_AudioStream* stream = nullptr;
+     {
+         std::lock_guard output(port->output_mutex);  // a waiting Output has returned
+-        SDL_DestroyAudioStream(port->stream);
++        stream = port->stream;
+         port->stream = nullptr;
++        if (stream) {
++            // Kept for the next port (g_spare_streams): silent and empty until then.
++            SDL_PauseAudioStreamDevice(stream);
++            SDL_ClearAudioStream(stream);
++        }
+     }
+     std::lock_guard lock(g_mutex);
++    if (stream) g_spare_streams.push_back(stream);
+     g_ports[size_t(handle & 0xFF)].reset();
+     return 0;
+ }
+diff --git a/src/rb4native/host/runtime.cpp b/src/rb4native/host/runtime.cpp
+index f1ff40b9..4a94640d 100644
+--- a/src/rb4native/host/runtime.cpp
++++ b/src/rb4native/host/runtime.cpp
+@@ -105,9 +105,22 @@ const std::set<std::string> kShadKernel = {
+ 
+ std::string Where(u64 address) {
+     char text[256];
++    HMODULE self = GetModuleHandleW(nullptr);
++    HMODULE host = nullptr;
++    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
++                           GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
++                       reinterpret_cast<LPCWSTR>(address), &host);
+     if (const LoadedModule* m = ModuleAt(address)) {
+         std::snprintf(text, sizeof(text), "%s+%#llx", m->name.c_str(),
+                       (unsigned long long)(address - m->base));
++    } else if (host) {
++        // RB4Native.exe itself (its RVA, for its map) or a Windows DLL, by name.
++        wchar_t path[MAX_PATH] = {};
++        GetModuleFileNameW(host, path, MAX_PATH);
++        const std::wstring name = std::filesystem::path(path).filename().wstring();
++        std::snprintf(text, sizeof(text), "%ls+%#llx%s", name.c_str(),
++                      (unsigned long long)(address - reinterpret_cast<u64>(host)),
++                      host == self ? "" : " (outside the game)");
+     } else {
+         std::snprintf(text, sizeof(text), "%#llx (outside the game)", (unsigned long long)address);
+     }
+@@ -134,6 +147,29 @@ LONG CALLBACK OnException(EXCEPTION_POINTERS* info) {
+     }
+     Log("  rax %llx rbx %llx rcx %llx rdx %llx rsi %llx rdi %llx", c->Rax, c->Rbx, c->Rcx, c->Rdx,
+         c->Rsi, c->Rdi);
++    // The thread (the game's are named by it, the others by SDL, shadPS4 or Windows), and the
++    // calls that led here, unwound with the executable's and the DLLs' unwind tables (the game's
++    // code has none: the walk stops there).
++    PWSTR thread_name = nullptr;
++    if (SUCCEEDED(GetThreadDescription(GetCurrentThread(), &thread_name)) && thread_name &&
++        *thread_name) {
++        Log("  thread \"%ls\" (%lu)", thread_name, GetCurrentThreadId());
++    } else {
++        Log("  thread %lu (no name)", GetCurrentThreadId());
++    }
++    if (thread_name) LocalFree(thread_name);
++    CONTEXT walk = *c;
++    for (int depth = 0; depth < 12; ++depth) {
++        DWORD64 image = 0;
++        PRUNTIME_FUNCTION function = RtlLookupFunctionEntry(walk.Rip, &image, nullptr);
++        if (!function) break;
++        PVOID handler_data = nullptr;
++        DWORD64 frame = 0;
++        RtlVirtualUnwind(UNW_FLAG_NHANDLER, image, walk.Rip, function, &walk, &handler_data,
++                         &frame, nullptr);
++        if (!walk.Rip) break;
++        Log("  called from %s", Where(walk.Rip).c_str());
++    }
+     LogRecentCalls(GetCurrentThreadId(), 16);
+     return EXCEPTION_CONTINUE_SEARCH;
+ }
+-- 
+2.43.0
+

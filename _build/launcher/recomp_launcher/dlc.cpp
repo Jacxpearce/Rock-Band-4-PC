@@ -24,6 +24,7 @@
 #include <utility>
 
 #include "game.h"
+#include "launcher_log.h"
 
 namespace launcher {
 
@@ -526,6 +527,113 @@ bool IsGameAddon(const std::map<std::string, std::string>& sfo) {
          content->second.find(std::string("-") + GAME_PS4_TITLE_ID + "_") != std::string::npos;
 }
 
+// The song list's preview needs the mogg's seek table as Harmonix writes it: for every 20000 samples, an offset of the
+// Ogg data on a 32 KB block boundary and the first sample decoded from there (the end of the first audio packet that
+// begins on a page at or after the block). ForgeTool before RB4PC 0.2.0 pointed the table at page starts instead
+// (unencrypted moggs, version 10, map version 16): those songs play, but have no preview. RepairPreviews rewrites such
+// a table in place, the same size; nothing else of the file changes. Checked against official moggs: every entry the
+// same (ForgeTool's MoggWriter.MoggBlockPoints does the same for new songs).
+std::vector<std::pair<uint32_t, uint32_t>> MoggBlockPoints(const std::vector<uint8_t>& ogg) {
+  std::vector<std::pair<size_t, uint32_t>> first;  // page offset, end sample of the first packet starting on it
+  int block_short = 0, block_long = 0, previous = 0;
+  size_t packet_index = 0, packet_page = 0, pos = 0;
+  uint64_t granule = 0;
+  int first_byte = -1;
+  bool in_packet = false;
+  const size_t size = ogg.size();
+  while (pos + 27 <= size && std::memcmp(&ogg[pos], "OggS", 4) == 0) {
+    const int segments = ogg[pos + 26];
+    if (pos + 27 + size_t(segments) > size) break;
+    size_t at = pos + 27 + size_t(segments);
+    for (int i = 0; i < segments; ++i) {
+      const int length = ogg[pos + 27 + size_t(i)];
+      if (!in_packet) {
+        in_packet = true;
+        packet_page = pos;
+        first_byte = length > 0 && at < size ? ogg[at] : -1;
+        if (packet_index == 0 && at + 29 <= size) {
+          block_short = 1 << (ogg[at + 28] & 15);
+          block_long = 1 << (ogg[at + 28] >> 4);
+        }
+      }
+      at += size_t(length);
+      if (length < 255) {
+        if (packet_index >= 3 && first_byte >= 0 && (first_byte & 1) == 0) {
+          const int block = (first_byte >> 1) & 1 ? block_long : block_short;
+          if (previous != 0) granule += uint64_t(previous / 4 + block / 4);
+          previous = block;
+          if (first.empty() || first.back().first != packet_page) first.push_back({packet_page, uint32_t(granule)});
+        }
+        ++packet_index;
+        in_packet = false;
+      }
+    }
+    pos = at;
+  }
+  std::vector<std::pair<uint32_t, uint32_t>> points = {{0, 0}};
+  size_t j = 0;
+  for (size_t block = 32768; block < size; block += 32768) {
+    while (j < first.size() && first[j].first < block) ++j;
+    if (j >= first.size()) break;
+    points.push_back({uint32_t(block), first[j].second});
+  }
+  return points;
+}
+
+// The moggs of an add-on folder (songs\<name>\<name>.mogg) whose seek table ForgeTool made at page starts, rewritten;
+// how many. Only the header (a few KB) is read for the others, and a read-only one is left as it is.
+int RepairPreviews(const std::filesystem::path& addon) {
+  int repaired = 0;
+  std::error_code ec;
+  for (const auto& song : std::filesystem::directory_iterator(addon / "songs", ec)) {
+    std::error_code song_ec;
+    if (!song.is_directory(song_ec)) continue;
+    for (const auto& file : std::filesystem::directory_iterator(song.path(), song_ec)) {
+      if (file.path().extension() != L".mogg") continue;
+      uint32_t head[5] = {};
+      std::vector<uint32_t> table;
+      {
+        std::ifstream in(file.path(), std::ios::binary);
+        if (!in.read(reinterpret_cast<char*>(head), sizeof(head))) continue;
+        const uint32_t count = head[4];
+        if (head[0] != 10 || head[2] != 16 || head[3] == 0 || count == 0 || count > 200000 ||
+            head[1] != 20 + 8 * count) {
+          continue;  // not ForgeTool's (official, Onyx's, encrypted)
+        }
+        table.resize(size_t(count) * 2);
+        if (!in.read(reinterpret_cast<char*>(table.data()), std::streamsize(table.size() * 4))) continue;
+        bool aligned = true;
+        for (size_t i = 0; i < count; ++i) aligned = aligned && table[i * 2] % 32768 == 0;
+        if (aligned) continue;
+      }
+      std::vector<uint8_t> ogg;
+      {
+        std::ifstream in(file.path(), std::ios::binary);
+        in.seekg(std::streamoff(head[1]));
+        ogg.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+      }
+      const auto points = MoggBlockPoints(ogg);
+      if (points.size() < 2 && ogg.size() > 65536) continue;  // not Vorbis as expected: left alone
+      const uint32_t count = head[4], step = head[3];
+      size_t k = 0;
+      for (size_t i = 0; i < count; ++i) {
+        const uint64_t target = uint64_t(i) * step;
+        while (k + 1 < points.size() && points[k + 1].second <= target) ++k;
+        table[i * 2] = points[k].first;
+        table[i * 2 + 1] = points[k].second;
+      }
+      std::fstream out(file.path(), std::ios::binary | std::ios::in | std::ios::out);
+      if (!out) continue;  // read-only: left as it is
+      out.seekp(20);
+      if (out.write(reinterpret_cast<const char*>(table.data()), std::streamsize(table.size() * 4))) {
+        ++repaired;
+        Log("dlc: the song preview's seek table repaired in %s", Utf8(file.path().wstring()).c_str());
+      }
+    }
+  }
+  return repaired;
+}
+
 std::string AddonName(const std::map<std::string, std::string>& sfo, const std::string& folder) {
   auto title = sfo.find("TITLE");
   return title != sfo.end() && !title->second.empty() ? title->second : folder;
@@ -799,6 +907,7 @@ std::vector<InstalledDlc> ListInstalledDlc(const std::filesystem::path& exe_dir)
            std::filesystem::directory_iterator(folder_on ? DlcFolder(exe_dir) : DisabledDlcFolder(exe_dir), ec)) {
         std::error_code dir_ec;
         if (!entry.is_directory(dir_ec)) continue;
+        RepairPreviews(entry.path());
         auto sfo = ReadParamSfo(entry.path());
         InstalledDlc dlc;
         dlc.folder = Utf8(entry.path().filename().wstring());
@@ -948,6 +1057,7 @@ DlcLibrary ScanDlcLibrary(const std::filesystem::path& exe_dir) {
       if (it.depth() >= 3) it.disable_recursion_pending();
       if (!std::filesystem::is_regular_file(it->path() / "sce_sys" / "param.sfo", dir_ec)) continue;
       it.disable_recursion_pending();
+      RepairPreviews(it->path());
       auto sfo = ReadParamSfo(it->path());
       LibraryDlc addon;
       addon.path = it->path();

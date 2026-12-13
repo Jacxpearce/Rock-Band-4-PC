@@ -2,7 +2,7 @@
 
 Play Rock Band 4 on Windows from your own PlayStation 4 copy of the game (USA, CUSA02084, update 2.21).
 
-**Latest version: 0.1.9**
+**Latest version: 0.2.2**
 
 > **The game is not included.** This project and its releases contain no game code, data, art or keys. You need your
 > own copy of Rock Band 4 for PS4. The launcher installs it on your PC the first time it runs.
@@ -95,7 +95,6 @@ from that session. They're all in `logs\` next to the game: `RB4Native.log` (the
 ### Known issues
 
 - Online play is off: the game runs as if PlayStation Network were unavailable.
-- Converted Clone Hero songs have no preview audio on the song select screen yet.
 - The first songs after an update can stutter while shaders compile again.
 - Instruments have mostly been tested with a CRKD guitar; drums and other guitars may need remapping.
 - Installs from 0.1.4 to 0.1.8 keep saves and trophies in `%APPDATA%\RB4Recomp` instead of `user\`. That's fine:
