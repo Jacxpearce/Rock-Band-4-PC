@@ -29,11 +29,13 @@ constexpr const char* kDonateUrl = "https://ko-fi.com/elguslml";
 // last category).
 // Launcher next: Convert after DLC, in a game that has it (game::kHasConvert).
 // A PlayStation 4 game: its own Mods tab, the custom characters (kCharacters), where the others' is.
-constexpr Page kTabs[] = {Page::kPlay,        Page::kDlc,        Page::kConvert,  Page::kAchievements,
-                          Page::kModsHighway, Page::kCharacters, Page::kControls, Page::kDisplay};
+constexpr Page kTabs[] = {Page::kPlay,         Page::kDlc,         Page::kCharacters, Page::kConvert,
+                          Page::kAchievements, Page::kModsHighway, Page::kControls,   Page::kDisplay};
 
 bool HasPage(Page page) {
 #ifdef GAME_PS4_TITLE_ID
+  // A PlayStation 4 game: its Convert tab is part of the DLC tab (page_convert.cpp, ConvertColumn).
+  if (page == Page::kConvert) return false;
   // A PlayStation 4 game: no Mods tab (its only row, the debug
   // keys, is the Xbox recompilation's).
   // Its Controls tab: each controller's layout and whammy calibration, applied by the emulator
@@ -272,8 +274,8 @@ void App::Header(const ImRect& rect) {
 
   // The tabs, in the window's middle (not left of the brand's block), between LB and RB; the profile's pages have no
   // bumpers (LB and RB change their sections there).
-  const char* labels[] = {t_.nav_play, t_.nav_dlc,  t_.nav_convert,  t_.nav_achievements,
-                          t_.nav_mods, t_.nav_mods, t_.nav_controls, t_.nav_settings};
+  const char* labels[] = {t_.nav_play,         t_.nav_dlc,  t_.nav_mods,     t_.nav_convert,
+                          t_.nav_achievements, t_.nav_mods, t_.nav_controls, t_.nav_settings};
   static_assert(std::size(labels) == std::size(kTabs));
   constexpr Type kTab{Font::kDisplayMedium, 18, 0.02f};
   constexpr float kPill = 22.0f;

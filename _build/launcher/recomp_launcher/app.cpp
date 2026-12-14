@@ -685,6 +685,13 @@ void App::FrameContents(ImVec2 size) {
     case Page::kGame:
     case Page::kOnline:
     case Page::kUpdates:
+#ifdef GAME_PS4_TITLE_ID
+      // A PlayStation 4 game's Settings tab: every category on one page, a card each (Mods and Controls keep theirs).
+      if (IsSettingsPage(page_)) {
+        SettingsGrid(main);
+        break;
+      }
+#endif
       SettingsPage(main);
       break;
     case Page::kProfiles:
@@ -889,7 +896,27 @@ bool App::OnEvent(const SDL_Event& event) {
           ChooseDlcLibrary(event.drop.data);
 #endif
         } else {
+#ifdef GAME_PS4_TITLE_ID
+          // The DLC tab holds the Convert tab's songs too: a .pkg (or a folder of them) is installed, anything else
+          // searched for songs to convert.
+          std::string dropped = event.drop.data;
+          std::string ext = dropped.size() > 4 ? dropped.substr(dropped.size() - 4) : std::string();
+          for (char& ch : ext) ch = char(std::tolower(static_cast<unsigned char>(ch)));
+          auto has_packages = [](const std::string& folder) {
+            std::error_code ec;
+            for (auto it = std::filesystem::directory_iterator(std::filesystem::path(std::u8string(folder.begin(), folder.end())), ec);
+                 !ec && it != std::filesystem::directory_iterator(); it.increment(ec)) {
+              std::string name = it->path().extension().string();
+              for (char& ch : name) ch = char(std::tolower(static_cast<unsigned char>(ch)));
+              if (name == ".pkg") return true;
+            }
+            return false;
+          };
+          if (ext == ".pkg" || has_packages(dropped)) SearchDlc(dropped);
+          else AddConvertPaths({dropped});
+#else
           SearchDlc(event.drop.data);
+#endif
         }
       }
       // Launcher next: songs (a song folder, a folder of them, .sng files) dropped on the Convert tab.

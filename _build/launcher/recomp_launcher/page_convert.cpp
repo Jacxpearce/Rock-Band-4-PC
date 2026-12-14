@@ -515,4 +515,204 @@ void App::ConvertPage(const ImRect& rect) {
   (void)g;
 }
 
+// A PlayStation 4 game's DLC tab (launcher next): its left column, adding songs. Install packages (.pkg, the DLC
+// page's search), then the Convert tab's songs (Clone Hero songs, Rock Band 3 packages): their source, the two ways to
+// add some, the songs a row each (removable before, their state during and after), Convert or Stop, what happened.
+void App::ConvertColumn(const ImRect& area, bool dlc_busy) {
+  constexpr Type kHeading{Font::kDisplayMedium, 22, 0.015f};
+  constexpr Type kSmall{Font::kRegular, 13};
+  constexpr Type kPath{Font::kSemiBold, 15};
+  constexpr Type kName{Font::kSemiBold, 15};
+  const Conversion::Progress progress = conversion_.Get();
+  const bool running = progress.state == Conversion::State::kRunning;
+  const bool ended = progress.state == Conversion::State::kDone || progress.state == Conversion::State::kCancelled;
+  const bool scanning = convert_scan_.valid();
+  const std::filesystem::path onyx = OnyxProgram(exe_dir_);
+  std::vector<std::array<ImGuiID, 2>> ids;
+  ImGuiID first = 0;
+  convert_focus_kind_ = 0;
+
+  BeginScroll("##dlc_add", ImRect(area.Min, ImVec2(area.Max.x + Px(16.0f), area.Max.y)));
+  const ImVec2 origin = ImGui::GetCursorScreenPos();
+  const float x = origin.x;
+  const float width = area.GetWidth();
+  float y = origin.y;
+  DrawLabel(kHeading, ImVec2(x, y), col::kText, t_.dlc_add_title);
+  y += LineHeight(kHeading) + Px(12.0f);
+
+  // Packages: Install .pkg (a folder of them, searched and installed), and what the install is doing.
+  ButtonSpec pkg_spec{ButtonKind::kPrimary, Type{Font::kSemiBold, 15}, 42, 18, 10, Icon::kPlus, 16, 2.2f};
+  if (Button("##dlc_choose", ImVec2(x, y), pkg_spec, t_.dlc_install_pkg, !dlc_busy)) BrowseDlc();
+  first = ImGui::GetItemID();
+  ids.push_back({first, first});
+  y += Px(42.0f) + Px(8.0f);
+  {
+    const DlcInstall::Progress install = dlc_install_.Get();
+    std::string state;
+    ImU32 color = col::kTextDim;
+    if (install.state == DlcInstall::State::kRunning) {
+      char text[512];
+      std::snprintf(text, sizeof(text), t_.dlc_installing_short, install.current.c_str(), int(install.index + 1),
+                    int(install.count));
+      state = text;
+      color = col::kTextMuted;
+    } else if (dlc_search_.valid()) {
+      state = t_.dlc_searching_short;
+      color = col::kTextMuted;
+    } else if (install.state == DlcInstall::State::kDone && install.installed > 0) {
+      char text[96];
+      std::snprintf(text, sizeof(text), install.installed == 1 ? t_.dlc_installed_one : t_.dlc_installed_many,
+                    int(install.installed));
+      state = text;
+      color = col::kSuccess;
+    } else if (dlc_found_ && dlc_found_->empty()) {
+      state = t_.dlc_none_found_short;
+    }
+    if (!state.empty()) y += DrawParagraph(kSmall, ImVec2(x, y), width, 1.4f, color, state) + Px(6.0f);
+    if (install.state == DlcInstall::State::kRunning && install.total) {
+      Progress(ImRect(ImVec2(x, y), ImVec2(x + width, y + Px(6.0f))), float(double(install.done) / double(install.total)),
+               col::kChip, col::kAccent);
+      y += Px(14.0f);
+    }
+  }
+  y += Px(10.0f);
+  FillRect(ImRect(ImVec2(x, y), ImVec2(x + width, y + Snap(Px(1.0f)))), col::kHairline);
+  y += Px(14.0f);
+
+  // Songs to convert: the source, the two ways to add some.
+  if (onyx.empty()) {
+    y += DrawParagraph(kSmall, ImVec2(x, y), width, 1.45f, col::kTextSoft, t_.convert_no_onyx) + Px(10.0f);
+  }
+  DrawLabel(kSmall, ImVec2(x, y), col::kTextDim, t_.convert_source);
+  y += LineHeight(kSmall) + Px(6.0f);
+  if (!running) {
+    TextField("##convert_source", ImRect(ImVec2(x, y), ImVec2(x + width, y + Px(40.0f))), &convert_source_, 40,
+              t_.convert_source_hint);
+    ids.push_back({ImGui::GetItemID(), ImGui::GetItemID()});
+  } else {
+    DrawLabel(kPath, ImVec2(x, y + Px(9.0f)), col::kText,
+              convert_source_.empty() ? std::string(t_.convert_source_hint) : convert_source_);
+  }
+  y += Px(40.0f) + Px(10.0f);
+  ButtonSpec add_spec{ButtonKind::kGhost, Type{Font::kSemiBold, 14}, 36, 14, 10, Icon::kPlus, 16, 2.2f};
+  const float folder_width = ButtonWidth(add_spec, t_.convert_add_folder);
+  if (Button("##convert_folder", ImVec2(x, y), add_spec, t_.convert_add_folder, !running)) BrowseConvertFolder();
+  const ImGuiID folder_id = ImGui::GetItemID();
+  if (Button("##convert_files", ImVec2(x + folder_width + Px(8.0f), y), add_spec, t_.convert_add_files, !running)) {
+    BrowseConvertFiles();
+  }
+  if (!running) ids.push_back({folder_id, ImGui::GetItemID()});
+  y += Px(36.0f) + Px(10.0f);
+
+  // The songs: a row each (44 dp), its name and its state; X (or its trash) removes one before converting.
+  const bool show_progress = progress.state != Conversion::State::kIdle;
+  const size_t count = show_progress ? progress.songs.size() : convert_list_.size();
+  size_t removed = SIZE_MAX;
+  for (size_t i = 0; i < count; ++i) {
+    const ConvertSource& source = show_progress ? progress.songs[i].source : convert_list_[i];
+    const Conversion::Song* song = show_progress ? &progress.songs[i] : nullptr;
+    ImRect row(ImVec2(x, y), ImVec2(x + width, y + Px(44.0f)));
+    ImGui::PushID(int(i));
+    ImGui::SetNextItemAllowOverlap();
+    ItemState state = Item("##song", row);
+    ids.push_back({ImGui::GetItemID(), ImGui::GetItemID()});
+    if (state.focused) {
+      FocusRow(row, 10.0f);
+      convert_focus_kind_ = show_progress ? 2 : 1;
+    } else {
+      FillRect(ImRect(ImVec2(row.Min.x, row.Max.y - Snap(Px(1.0f))), row.Max), col::kHairline);
+    }
+    float right = row.Max.x - Px(8.0f);
+    std::string line;
+    ImU32 color = col::kTextDim;
+    if (!song) {
+      ButtonSpec trash{ButtonKind::kDanger, Type{Font::kSemiBold, 13}, 28, 8, 6, Icon::kTrash, 14, 2.0f};
+      const float tw = ButtonWidth(trash, "");
+      ImGui::PushItemFlag(ImGuiItemFlags_NoNav, true);
+      const bool pressed = Button("##remove", ImVec2(right - tw, row.GetCenter().y - Px(14.0f)), trash, "");
+      ImGui::PopItemFlag();
+      if (pressed || (state.focused && ButtonPressed(PadButton::kX))) removed = i;
+      right -= tw + Px(8.0f);
+      line = source.con ? t_.convert_kind_con : source.sng ? t_.convert_kind_sng : t_.convert_kind_folder;
+    } else {
+      switch (song->state) {
+        case Conversion::SongState::kWaiting: line = t_.convert_waiting; break;
+        case Conversion::SongState::kImporting: line = t_.convert_importing; color = col::kTextMuted; break;
+        case Conversion::SongState::kBuilding: line = t_.convert_building; color = col::kTextMuted; break;
+        case Conversion::SongState::kDone: line = Format(t_.convert_done, song->output); color = col::kSuccess; break;
+        case Conversion::SongState::kFailed: line = Format(t_.convert_failed, song->error); color = col::kError; break;
+        case Conversion::SongState::kSkipped: line = t_.convert_skipped; break;
+      }
+    }
+    const float tx = row.Min.x + Px(10.0f);
+    const float tw = std::max(Px(40.0f), right - tx);
+    const float ty = row.GetCenter().y - (LineHeight(kName) + LineHeight(kSmall)) * 0.5f;
+    DrawLabel(kName, ImVec2(tx, ty), col::kText, Ellipsize(kName, source.Label(), tw));
+    DrawLabel(kSmall, ImVec2(tx, ty + LineHeight(kName)), color, Ellipsize(kSmall, line, tw));
+    ImGui::PopID();
+    y = row.Max.y;
+  }
+  if (count) y += Px(12.0f);
+
+  // Convert (once there are songs), or Stop while it runs; then what happened, and Clear.
+  ButtonSpec main_spec{ButtonKind::kPrimary, Type{Font::kSemiBold, 15}, 42, 18, 10, Icon::kArrowRight, 16, 2.2f};
+  main_spec.icon_after = true;
+  if (running) {
+    ButtonSpec stop{ButtonKind::kDanger, Type{Font::kSemiBold, 15}, 42, 18, 10, Icon::kNone};
+    if (Button("##convert_stop", ImVec2(x, y), stop, t_.convert_stop)) conversion_.Cancel();
+    ids.push_back({ImGui::GetItemID(), ImGui::GetItemID()});
+    y += Px(42.0f) + Px(12.0f);
+  } else if (!convert_list_.empty() && !ended) {
+    const int waiting = int(convert_list_.size());
+    const std::string label = waiting == 1 ? std::string(t_.convert_start_one) : Format(t_.convert_start, waiting);
+    const bool can = !onyx.empty() && !scanning;
+    if (Button("##convert_start", ImVec2(x, y), main_spec, label, can)) StartConversion();
+    if (can) ids.push_back({ImGui::GetItemID(), ImGui::GetItemID()});
+    y += Px(42.0f) + Px(12.0f);
+  }
+  std::string notice = convert_notice_;
+  ImU32 notice_color = convert_notice_error_ ? col::kError : col::kSuccess;
+  if (scanning) {
+    notice = t_.convert_searching;
+    notice_color = col::kTextMuted;
+  } else if (ended) {
+    int made = 0, failed = 0;
+    for (const Conversion::Song& song : progress.songs) {
+      made += song.state == Conversion::SongState::kDone;
+      failed += song.state == Conversion::SongState::kFailed;
+    }
+    notice = Format(t_.convert_summary, made, int(progress.songs.size()));
+    notice_color = failed ? col::kGlyphY : col::kSuccess;
+  } else if (count == 0 && notice.empty()) {
+    notice = t_.dlc_add_hint;
+    notice_color = col::kTextDim;
+  }
+  if (!notice.empty()) y += DrawParagraph(kSmall, ImVec2(x, y), width, 1.45f, notice_color, notice) + Px(10.0f);
+  if (!running && ended) {
+    if (Link("##convert_clear", ImVec2(x, y), t_.convert_clear, 15.0f)) {
+      conversion_.Reset();
+      convert_list_.clear();
+      convert_notice_.clear();
+    }
+    ids.push_back({ImGui::GetItemID(), ImGui::GetItemID()});
+    y += LineHeight(Type{Font::kSemiBold, 15.0f}) + Px(10.0f);
+  }
+  if (Link("##dlc_open", ImVec2(x, y), t_.dlc_open_folder, 15.0f)) {
+    std::filesystem::path folder = DlcFolder(exe_dir_);
+    std::error_code ec;
+    std::filesystem::create_directories(folder, ec);
+    OpenFolder(folder);
+  }
+  ids.push_back({ImGui::GetItemID(), ImGui::GetItemID()});
+  y += LineHeight(Type{Font::kSemiBold, 15.0f}) + Px(10.0f);
+  ImGui::SetCursorScreenPos(origin);
+  ImGui::Dummy(ImVec2(width, y - origin.y + Px(8.0f)));
+  ColumnNav(ids);
+  EndScroll();
+  if (removed != SIZE_MAX && removed < convert_list_.size()) {
+    convert_list_.erase(convert_list_.begin() + ptrdiff_t(removed));
+  }
+  page_focus_ = first;
+}
+
 }  // namespace launcher

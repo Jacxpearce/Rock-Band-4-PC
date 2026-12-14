@@ -258,7 +258,9 @@ const std::vector<net::LocalAddress>& LocalAddresses() {
 
 }  // namespace
 
-void App::SettingsPage(const ImRect& rect) {
+void App::SettingsPage(const ImRect& rect, int card_category, const char* card_id) {
+  // A card of the Settings grid (SettingsGrid): one category's rows in `rect`, no categories, intro nor foot.
+  const bool card = card_category >= 0;
   Options& o = settings_.o;
   const game::GameTexts& own = game::GameTextsFor(language_);
   bool changed = false;
@@ -273,7 +275,7 @@ void App::SettingsPage(const ImRect& rect) {
   }
   const bool mods_tab = IsModsPage(page_);
   const bool controls_tab = IsControlsPage(page_);
-  const int category = CategoryOf(page_);
+  const int category = card ? card_category : CategoryOf(page_);
 
   // --- The rows of the category ---
   std::vector<OptionRow> rows;
@@ -1484,17 +1486,17 @@ void App::SettingsPage(const ImRect& rect) {
   // foot 52 high at 576 ---
   ImGuiContext& g = *GImGui;
   const float page_left = rect.Min.x;
-  const float page_top = rect.Min.y;
-  const float rows_left = page_left + Px(300.0f);
+  const float page_top = card ? rect.Min.y - Px(68.0f) : rect.Min.y;  // a card's rows start at its top
+  const float rows_left = card ? page_left : page_left + Px(300.0f);
   // The Highway section (launcher 3.30): its rows 430 dp wide, its preview or gallery at their right to 56 dp from the
   // edge.
   const bool highway_panel = category == kCategoryHighway && game::kHighwayPreview;
-  const float rows_right = highway_panel ? rows_left + Px(430.0f) : rect.Max.x - Px(56.0f);
-  const float foot_top = rect.Max.y - Px(60.0f);
+  const float rows_right = card ? rect.Max.x - Px(16.0f) : highway_panel ? rows_left + Px(430.0f) : rect.Max.x - Px(56.0f);
+  const float foot_top = card ? rect.Max.y + Px(8.0f) : rect.Max.y - Px(60.0f);
 
   // The title and the categories: a dot marks the current one; up and down change it at once, right (or A) goes to
   // its rows.
-  {
+  if (!card) {
     Type title{Font::kDisplaySemiBold, 44, 0.015f};
     std::string label = Title(mods_tab ? t_.nav_mods : controls_tab ? t_.nav_controls : t_.nav_settings);
     // No wider than the column, clear of the intro at 300 (German's EINSTELLUNGEN).
@@ -1571,9 +1573,19 @@ void App::SettingsPage(const ImRect& rect) {
   // The intro over the rows (launcher 3.28: the graphics API is a row of Xenos's, no longer written at its right).
   constexpr Type kIntro{Font::kRegular, 17};
   float intro_y = page_top + Px(28.0f);
-  DrawLabel(kIntro, ImVec2(rows_left, intro_y), col::kTextMuted, intro);
+  if (!card) DrawLabel(kIntro, ImVec2(rows_left, intro_y), col::kTextMuted, intro);
 
   // Settings > Updates (launcher 3.30): the state, its card and its rows, page_updates.cpp's.
+  if (card && category == kCategoryUpdates) {
+    // In its own scroll: the version, its card and three rows are taller than a card of the grid.
+    BeginScroll(card_id, rect);
+    const ImVec2 origin = ImGui::GetCursorScreenPos();
+    UpdatesCategory(ImRect(origin, ImVec2(origin.x + rect.GetWidth() - Px(16.0f), origin.y + Px(400.0f))));
+    ImGui::SetCursorScreenPos(origin);
+    ImGui::Dummy(ImVec2(rect.GetWidth() - Px(16.0f), Px(400.0f)));
+    EndScroll();
+    return;
+  }
   if (category == kCategoryUpdates) {
     UpdatesCategory(ImRect(ImVec2(rows_left, page_top + Px(68.0f)), ImVec2(rows_right, foot_top - Px(8.0f))));
     ImRect foot(ImVec2(rows_left, foot_top), ImVec2(rows_right, foot_top + Px(52.0f)));
@@ -1611,7 +1623,7 @@ void App::SettingsPage(const ImRect& rect) {
   selected = std::clamp(selected, 0, std::max(0, int(rows.size()) - 1));
   settings_row_id_ = rows.empty() ? std::string() : rows[size_t(selected)].id;
   ImRect list(ImVec2(rows_left, page_top + Px(68.0f)), ImVec2(rows_right + Px(16.0f), foot_top - Px(8.0f)));
-  BeginScroll("##settings_rows", list);
+  BeginScroll(card ? card_id : "##settings_rows", list);
   ImVec2 origin = ImGui::GetCursorScreenPos();
   float y = origin.y;
   const float row_left = origin.x;
@@ -1669,7 +1681,17 @@ void App::SettingsPage(const ImRect& rect) {
       }
     }
   }
-  const bool motion = MotionEnabled();
+  // A card's rows open only while the focus is in them (one big row on the page, not one a card).
+  bool card_focus = false;
+  if (card) {
+    const ImGuiID target = PendingFocus() ? PendingFocus() : g.NavId;
+    for (const OptionRow& r : rows) {
+      ImGui::PushID(r.id.c_str());
+      card_focus |= ImGui::GetID("##row") == target;
+      ImGui::PopID();
+    }
+  }
+  const bool motion = MotionEnabled() && !card;
   const float dt = ImGui::GetIO().DeltaTime;
   bool moving = settings_hover_candidate_ >= 0;
   settings_row_rects_.assign(rows.size(), ImRect());
@@ -1690,7 +1712,7 @@ void App::SettingsPage(const ImRect& rect) {
     // The current row grows to show its line of help and its arrows: the one in focus, the mouse's, or the last one
     // chosen. Launcher 3.22: it opens (and the one before closes) over kOpenSeconds, eased in and out: the two rows
     // change by the same height at every moment, so the rows under the mouse stay where they are.
-    const bool big = selected == i;
+    const bool big = selected == i && (!card || card_focus);
     ImGui::PushID(row.id.c_str());
     float& open = settings_row_open_.try_emplace(ImGui::GetID("##row"), big ? 1.0f : 0.0f).first->second;
     if (fresh || !motion) {
@@ -1736,7 +1758,7 @@ void App::SettingsPage(const ImRect& rect) {
     const bool editing = RowEditing(row_id);
     if (int delta = EditingStep(row_id)) {
       step(delta);
-    } else if (nav_here && !editing && g.NavMoveSubmitted &&
+    } else if (!card && nav_here && !editing && g.NavMoveSubmitted &&
                (g.NavMoveDir == ImGuiDir_Left || g.NavMoveDir == ImGuiDir_Right)) {
       if (g.NavMoveDir == ImGuiDir_Left) RequestFocus(category_focus_);
       ImGui::NavMoveRequestCancel();
@@ -1919,14 +1941,14 @@ void App::SettingsPage(const ImRect& rect) {
   // Up and down through the rows; up from the first reaches the header.
   ColumnNav(row_ids);
   // While the focus is in the rows, B goes back to the categories (App::Frame).
-  if (g.NavWindow == ImGui::GetCurrentWindow()) {
+  if (!card && g.NavWindow == ImGui::GetCurrentWindow()) {
     back_focus_ = category_focus_;
   }
   EndScroll();
 
-  // The foot: saved automatically; Reset (X) for the category, its button the mouse's.
+  // The foot: saved automatically; Reset (X) for the category, its button the mouse's. A card has none.
   bool popup = ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId);
-  {
+  if (!card) {
     ImRect foot(ImVec2(rows_left, foot_top), ImVec2(rows_right, foot_top + Px(52.0f)));
     FillRect(ImRect(foot.Min, ImVec2(foot.Max.x, foot.Min.y + Snap(Px(1.0f)))), col::kHairline);
     // "Reset display": the category's name in lower case inside the sentence, but in German, whose nouns keep their
@@ -1993,7 +2015,7 @@ void App::SettingsPage(const ImRect& rect) {
   }
 
   // Y: the current row's whole help.
-  if (!popup && !rows.empty() && ButtonPressed(PadButton::kY)) {
+  if (!popup && !rows.empty() && (!card || card_focus) && ButtonPressed(PadButton::kY)) {
     const OptionRow& row = rows[size_t(selected)];
     OpenInfo(t_.more_info, row.title, row.help.empty() ? row.Sub() : row.help, row.bullets);
   }
@@ -2004,6 +2026,36 @@ void App::SettingsPage(const ImRect& rect) {
       SetLanguage(language);
     }
     Changed();
+  }
+}
+
+// The Settings tab of a PlayStation 4 game (launcher next): every category on one page, a card each in two columns
+// (Display, Graphics; Game, Updates), each card's rows scrolling in it.
+void App::SettingsGrid(const ImRect& rect) {
+  const float left = rect.Min.x + Px(56.0f), right = rect.Max.x - Px(56.0f);
+  const float top = rect.Min.y + Px(84.0f), bottom = rect.Max.y - Px(24.0f);
+  DrawLabel(Type{Font::kDisplaySemiBold, 44, 0.015f}, ImVec2(left, rect.Min.y + Px(12.0f)), col::kText,
+            Title(t_.nav_settings), Px(44.0f * 1.1f));
+  const int categories[] = {kCategoryDisplay, kCategoryGraphics, kCategoryGame, kCategoryUpdates};
+  const char* const names[] = {t_.nav_display, t_.nav_graphics, t_.nav_game, t_.nav_updates};
+  const char* const ids[] = {"##card_display", "##card_graphics", "##card_game", "##card_updates"};
+  constexpr Type kHeader{Font::kDisplayMedium, 20, 0.02f};
+  const float gap = Px(20.0f);
+  const float width = (right - left - gap) * 0.5f;
+  // The first row of cards gets the taller half (Display and Graphics hold the most rows).
+  const float first_height = (bottom - top - gap) * 0.56f;
+  for (int i = 0; i < 4; ++i) {
+    const float x = left + float(i % 2) * (width + gap);
+    const float y = i < 2 ? top : top + first_height + gap;
+    const float h = i < 2 ? first_height : bottom - top - first_height - gap;
+    const ImRect card(ImVec2(x, y), ImVec2(x + width, y + h));
+    FillRect(card, Fade(col::kFocus, 0.04f), 14.0f);
+    DrawLabel(kHeader, ImVec2(card.Min.x + Px(20.0f), card.Min.y + Px(14.0f)), col::kTextMuted, Title(names[i]));
+    const ImRect inner(ImVec2(card.Min.x + Px(8.0f), card.Min.y + Px(14.0f) + LineHeight(kHeader) + Px(8.0f)),
+                       ImVec2(card.Max.x - Px(8.0f), card.Max.y - Px(10.0f)));
+    ImGui::PushID(i);
+    SettingsPage(inner, categories[i], ids[i]);
+    ImGui::PopID();
   }
 }
 

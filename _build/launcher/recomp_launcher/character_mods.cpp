@@ -1575,6 +1575,31 @@ void BuildCharacter(const ArkIndex& index, const fs::path& folder, bool male, co
   (void)male;
 }
 
+// The main menu's dark gradient (a 1920-wide quad drawn with ui/shared/black_gradient_mask) covers only the middle
+// 16:9 of an ultrawide picture, its edge showing: the quad is folded to a point, so nothing is drawn.
+std::vector<std::pair<std::string, Bytes>> ScreenFixes(const ArkIndex& index) {
+  std::vector<std::pair<std::string, Bytes>> out;
+  const std::string path = "ui/main_menu/main_menu.scene_ps4";
+  if (!index.Has(path)) return out;
+  Bytes scene = index.Load(path);
+  const std::string text(scene.begin(), scene.end());
+  const size_t shader = text.find("ui/shared/black_gradient_mask.sgraph");
+  if (shader == std::string::npos) return out;
+  const size_t name_at = text.find("mesh_inline_", shader);
+  if (name_at == std::string::npos) return out;
+  const std::string name = text.substr(name_at, text.find(".mesh", name_at) + 5 - name_at);
+  const size_t def = text.find(name, name_at + name.size());
+  const size_t mesh = def == std::string::npos ? std::string::npos : text.find("HXMESH", def);
+  if (mesh == std::string::npos || mesh + kMeshVertices > scene.size()) return out;
+  Reader r(scene, false);
+  const uint32_t type = r.U32At(mesh + 16), nv = r.U32At(mesh + 20);
+  constexpr size_t kStride = 80;  // vertex type 2: five vec4s, the position first
+  if (type != 2 || nv != 4 || mesh + kMeshVertices + nv * kStride > scene.size()) return out;
+  for (uint32_t i = 0; i < nv; ++i) std::memset(&scene[mesh + kMeshVertices + i * kStride], 0, 12);
+  out.emplace_back(path, std::move(scene));
+  return out;
+}
+
 ArkIndex ReadGameIndex(const fs::path& game_data) {
   ArkIndex index;
   const fs::path hdr = game_data / "main_ps4.hdr";
@@ -1607,6 +1632,10 @@ void ReadState(const fs::path& folder, Character& c) {
 
 // ---------------------------------------------------------------------------------------------------------------
 // The interface
+
+// What the built files hold beyond the characters (ScreenFixes): a new one rebuilds them once.
+constexpr const char* kStampFile = "rb4_mods.txt";
+constexpr const char* kFilesVersion = "screen fixes 1";
 
 Library ScanFolder(const fs::path& folder) {
   Library lib;
@@ -1762,6 +1791,11 @@ bool AssignCostumesIn(const fs::path& game_data, Library& library, std::string* 
   }
 }
 
+bool FilesCurrent(const fs::path& out_folder) {
+  Bytes stamp;
+  return ReadFile(out_folder / kStampFile, stamp) && std::string(stamp.begin(), stamp.end()) == kFilesVersion;
+}
+
 std::string BuildFiles(const fs::path& game_data, const fs::path& characters_folder,
                        const std::vector<Character>& characters, const fs::path& out_folder,
                        const std::function<void(size_t, const std::string&)>& progress,
@@ -1771,11 +1805,6 @@ std::string BuildFiles(const fs::path& game_data, const fs::path& characters_fol
   try {
     std::vector<const Character*> on;
     for (const Character& c : characters) if (c.on && !c.costume.empty()) on.push_back(&c);
-    if (on.empty()) {
-      fs::remove(hdr_out, ec);
-      fs::remove(ark_out, ec);
-      return {};
-    }
     const ArkIndex index = ReadGameIndex(game_data);
     std::vector<std::pair<std::string, Bytes>> files;
     std::set<std::string> written;
@@ -1811,7 +1840,9 @@ std::string BuildFiles(const fs::path& game_data, const fs::path& characters_fol
           if (index.Has(mesh) && written.insert(mesh).second) files.emplace_back(mesh, HiddenMesh(index.Load(mesh)));
       }
     }
-    if (built == 0) {
+    // The game's own screens, fixed for every player (characters or not).
+    for (auto& f : ScreenFixes(index)) { written.insert(f.first); files.push_back(std::move(f)); }
+    if (files.empty()) {
       fs::remove(hdr_out, ec);
       fs::remove(ark_out, ec);
       return {};
@@ -1821,6 +1852,8 @@ std::string BuildFiles(const fs::path& game_data, const fs::path& characters_fol
     fs::create_directories(out_folder, ec);
     if (!WriteFileAtomically(ark_out, ark) || !WriteFileAtomically(hdr_out, hdr))
       Fail("cannot write " + Utf8(out_folder) + " (is the game running?)");
+    const std::string stamp = kFilesVersion;
+    WriteFileAtomically(out_folder / kStampFile, Bytes(stamp.begin(), stamp.end()));
     return {};
   } catch (const std::exception& e) {
     return e.what();

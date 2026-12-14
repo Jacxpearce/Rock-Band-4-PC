@@ -156,6 +156,14 @@ void App::DlcInstallPage(const ImRect& rect) {
   bool busy = running || dlc_search_.valid();
   ImGuiID choose_id = 0;
 
+  // Launcher next, a PlayStation 4 game: one DLC tab, with the Convert tab's songs at the left, the packages' install
+  // above them (page_convert.cpp, ConvertColumn), the songs installed at the right.
+#ifdef GAME_PS4_TITLE_ID
+  ConvertColumn(ImRect(ImVec2(page_left + Px(56.0f), columns_top), ImVec2(page_left + Px(56.0f) + Px(356.0f), foot)),
+                busy);
+  choose_id = page_focus_;  // left from the list: back to Install .pkg
+  if (false)
+#endif
   // Installing: the folder chosen (or dropped on the window) is searched, and what it holds installed.
   {
     const float x = page_left + Px(56.0f);

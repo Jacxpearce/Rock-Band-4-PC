@@ -287,7 +287,8 @@ class App {
   void CloseMicMeter();
   // The Settings tab's categories (launcher 3.28): Display, Graphics, Effects, Audio, Game, Mods and Online (pages
   // kDisplay to kOnline).
-  void SettingsPage(const ImRect& rect);
+  void SettingsPage(const ImRect& rect, int card_category = -1, const char* card_id = nullptr);
+  void SettingsGrid(const ImRect& rect);
   // Settings > Updates (launcher 3.30, page_updates.cpp): the version, the card that checks or updates, its switches and
   // the release notes' row, in the category's place; the release notes in the info sheet.
   void UpdatesCategory(const ImRect& rect);
@@ -620,6 +621,7 @@ class App {
     std::vector<std::string> paths;  // UTF-8
   };
   void ConvertPage(const ImRect& rect);
+  void ConvertColumn(const ImRect& area, bool dlc_busy);  // a PlayStation 4 game's DLC tab, its left column
   void PollConvert();
   void BrowseConvertFolder();
   void BrowseConvertFiles();
@@ -658,8 +660,10 @@ class App {
   std::string characters_notice_;
   bool characters_notice_error_ = false;
   std::string characters_confirm_;  // the folder whose Remove was pressed once
+  std::string characters_selected_;  // the folder of the character shown at the right
   int characters_focus_kind_ = 0;   // the footer's hints: 0 a button, 1 a character
   bool play_after_characters_ = false;
+  bool characters_files_checked_ = false;  // mods\ checked for this launcher's fixes once
 
   // The Mods tab's Packs section (launcher next, mod_packs.h, game::kHasModPacks): the Mods folder's packs, read when
   // the launcher opens (a pack updated is off before Play) and after each change; a pack added on a thread (the file

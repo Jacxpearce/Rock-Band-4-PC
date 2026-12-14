@@ -2,7 +2,7 @@
 // each with its player (P1-P4, player<N>_controller), its player's instrument and auto strum (auto strum a guitar's
 // only), its buttons (the layout opening under its row, with Reset) and its whammy bar and tilt; then the keyboard
 // (player 1, its switch beside its name, its keys under Edit keys) and the microphone (page_microphone.cpp, greyed out
-// until a player sings). The launcher's button glyphs at the top right. Every change is saved at once.
+// until a player sings). Every change is saved at once.
 //
 // A controller's mapping is its own: the SDK's gamepad_device_remap (recomp change 59,
 // thirdparty/rexglue-sdk/src/input/sdl/sdl_input_driver.cpp), a section per controller named by its serial number or
@@ -1390,20 +1390,13 @@ void App::ControlsPage(const ImRect& rect) {
     constexpr Type kTitle{Font::kDisplaySemiBold, 44, 0.015f};
     DrawLabel(kTitle, ImVec2(page_left + Px(56.0f), page_top + Px(12.0f)), col::kText, Title(t_.nav_controls),
               Px(44.0f * 1.1f));
-    int glyphs = -1;
+    // The launcher's button glyphs: always automatic (the connected controller's), no longer a choice.
     for (size_t i = 0; i < game::kChoices.size(); ++i) {
-      if (std::string_view(game::kChoices[i].cvar).ends_with("_launcher_glyphs")) glyphs = int(i);
-    }
-    if (glyphs >= 0) {
-      std::vector<std::string> values;
-      for (size_t j = 0; j < game::kChoices[size_t(glyphs)].values.size(); ++j) {
-        values.push_back(value_label(glyphs, int(j)));
-      }
-      const float width = Px(400.0f);
-      const int picked = SelectorRow("glyphs", ImVec2(rect.Max.x - Px(40.0f) - width, page_top + Px(18.0f)), width,
-                                     own.choices[size_t(glyphs) * 2], values, o.choices[size_t(glyphs)]);
-      if (picked >= 0) {
-        o.choices[size_t(glyphs)] = picked;
+      if (!std::string_view(game::kChoices[i].cvar).ends_with("_launcher_glyphs")) continue;
+      const auto& values = game::kChoices[i].values;
+      const int automatic = int(std::find(values.begin(), values.end(), std::string_view("auto")) - values.begin());
+      if (automatic < int(values.size()) && o.choices[i] != automatic) {
+        o.choices[i] = automatic;
         Changed();
       }
     }

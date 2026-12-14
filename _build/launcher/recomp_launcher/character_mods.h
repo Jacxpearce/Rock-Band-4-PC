@@ -98,6 +98,9 @@ Library ScanFolder(const std::filesystem::path& characters_folder);
 AddResult AddFrom(const std::filesystem::path& characters_folder, Library& library, const std::filesystem::path& source);
 bool AssignCostumesIn(const std::filesystem::path& game_data, Library& library, std::string* error);
 
+// Whether mods\ holds files built with this launcher's fixes (else they are built once when it starts).
+bool FilesCurrent(const std::filesystem::path& out_folder);
+
 // The whole build, on the calling thread (Build's work; the test tool's). `progress` told each character's name.
 // Returns the error (empty: built). `errors` gets each character's own error.
 std::string BuildFiles(const std::filesystem::path& game_data, const std::filesystem::path& characters_folder,

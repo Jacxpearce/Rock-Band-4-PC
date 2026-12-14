@@ -1030,6 +1030,16 @@ struct Texts {
   const char* chars_male = "Male";
   const char* chars_switch_gender = "Switch to %s";
   const char* chars_remove = "Remove";
+  const char* chars_gender = "Gender";
+  // A PlayStation 4 game's DLC tab, its left column (page_convert.cpp, ConvertColumn).
+  const char* dlc_add_title = "Add songs";
+  const char* dlc_install_pkg = "Install .pkg";
+  const char* dlc_add_hint =
+      "Install .pkg packages, or add Clone Hero songs and Rock Band 3 packages to convert. You can also drop them on "
+      "this window.";
+  const char* chars_costume = "Rock Shop costume";
+  const char* chars_off_value = "Off";
+  const char* chars_no_costume_value = "None free: turn another character off";
   const char* chars_hint_gender = "Male / Female";
   const char* chars_remove_confirm = "Remove?";
   const char* chars_reading = "Reading the characters\xE2\x80\xA6";

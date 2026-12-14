@@ -531,7 +531,9 @@ void App::UpdatesCategory(const ImRect& rect) {
   }
   // Y: the release notes.
   const bool popup = ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId);
-  if (!popup && ButtonPressed(PadButton::kY)) {
+  // (Only while the focus is in them: on a PlayStation 4 game's Settings grid other cards share the page.)
+  const bool focus_here = std::any_of(ids.begin(), ids.end(), [&](const auto& id) { return id[0] == g.NavId; });
+  if (!popup && (focus_here || !IsSettingsPage(page_) || page_ == Page::kUpdates) && ButtonPressed(PadButton::kY)) {
     OpenInfo(t_.updates_title, t_.release_notes_title, "");
     info_.release_notes = true;
   }

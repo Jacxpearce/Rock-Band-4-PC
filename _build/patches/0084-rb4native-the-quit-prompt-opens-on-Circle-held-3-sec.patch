@@ -1,0 +1,61 @@
+From 4f0f04c0001496d21e95ede18a0fc1c96e5dc0db Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Mon, 14 Dec 2026 12:57:18 -0500
+Subject: [PATCH] rb4native: the quit prompt opens on Circle held 3 seconds on
+ the main menu
+
+A short press reaches the game as before; held 3 s on the main menu, the
+prompt opens and Circle stays hidden from the game until let go.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Jnri5zWEn2N7sPHcLwG3Bc
+---
+ src/rb4native/host/quit_prompt.cpp | 21 +++++++++++++++------
+ 1 file changed, 15 insertions(+), 6 deletions(-)
+
+diff --git a/src/rb4native/host/quit_prompt.cpp b/src/rb4native/host/quit_prompt.cpp
+index eb796e60..334992a3 100644
+--- a/src/rb4native/host/quit_prompt.cpp
++++ b/src/rb4native/host/quit_prompt.cpp
+@@ -1,5 +1,5 @@
+-// "Quit the game?" with Circle (B, the red fret) on the main menu, as in Rock Band Blitz: the game
+-// itself has no way to quit on PC. Circle there opens the prompt instead of reaching the game;
++// "Quit the game?" with Circle (B, the red fret) held 3 seconds on the main menu: the game itself has
++// no way to quit on PC. A short press reaches the game as always; held, it opens the prompt;
+ // Cross (A, the green fret) quits, Circle again closes it. While it is open the game sees no
+ // buttons, and the button that closed it stays hidden from the game until it is let go. The
+ // runtime's pad library (lib_pad.cpp) passes every read through QuitPromptFilter.
+@@ -42,6 +42,8 @@ std::atomic<bool> g_open{false};
+ std::mutex g_mutex;
+ std::map<s32, u32> g_previous;  // each pad's buttons at its last read
+ u32 g_hidden = 0;               // buttons kept from the game until they are let go
++u64 g_circle_since = 0;         // when Circle went down on the main menu (GetTickCount64), 0: not held
++constexpr u64 kHoldMs = 3000;
+ 
+ // theRBMetaState's current and pending layouts; false when the object is not where version 2.21
+ // has it (`why` says what was found instead).
+@@ -130,10 +132,17 @@ void QuitPromptFilter(s32 handle, PadData* data, s32 count) {
+             g_hidden |= kCircle;
+             Log("quit prompt: closed");
+         }
+-    } else if ((pressed & kCircle) && OnMainMenu()) {
+-        g_open = true;
+-        g_hidden |= kCircle;
+-        Log("quit prompt: open");
++    } else {
++        if ((pressed & kCircle) && OnMainMenu()) g_circle_since = GetTickCount64();
++        if (!(now & kCircle)) g_circle_since = 0;
++        if (g_circle_since && GetTickCount64() - g_circle_since >= kHoldMs) {
++            g_circle_since = 0;
++            if (OnMainMenuQuiet()) {
++                g_open = true;
++                g_hidden |= kCircle;
++                Log("quit prompt: open (Circle held)");
++            }
++        }
+     }
+     for (s32 i = 0; i < count; ++i) {
+         if (g_open) {
+-- 
+2.43.0
+
