@@ -1009,6 +1009,37 @@ struct Texts {
   const char* controls_edit_keys = "Edit keys";
   const char* controls_keyboard_plays = "Player 1 \xC2\xB7 plays as %s";
   const char* controls_mic_needs_vocals = "Pick Vocals for a player to use a microphone";
+  // The Mods tab of a PlayStation 4 game (launcher next, page_characters.cpp): custom characters.
+  const char* chars_subtitle = "Guitar Hero World Tour characters, worn as Rock Band 4 costumes.";
+  const char* chars_heading = "Characters";
+  const char* chars_text =
+      "Add a Guitar Hero World Tour: Definitive Edition character mod (the folder with its character.ini). Each "
+      "character takes a costume no ready-made character wears: buy that costume in the Rock Shop, then wear the "
+      "head and hair below so the character's own face and hair show.";
+  const char* chars_shop_note =
+      "Settings > Game > \"Rock Shop: everything unlocked\" makes the costumes free.";
+  const char* chars_hidden_parts = "Head: Face %s \xC2\xB7 Hair: Messy Short";
+  const char* chars_add = "Add character";
+  const char* chars_open_folder = "Open the Characters folder";
+  const char* chars_empty_title = "No characters yet";
+  const char* chars_empty_text = "Add a character mod's folder, or drop it on this window.";
+  const char* chars_wear = "%s \xC2\xB7 Wear: %s";
+  const char* chars_off = "%s \xC2\xB7 Off";
+  const char* chars_no_costume = "%s \xC2\xB7 No free costume left: turn another character off";
+  const char* chars_female = "Female";
+  const char* chars_male = "Male";
+  const char* chars_switch_gender = "Switch to %s";
+  const char* chars_remove = "Remove";
+  const char* chars_hint_gender = "Male / Female";
+  const char* chars_remove_confirm = "Remove?";
+  const char* chars_reading = "Reading the characters\xE2\x80\xA6";
+  const char* chars_building = "Building %s (%d of %d)\xE2\x80\xA6";
+  const char* chars_built = "%d characters in the game. Restart the game to see changes.";
+  const char* chars_built_none = "No character on: the game's own costumes.";
+  const char* chars_build_failed = "The characters could not be built: %s";
+  const char* chars_added = "Added %s.";
+  const char* chars_add_failed = "Not added: %s";
+  const char* chars_play_waits = "Starting once the characters are built\xE2\x80\xA6";
 };
 
 // The Windows display language as an XLanguage id, like the SDK's user_language: 1 English, 3 German,

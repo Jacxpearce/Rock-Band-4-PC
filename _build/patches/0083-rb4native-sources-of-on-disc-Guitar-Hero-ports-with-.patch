@@ -1,0 +1,45 @@
+From 4e15ebbff3b92b5f413bab2dc9e284db0338a59e Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Mon, 14 Dec 2026 11:30:53 -0500
+Subject: [PATCH] rb4native: sources of on-disc Guitar Hero ports with a bad
+ game_origin
+
+A song whose game_origin is no code takes its source from its short name's
+end: besides the DLC suffixes, any ported game's own code (_ghwt, _gh5,
+_ghwor, _ghm, _ghvh, _gha, _gh1/2/3, _ghsh, _gh80s) and _bh, Band Hero (new).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Jnri5zWEn2N7sPHcLwG3Bc
+---
+ src/rb4native/host/song_sources.cpp | 8 +++++++-
+ 1 file changed, 7 insertions(+), 1 deletion(-)
+
+diff --git a/src/rb4native/host/song_sources.cpp b/src/rb4native/host/song_sources.cpp
+index 55766566..c36b89dd 100644
+--- a/src/rb4native/host/song_sources.cpp
++++ b/src/rb4native/host/song_sources.cpp
+@@ -113,7 +113,8 @@ const std::map<std::string, std::string>& PortedSources() {
+         {"ghwordlc", "Guitar Hero Warriors of Rock DLC"},
+         {"ghwt", "Guitar Hero World Tour"},
+         {"ghwtdlc", "Guitar Hero World Tour DLC"},
+-        {"rbvr", "Rock Band VR"}};
++        {"rbvr", "Rock Band VR"},
++        {"bh", "Band Hero"}};
+     return kPorted;
+ }
+ 
+@@ -136,6 +137,11 @@ std::string OriginOfBadCode(const char* origin) {
+         const std::string_view end = suffix;
+         if (name.size() > end.size() && name.ends_with(end)) return code;
+     }
++    // The on-disc ports: the game's own code at the end ("1979_ghwt", "song_bh").
++    if (const size_t under = name.rfind('_'); under != std::string::npos && under > 0) {
++        const std::string tail = name.substr(under + 1);
++        if (PortedSources().contains(tail)) return tail;
++    }
+     return "ugc_plus";
+ }
+ 
+-- 
+2.43.0
+

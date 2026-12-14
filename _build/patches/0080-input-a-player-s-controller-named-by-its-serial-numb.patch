@@ -1,0 +1,48 @@
+From 6b0ec7be35f665c1f6585a548be299ffa2c121aa Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sun, 13 Dec 2026 13:54:51 -0500
+Subject: [PATCH] input: a player's controller named by its serial number or
+ GUID logs that player in
+
+The launcher names a player's controller by its serial number, else its GUID
+(player<N>_controller). shadPS4's controller scan matched only an SDL path, so
+a controller given to player 1 logged in player 2's user while the pad library
+gave it to player 1: the game read player 2's ports, which had no controller.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Jnri5zWEn2N7sPHcLwG3Bc
+---
+ src/input/controller.cpp | 15 ++++++++++++++-
+ 1 file changed, 14 insertions(+), 1 deletion(-)
+
+diff --git a/src/input/controller.cpp b/src/input/controller.cpp
+index c3cb2e7c..8dd91902 100644
+--- a/src/input/controller.cpp
++++ b/src/input/controller.cpp
+@@ -319,9 +319,22 @@ void GameControllers::TryOpenSDLControllers() {
+         }
+ 
+         const char* path = SDL_GetGamepadPath(pad);
++        // A player's controller is named by its path, or (Rock Band 4's launcher) by its serial
++        // number, else its GUID, as RB4Native.exe's pad library matches it.
++        std::string key;
++        if (const char* serial = SDL_GetGamepadSerial(pad); serial && *serial) {
++            key = serial;
++        } else {
++            char guid[33] = {};
++            SDL_GUIDToString(SDL_GetJoystickGUID(SDL_GetGamepadJoystick(pad)), guid,
++                             int(sizeof(guid)));
++            key = guid;
++        }
+         std::optional<int> assigned_slot;
+         for (int i = 0; i < 4; i++) {
+-            if (path && assigned_controller(i) == path) {
++            const std::string assigned = assigned_controller(i);
++            if (!assigned_slot && !slot_taken[i] && !assigned.empty() &&
++                ((path && assigned == path) || assigned == key)) {
+                 assigned_slot = i;
+             }
+         }
+-- 
+2.43.0
+

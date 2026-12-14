@@ -26,6 +26,7 @@
 #include <vector>
 
 #include "achievements.h"
+#include "character_mods.h"
 #include "convert.h"
 #include "dlc.h"
 #include "highway.h"
@@ -65,6 +66,7 @@ enum class Page : int {
   kProfiles, kProfile, kProfileGame, kProfileEdit,
   kConvert,  // launcher next (convert.h, game::kHasConvert): after the others, their numbers unchanged
   kControlsGlyphs,  // launcher next: the Controls tab's Glyphs section (its first, Controllers, is kControls)
+  kCharacters,      // launcher next: a PlayStation 4 game's Mods tab, its custom characters (character_mods.h)
   kCount
 };
 // The Controls tab's sections (launcher next): Controllers (kControls) and Glyphs.
@@ -634,6 +636,30 @@ class App {
   std::string convert_notice_;
   bool convert_notice_error_ = false;
   int convert_focus_kind_ = 0;  // the footer's hints: 0 a button, 1 a song to convert, 2 a song converted
+
+  // A PlayStation 4 game's Mods tab (launcher next; character_mods.h, page_characters.cpp): Guitar Hero World Tour
+  // character mods, each worn as a Rock Band 4 costume. The Characters folder read (and costumes given out) on a
+  // thread when the tab first shows and after each change; the game's files built on another after each change.
+  struct CharactersRead {
+    characters::Library library;
+    std::string notice;
+    bool error = false;
+    bool rebuild = false;  // a change: build once read
+  };
+  void CharactersPage(const ImRect& rect);
+  void PollCharacters();
+  // Reads the folder again on a thread: `add` (UTF-8 folders) added first; `rebuild` builds once read.
+  void ReadCharacters(std::vector<std::string> add, bool rebuild);
+  std::shared_ptr<PathsDialog> characters_dialog_ = std::make_shared<PathsDialog>();
+  std::future<CharactersRead> characters_read_;
+  std::optional<characters::Library> characters_;
+  characters::Build characters_build_;
+  characters::Build::State characters_build_seen_ = characters::Build::State::kIdle;
+  std::string characters_notice_;
+  bool characters_notice_error_ = false;
+  std::string characters_confirm_;  // the folder whose Remove was pressed once
+  int characters_focus_kind_ = 0;   // the footer's hints: 0 a button, 1 a character
+  bool play_after_characters_ = false;
 
   // The Mods tab's Packs section (launcher next, mod_packs.h, game::kHasModPacks): the Mods folder's packs, read when
   // the launcher opens (a pack updated is off before Play) and after each change; a pack added on a thread (the file

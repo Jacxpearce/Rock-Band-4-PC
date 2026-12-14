@@ -461,7 +461,7 @@ const char* PageName(Page page) {
       "Settings: Graphics", "Settings: Effects", "Settings: Audio", "Settings: Game", "Settings: Online",
       "Settings: Updates",
       "Profiles",       "Profile",       "Profile: a game",   "Profile: edit",
-      "Convert",        "Controls: Glyphs"};
+      "Convert",        "Controls: Glyphs", "Mods: Characters"};
   static_assert(std::size(kNames) == size_t(Page::kCount));
   return page < Page::kCount ? kNames[int(page)] : "?";
 }
@@ -488,6 +488,7 @@ void App::WaitForTasks() {
   wait(mod_packs_scan_, "the Mods folder's reading");
   wait(mod_pack_adding_, "a mod pack's addition");
   wait(convert_scan_, "the Convert tab's search");
+  wait(characters_read_, "the characters' reading");
   // A conversion stops (its song's Onyx with it); the package it was making is not written.
   if (conversion_.Get().state == Conversion::State::kRunning) {
     Log("closing: the conversion stopped");
@@ -598,6 +599,7 @@ void App::FrameContents(ImVec2 size) {
   PollDlc();
   PollModPacks();
   PollConvert();
+  PollCharacters();
   ImGuiViewport* viewport = ImGui::GetMainViewport();
   ImGui::SetNextWindowPos(viewport->Pos);
   ImGui::SetNextWindowSize(size);
@@ -699,6 +701,9 @@ void App::FrameContents(ImVec2 size) {
       break;
     case Page::kConvert:
       ConvertPage(main);
+      break;
+    case Page::kCharacters:
+      CharactersPage(main);
       break;
     case Page::kCount:
       break;
@@ -809,6 +814,17 @@ void App::FrameContents(ImVec2 size) {
     profile_notice_ = t_.mod_packs_play_waits;
     profile_notice_error_ = false;
   }
+#ifdef GAME_PS4_TITLE_ID
+  // Not while the characters are read or built: the game would read half-written files. Play waits (PollCharacters
+  // starts it).
+  if (result_ == Result::kPlay && (characters_read_.valid() || characters_build_.Running())) {
+    result_ = Result::kNone;
+    if (!play_after_characters_) Log("Play: waiting for the characters to be built");
+    play_after_characters_ = true;
+    profile_notice_ = t_.chars_play_waits;
+    profile_notice_error_ = false;
+  }
+#endif
   if (game_running_) {
     StartingOverlay(size);
   }
@@ -879,6 +895,10 @@ bool App::OnEvent(const SDL_Event& event) {
       // Launcher next: songs (a song folder, a folder of them, .sng files) dropped on the Convert tab.
       if (!installing_ && page_ == Page::kConvert && event.drop.data) {
         AddConvertPaths({event.drop.data});
+      }
+      // Launcher next: a character mod's folder dropped on a PlayStation 4 game's Mods tab.
+      if (!installing_ && page_ == Page::kCharacters && event.drop.data) {
+        ReadCharacters({event.drop.data}, true);
       }
       // Launcher next: a pack's zip or folder dropped on the Mods tab's Packs section.
       if (!installing_ && page_ == Page::kModsPacks && event.drop.data) {

@@ -1,0 +1,1888 @@
+// Characters (character_mods.h): Guitar Hero World Tour character mods made into Rock Band 4 costumes.
+//
+// The formats read, all from the player's own files:
+// - Guitar Hero World Tour PC (big-endian): the .skin.xen scene (materials, sectors, geoms, sMeshes: the weighted
+//   vertices, their UV block, triangle strips), the .tex.xen texture dictionary (DDS images by name checksum) and the
+//   .ske.xen skeleton (bone name checksums, parents, bind matrices).
+// - Rock Band 4 PS4 (little-endian): main_ps4.hdr (the archive index, encrypted), its .ark files, .char_ps4 outfits
+//   (read only for the names of their meshes, textures and skeleton, in order), .skel_ps4 skeletons, HXMESH meshes and
+//   .bmp_ps4 / .png_ps4 textures (block-compressed, linear).
+//
+// Fitting: a Guitar Hero rocker and a Rock Band 4 musician have the same kind of skeleton (pelvis, spine, arms, legs,
+// fingers), each bone named. Each vertex follows its Guitar Hero bones onto the Rock Band 4 bones they stand for: a
+// leg, arm or finger bone turned (and the long ones scaled along their length) from its Guitar Hero direction to its
+// Rock Band 4 one; the others moved by the gap between the two joints. A bone with no Rock Band 4 counterpart (the
+// face's, the accessory chains for hair and cloth, the instruments') goes with its nearest ancestor that has one.
+
+#include "character_mods.h"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstring>
+#include <fstream>
+#include <map>
+#include <optional>
+#include <set>
+#include <stdexcept>
+#include <unordered_map>
+
+#include "stb_image.h"  // PNG textures (its implementation is zip.cpp's)
+
+#ifndef CHARACTER_MODS_TOOL
+#include "dlc.h"      // GameUserDataFolder
+#include "install.h"  // GameDataRoot
+#include "launcher_log.h"
+#else
+#include <cstdio>
+#define Log(...) (std::printf(__VA_ARGS__), std::printf("\n"))
+#endif
+
+namespace launcher::characters {
+namespace fs = std::filesystem;
+
+namespace {
+
+// ---------------------------------------------------------------------------------------------------------------
+// Bytes
+
+using Bytes = std::vector<uint8_t>;
+
+struct Failure : std::runtime_error {
+  using std::runtime_error::runtime_error;
+};
+[[noreturn]] void Fail(const std::string& why) { throw Failure(why); }
+
+std::string Utf8(const fs::path& p) {
+  const std::u8string s = p.u8string();
+  return std::string(s.begin(), s.end());
+}
+fs::path FromUtf8(const std::string& s) { return fs::path(std::u8string(s.begin(), s.end())); }
+
+bool ReadFile(const fs::path& path, Bytes& out) {
+  std::ifstream f(path, std::ios::binary);
+  if (!f) return false;
+  f.seekg(0, std::ios::end);
+  const std::streamoff size = f.tellg();
+  if (size < 0) return false;
+  f.seekg(0);
+  out.resize(size_t(size));
+  return size == 0 || bool(f.read(reinterpret_cast<char*>(out.data()), size));
+}
+Bytes ReadAll(const fs::path& path) {
+  Bytes b;
+  if (!ReadFile(path, b)) Fail("cannot read " + Utf8(path));
+  return b;
+}
+bool WriteFileAtomically(const fs::path& path, const Bytes& data) {
+  fs::path part = path;
+  part += ".part";
+  {
+    std::ofstream f(part, std::ios::binary | std::ios::trunc);
+    if (!f) return false;
+    if (!data.empty()) f.write(reinterpret_cast<const char*>(data.data()), std::streamsize(data.size()));
+    if (!f) return false;
+  }
+  std::error_code ec;
+  fs::rename(part, path, ec);
+  if (ec) fs::remove(part, ec);
+  return !ec;
+}
+
+// A bounds-checked reader of either byte order.
+struct Reader {
+  const uint8_t* p = nullptr;
+  size_t n = 0;
+  size_t o = 0;
+  bool be = false;
+  Reader(const Bytes& b, bool big_endian) : p(b.data()), n(b.size()), be(big_endian) {}
+  void Need(size_t at, size_t k) const {
+    if (at > n || k > n - at) Fail("a file ends early");
+  }
+  uint32_t U32At(size_t at) const {
+    Need(at, 4);
+    const uint8_t* q = p + at;
+    return be ? (uint32_t(q[0]) << 24 | uint32_t(q[1]) << 16 | uint32_t(q[2]) << 8 | q[3])
+              : (uint32_t(q[3]) << 24 | uint32_t(q[2]) << 16 | uint32_t(q[1]) << 8 | q[0]);
+  }
+  uint16_t U16At(size_t at) const {
+    Need(at, 2);
+    const uint8_t* q = p + at;
+    return be ? uint16_t(q[0] << 8 | q[1]) : uint16_t(q[1] << 8 | q[0]);
+  }
+  float F32At(size_t at) const {
+    const uint32_t v = U32At(at);
+    float f;
+    std::memcpy(&f, &v, 4);
+    return f;
+  }
+  uint8_t U8() { Need(o, 1); return p[o++]; }
+  uint16_t U16() { const uint16_t v = U16At(o); o += 2; return v; }
+  uint32_t U32() { const uint32_t v = U32At(o); o += 4; return v; }
+  int32_t I32() { return int32_t(U32()); }
+  float F32() { const float v = F32At(o); o += 4; return v; }
+  int64_t I64() {
+    const uint64_t a = U32(), b = U32();
+    return int64_t(be ? (a << 32 | b) : (b << 32 | a));
+  }
+  void Skip(size_t k) { Need(o, k); o += k; }
+  std::string Str(size_t k) { Need(o, k); std::string s(reinterpret_cast<const char*>(p + o), k); o += k; return s; }
+};
+
+void PutU32(Bytes& b, uint32_t v) { for (int i = 0; i < 4; ++i) b.push_back(uint8_t(v >> (8 * i))); }
+void PutI64(Bytes& b, int64_t v) { for (int i = 0; i < 8; ++i) b.push_back(uint8_t(uint64_t(v) >> (8 * i))); }
+void PutF32(Bytes& b, float f) { uint32_t v; std::memcpy(&v, &f, 4); PutU32(b, v); }
+void SetU32(Bytes& b, size_t at, uint32_t v) { for (int i = 0; i < 4; ++i) b[at + i] = uint8_t(v >> (8 * i)); }
+
+float Half(uint16_t h) {
+  const uint32_t s = (h >> 15) & 1, e = (h >> 10) & 31, m = h & 1023;
+  float v;
+  if (e == 0) v = std::ldexp(float(m), -24);
+  else if (e == 31) v = m ? NAN : INFINITY;
+  else v = std::ldexp(float(m | 1024), int(e) - 25);
+  return s ? -v : v;
+}
+uint16_t ToHalf(float f) {
+  uint32_t x;
+  std::memcpy(&x, &f, 4);
+  const uint32_t s = (x >> 16) & 0x8000;
+  int e = int((x >> 23) & 255) - 127 + 15;
+  uint32_t m = x & 0x7fffff;
+  if (e <= 0) {
+    if (e < -10) return uint16_t(s);
+    m |= 0x800000;
+    return uint16_t(s | (m >> (14 - e)));
+  }
+  if (e >= 31) return uint16_t(s | 0x7c00);
+  return uint16_t(s | (uint32_t(e) << 10) | (m >> 13));
+}
+
+std::string Lower(std::string s) {
+  for (char& c : s) c = char(std::tolower(static_cast<unsigned char>(c)));
+  return s;
+}
+bool EndsWith(const std::string& s, const std::string& end) {
+  return s.size() >= end.size() && s.compare(s.size() - end.size(), end.size(), end) == 0;
+}
+
+uint32_t Crc32(const std::string& s) {
+  static std::array<uint32_t, 256> table = [] {
+    std::array<uint32_t, 256> t{};
+    for (uint32_t i = 0; i < 256; ++i) {
+      uint32_t c = i;
+      for (int k = 0; k < 8; ++k) c = c & 1 ? 0xEDB88320u ^ (c >> 1) : c >> 1;
+      t[i] = c;
+    }
+    return t;
+  }();
+  uint32_t c = 0xFFFFFFFFu;
+  for (unsigned char ch : s) c = table[(c ^ ch) & 255] ^ (c >> 8);
+  return c ^ 0xFFFFFFFFu;
+}
+// Neversoft's name checksum: the CRC-32 of the lower-case name, not finally inverted.
+uint32_t QbKey(const std::string& name) { return Crc32(Lower(name)) ^ 0xFFFFFFFFu; }
+
+// ---------------------------------------------------------------------------------------------------------------
+// Vectors
+
+struct V3 {
+  double x = 0, y = 0, z = 0;
+  V3 operator+(const V3& o) const { return {x + o.x, y + o.y, z + o.z}; }
+  V3 operator-(const V3& o) const { return {x - o.x, y - o.y, z - o.z}; }
+  V3 operator*(double k) const { return {x * k, y * k, z * k}; }
+  V3& operator+=(const V3& o) { x += o.x; y += o.y; z += o.z; return *this; }
+};
+double Dot(const V3& a, const V3& b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+V3 Cross(const V3& a, const V3& b) { return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x}; }
+double Length(const V3& a) { return std::sqrt(Dot(a, a)); }
+V3 Normalized(const V3& a) { const double l = Length(a); return l > 1e-12 ? a * (1.0 / l) : V3{0, 0, 0}; }
+
+struct M3 {
+  double m[3][3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
+  V3 operator*(const V3& v) const {
+    return {m[0][0] * v.x + m[0][1] * v.y + m[0][2] * v.z, m[1][0] * v.x + m[1][1] * v.y + m[1][2] * v.z,
+            m[2][0] * v.x + m[2][1] * v.y + m[2][2] * v.z};
+  }
+  M3 operator*(const M3& o) const {
+    M3 r;
+    for (int i = 0; i < 3; ++i)
+      for (int j = 0; j < 3; ++j) r.m[i][j] = m[i][0] * o.m[0][j] + m[i][1] * o.m[1][j] + m[i][2] * o.m[2][j];
+    return r;
+  }
+};
+// The smallest turn taking direction a to direction b.
+M3 Turn(V3 a, V3 b) {
+  a = Normalized(a);
+  b = Normalized(b);
+  const V3 v = Cross(a, b);
+  const double c = Dot(a, b);
+  M3 r;
+  if (Length(v) < 1e-9 || c <= -1 + 1e-9) return r;
+  const double vx[3][3] = {{0, -v.z, v.y}, {v.z, 0, -v.x}, {-v.y, v.x, 0}};
+  double vx2[3][3];
+  for (int i = 0; i < 3; ++i)
+    for (int j = 0; j < 3; ++j) vx2[i][j] = vx[i][0] * vx[0][j] + vx[i][1] * vx[1][j] + vx[i][2] * vx[2][j];
+  for (int i = 0; i < 3; ++i)
+    for (int j = 0; j < 3; ++j) r.m[i][j] += vx[i][j] + vx2[i][j] / (1 + c);
+  return r;
+}
+// Turn a segment (ga to gb) onto another (ra to rb); `scale`: also stretched along its length to the other's.
+M3 SegmentFit(const V3& ga, const V3& gb, const V3& ra, const V3& rb, bool scale) {
+  const V3 gd = gb - ga, rd = rb - ra;
+  const M3 turn = Turn(gd, rd);
+  if (!scale || Length(gd) < 1e-6) return turn;
+  const V3 d = Normalized(gd);
+  const double s = Length(rd) / Length(gd);
+  M3 stretch;
+  const double dv[3] = {d.x, d.y, d.z};
+  for (int i = 0; i < 3; ++i)
+    for (int j = 0; j < 3; ++j) stretch.m[i][j] = (i == j ? 1.0 : 0.0) + (s - 1) * dv[i] * dv[j];
+  return turn * stretch;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Images
+
+struct Image {
+  int w = 0, h = 0;
+  std::vector<uint8_t> rgba;  // w * h * 4, rows top to bottom
+};
+
+void Unpack565(uint16_t v, uint8_t* c) {
+  c[0] = uint8_t(((v >> 11) & 31) * 255 / 31);
+  c[1] = uint8_t(((v >> 5) & 63) * 255 / 63);
+  c[2] = uint8_t((v & 31) * 255 / 31);
+}
+
+// A DDS file (DXT1, DXT3, DXT5, or 32-bit uncompressed), its top mip.
+Image DecodeDds(const uint8_t* d, size_t n) {
+  if (n < 128 || std::memcmp(d, "DDS ", 4) != 0) Fail("a texture is not a DDS image");
+  auto u32 = [&](size_t at) { return uint32_t(d[at]) | uint32_t(d[at + 1]) << 8 | uint32_t(d[at + 2]) << 16 | uint32_t(d[at + 3]) << 24; };
+  Image img;
+  img.h = int(u32(12));
+  img.w = int(u32(16));
+  if (img.w <= 0 || img.h <= 0 || img.w > 8192 || img.h > 8192) Fail("a texture has an odd size");
+  const uint32_t pf_flags = u32(80), fourcc = u32(84), bits = u32(88);
+  img.rgba.assign(size_t(img.w) * img.h * 4, 255);
+  const uint8_t* src = d + 128;
+  const size_t avail = n - 128;
+  int kind = 0;  // 1 DXT1, 3 DXT3, 5 DXT5, 32 uncompressed
+  if (pf_flags & 4) {
+    if (fourcc == 0x31545844) kind = 1;
+    else if (fourcc == 0x33545844) kind = 3;
+    else if (fourcc == 0x35545844) kind = 5;
+    else Fail("a texture's DDS format is not one the converter reads");
+  } else if (bits == 32) {
+    kind = 32;
+  } else {
+    Fail("a texture's DDS format is not one the converter reads");
+  }
+  if (kind == 32) {
+    const uint32_t rm = u32(92), gm = u32(96), bm = u32(100), am = u32(104);
+    if (avail < size_t(img.w) * img.h * 4) Fail("a texture ends early");
+    auto chan = [](uint32_t px, uint32_t mask) -> uint8_t {
+      if (!mask) return 255;
+      int shift = 0;
+      while (!((mask >> shift) & 1)) ++shift;
+      return uint8_t((px & mask) >> shift);
+    };
+    for (size_t i = 0; i < size_t(img.w) * img.h; ++i) {
+      const uint32_t px = uint32_t(src[i * 4]) | uint32_t(src[i * 4 + 1]) << 8 | uint32_t(src[i * 4 + 2]) << 16 |
+                          uint32_t(src[i * 4 + 3]) << 24;
+      img.rgba[i * 4] = chan(px, rm);
+      img.rgba[i * 4 + 1] = chan(px, gm);
+      img.rgba[i * 4 + 2] = chan(px, bm);
+      img.rgba[i * 4 + 3] = am ? chan(px, am) : 255;
+    }
+    return img;
+  }
+  const int bw = (img.w + 3) / 4, bh = (img.h + 3) / 4;
+  const size_t block = kind == 1 ? 8 : 16;
+  if (avail < size_t(bw) * bh * block) Fail("a texture ends early");
+  for (int by = 0; by < bh; ++by) {
+    for (int bx = 0; bx < bw; ++bx) {
+      const uint8_t* b = src + (size_t(by) * bw + bx) * block;
+      uint8_t alpha[16];
+      std::fill(alpha, alpha + 16, 255);
+      if (kind == 3) {
+        for (int i = 0; i < 16; ++i) alpha[i] = uint8_t(((b[i / 2] >> (4 * (i & 1))) & 15) * 17);
+      } else if (kind == 5) {
+        const int a0 = b[0], a1 = b[1];
+        int pal[8] = {a0, a1};
+        if (a0 > a1) for (int i = 1; i < 7; ++i) pal[i + 1] = ((7 - i) * a0 + i * a1) / 7;
+        else { for (int i = 1; i < 5; ++i) pal[i + 1] = ((5 - i) * a0 + i * a1) / 5; pal[6] = 0; pal[7] = 255; }
+        uint64_t bitsv = 0;
+        for (int i = 0; i < 6; ++i) bitsv |= uint64_t(b[2 + i]) << (8 * i);
+        for (int i = 0; i < 16; ++i) alpha[i] = uint8_t(pal[(bitsv >> (3 * i)) & 7]);
+      }
+      const uint8_t* c = kind == 1 ? b : b + 8;
+      const uint16_t c0 = uint16_t(c[0] | c[1] << 8), c1 = uint16_t(c[2] | c[3] << 8);
+      uint8_t pal[4][4];
+      Unpack565(c0, pal[0]);
+      Unpack565(c1, pal[1]);
+      pal[0][3] = pal[1][3] = 255;
+      if (c0 > c1 || kind != 1) {
+        for (int k = 0; k < 3; ++k) {
+          pal[2][k] = uint8_t((2 * pal[0][k] + pal[1][k]) / 3);
+          pal[3][k] = uint8_t((pal[0][k] + 2 * pal[1][k]) / 3);
+        }
+        pal[2][3] = pal[3][3] = 255;
+      } else {
+        for (int k = 0; k < 3; ++k) pal[2][k] = uint8_t((pal[0][k] + pal[1][k]) / 2);
+        pal[2][3] = 255;
+        pal[3][0] = pal[3][1] = pal[3][2] = 0;
+        pal[3][3] = 0;
+      }
+      const uint32_t idx = uint32_t(c[4]) | uint32_t(c[5]) << 8 | uint32_t(c[6]) << 16 | uint32_t(c[7]) << 24;
+      for (int i = 0; i < 16; ++i) {
+        const int x = bx * 4 + (i & 3), y = by * 4 + (i >> 2);
+        if (x >= img.w || y >= img.h) continue;
+        uint8_t* px = &img.rgba[(size_t(y) * img.w + x) * 4];
+        const uint8_t* q = pal[(idx >> (2 * i)) & 3];
+        px[0] = q[0]; px[1] = q[1]; px[2] = q[2];
+        px[3] = kind == 1 ? q[3] : alpha[i];
+      }
+    }
+  }
+  return img;
+}
+
+// Resampled to w x h: an area average when smaller, bilinear when larger.
+Image Resize(const Image& src, int w, int h) {
+  Image out;
+  out.w = w;
+  out.h = h;
+  out.rgba.assign(size_t(w) * h * 4, 0);
+  const double sx = double(src.w) / w, sy = double(src.h) / h;
+  for (int y = 0; y < h; ++y) {
+    for (int x = 0; x < w; ++x) {
+      double acc[4] = {0, 0, 0, 0};
+      if (sx >= 1 && sy >= 1) {
+        const int x0 = int(x * sx), x1 = std::max(x0 + 1, int((x + 1) * sx));
+        const int y0 = int(y * sy), y1 = std::max(y0 + 1, int((y + 1) * sy));
+        int count = 0;
+        for (int yy = y0; yy < std::min(y1, src.h); ++yy)
+          for (int xx = x0; xx < std::min(x1, src.w); ++xx, ++count)
+            for (int k = 0; k < 4; ++k) acc[k] += src.rgba[(size_t(yy) * src.w + xx) * 4 + k];
+        for (double& a : acc) a /= std::max(count, 1);
+      } else {
+        const double fx = std::clamp((x + 0.5) * sx - 0.5, 0.0, double(src.w - 1));
+        const double fy = std::clamp((y + 0.5) * sy - 0.5, 0.0, double(src.h - 1));
+        const int x0 = int(fx), y0 = int(fy), x1 = std::min(x0 + 1, src.w - 1), y1 = std::min(y0 + 1, src.h - 1);
+        const double ax = fx - x0, ay = fy - y0;
+        for (int k = 0; k < 4; ++k) {
+          auto at = [&](int xx, int yy) { return double(src.rgba[(size_t(yy) * src.w + xx) * 4 + k]); };
+          acc[k] = (at(x0, y0) * (1 - ax) + at(x1, y0) * ax) * (1 - ay) + (at(x0, y1) * (1 - ax) + at(x1, y1) * ax) * ay;
+        }
+      }
+      for (int k = 0; k < 4; ++k) out.rgba[(size_t(y) * w + x) * 4 + k] = uint8_t(std::clamp(acc[k] + 0.5, 0.0, 255.0));
+    }
+  }
+  return out;
+}
+
+// ---- block compression (the RB4 textures' formats) ----
+
+uint16_t Pack565(const double* c) {
+  const int r = std::clamp(int(c[0] * 31 / 255 + 0.5), 0, 31), g = std::clamp(int(c[1] * 63 / 255 + 0.5), 0, 63),
+            b = std::clamp(int(c[2] * 31 / 255 + 0.5), 0, 31);
+  return uint16_t(r << 11 | g << 5 | b);
+}
+
+// A BC1 colour block (4-colour mode) of 16 RGB pixels: the end points the box's corners along its main axis.
+void EncodeBc1(const uint8_t px[16][4], uint8_t* out) {
+  double mean[3] = {0, 0, 0};
+  for (int i = 0; i < 16; ++i) for (int k = 0; k < 3; ++k) mean[k] += px[i][k] / 16.0;
+  double cov[3][3] = {};
+  for (int i = 0; i < 16; ++i)
+    for (int a = 0; a < 3; ++a)
+      for (int b = 0; b < 3; ++b) cov[a][b] += (px[i][a] - mean[a]) * (px[i][b] - mean[b]);
+  double axis[3] = {1, 1, 1};
+  for (int it = 0; it < 8; ++it) {
+    double n[3] = {0, 0, 0};
+    for (int a = 0; a < 3; ++a) for (int b = 0; b < 3; ++b) n[a] += cov[a][b] * axis[b];
+    const double l = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+    if (l < 1e-9) break;
+    for (int a = 0; a < 3; ++a) axis[a] = n[a] / l;
+  }
+  double lo = 1e9, hi = -1e9;
+  for (int i = 0; i < 16; ++i) {
+    double t = 0;
+    for (int k = 0; k < 3; ++k) t += (px[i][k] - mean[k]) * axis[k];
+    lo = std::min(lo, t);
+    hi = std::max(hi, t);
+  }
+  double e0[3], e1[3];
+  for (int k = 0; k < 3; ++k) {
+    e0[k] = std::clamp(mean[k] + axis[k] * hi, 0.0, 255.0);
+    e1[k] = std::clamp(mean[k] + axis[k] * lo, 0.0, 255.0);
+  }
+  uint16_t c0 = Pack565(e0), c1 = Pack565(e1);
+  if (c0 < c1) std::swap(c0, c1);
+  uint8_t p0[3], p1[3];
+  Unpack565(c0, p0);
+  Unpack565(c1, p1);
+  double pal[4][3];
+  for (int k = 0; k < 3; ++k) {
+    pal[0][k] = p0[k];
+    pal[1][k] = p1[k];
+    pal[2][k] = (2.0 * p0[k] + p1[k]) / 3;
+    pal[3][k] = (p0[k] + 2.0 * p1[k]) / 3;
+  }
+  uint32_t idx = 0;
+  if (c0 != c1) {
+    for (int i = 0; i < 16; ++i) {
+      int best = 0;
+      double bd = 1e18;
+      for (int j = 0; j < 4; ++j) {
+        double d = 0;
+        for (int k = 0; k < 3; ++k) d += (px[i][k] - pal[j][k]) * (px[i][k] - pal[j][k]);
+        if (d < bd) { bd = d; best = j; }
+      }
+      idx |= uint32_t(best) << (2 * i);
+    }
+  }
+  out[0] = uint8_t(c0); out[1] = uint8_t(c0 >> 8); out[2] = uint8_t(c1); out[3] = uint8_t(c1 >> 8);
+  for (int k = 0; k < 4; ++k) out[4 + k] = uint8_t(idx >> (8 * k));
+}
+
+// A BC4 block (8-value mode) of 16 values.
+void EncodeBc4(const uint8_t v[16], uint8_t* out) {
+  int a0 = 0, a1 = 255;
+  for (int i = 0; i < 16; ++i) { a0 = std::max(a0, int(v[i])); a1 = std::min(a1, int(v[i])); }
+  double pal[8] = {double(a0), double(a1)};
+  for (int i = 1; i < 7; ++i) pal[i + 1] = ((7 - i) * a0 + i * a1) / 7.0;
+  uint64_t bits = 0;
+  if (a0 != a1) {
+    for (int i = 0; i < 16; ++i) {
+      int best = 0;
+      for (int j = 1; j < 8; ++j) if (std::abs(v[i] - pal[j]) < std::abs(v[i] - pal[best])) best = j;
+      bits |= uint64_t(best) << (3 * i);
+    }
+  }
+  out[0] = uint8_t(a0); out[1] = uint8_t(a1);
+  for (int k = 0; k < 6; ++k) out[2 + k] = uint8_t(bits >> (8 * k));
+}
+
+enum class BlockFormat { kBc1, kBc3, kBc4, kBc5 };
+
+// An image (w x h, a multiple of 4 or padded by its edge) in one of the formats.
+Bytes EncodeBlocks(const Image& img, BlockFormat format) {
+  const int bw = std::max(1, (img.w + 3) / 4), bh = std::max(1, (img.h + 3) / 4);
+  const size_t block = format == BlockFormat::kBc1 || format == BlockFormat::kBc4 ? 8 : 16;
+  Bytes out(size_t(bw) * bh * block);
+  for (int by = 0; by < bh; ++by) {
+    for (int bx = 0; bx < bw; ++bx) {
+      uint8_t px[16][4];
+      for (int i = 0; i < 16; ++i) {
+        const int x = std::min(bx * 4 + (i & 3), img.w - 1), y = std::min(by * 4 + (i >> 2), img.h - 1);
+        std::memcpy(px[i], &img.rgba[(size_t(y) * img.w + x) * 4], 4);
+      }
+      uint8_t* o = &out[(size_t(by) * bw + bx) * block];
+      uint8_t ch[16];
+      switch (format) {
+        case BlockFormat::kBc1: EncodeBc1(px, o); break;
+        case BlockFormat::kBc3:
+          for (int i = 0; i < 16; ++i) ch[i] = px[i][3];
+          EncodeBc4(ch, o);
+          EncodeBc1(px, o + 8);
+          break;
+        case BlockFormat::kBc4:
+          for (int i = 0; i < 16; ++i) ch[i] = px[i][0];
+          EncodeBc4(ch, o);
+          break;
+        case BlockFormat::kBc5:
+          for (int i = 0; i < 16; ++i) ch[i] = px[i][0];
+          EncodeBc4(ch, o);
+          for (int i = 0; i < 16; ++i) ch[i] = px[i][1];
+          EncodeBc4(ch, o + 8);
+          break;
+      }
+    }
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Rock Band 4: the archive index (main_ps4.hdr) and its arks
+
+int32_t NextKey(int32_t k) {
+  // The game's LCG (C# int arithmetic, truncating division).
+  const int32_t q = k / 0x1F31D;
+  int32_t r = int32_t(uint32_t((k - q * 0x1F31D)) * 0x41A7u - uint32_t(q) * 0xB14u);
+  if (r <= 0) r += 0x7FFFFFFF;
+  return r;
+}
+Bytes Crypt(const uint8_t* body, size_t n, int32_t seed, uint8_t x) {
+  Bytes out(n);
+  int32_t k = NextKey(seed);
+  for (size_t i = 0; i < n; ++i) {
+    out[i] = uint8_t(body[i] ^ ((uint32_t(k) ^ x) & 0xFF));
+    k = NextKey(k);
+  }
+  return out;
+}
+
+struct ArkEntry {
+  int64_t offset = 0;
+  std::string path;
+  int32_t flags = 0;
+  uint32_t size = 0;
+};
+
+struct ArkIndex {
+  fs::path folder;  // where main_ps4.hdr and its arks are
+  int32_t seed = 0;
+  uint8_t x = 0;
+  int32_t version = 0, unk = 0;
+  Bytes guid;
+  std::vector<uint32_t> sizes;
+  std::vector<std::string> names;
+  Bytes strings_blob;
+  std::vector<ArkEntry> entries;
+  Bytes tail;
+  std::unordered_map<std::string, size_t> by_path;  // the last entry of each path (a patch's copy wins)
+
+  void Read(const fs::path& hdr_path) {
+    folder = hdr_path.parent_path();
+    const Bytes h = ReadAll(hdr_path);
+    if (h.size() < 8) Fail("the game's main_ps4.hdr is too short");
+    seed = int32_t(uint32_t(h[0]) | uint32_t(h[1]) << 8 | uint32_t(h[2]) << 16 | uint32_t(h[3]) << 24);
+    x = 0;
+    Bytes p = Crypt(h.data() + 4, h.size() - 4, seed, 0);
+    if (int32_t(uint32_t(p[0]) | uint32_t(p[1]) << 8 | uint32_t(p[2]) << 16 | uint32_t(p[3]) << 24) == -11) {
+      x = 0xFF;
+      p = Crypt(h.data() + 4, h.size() - 4, seed, 0xFF);
+    }
+    Reader r(p, false);
+    version = r.I32();
+    unk = r.I32();
+    guid.assign(p.begin() + 8, p.begin() + 24);
+    r.Skip(16);
+    r.I32();  // the number of arks
+    const int32_t nsizes = r.I32();
+    if (nsizes < 0 || nsizes > 4096) Fail("the game's main_ps4.hdr is not one this reads");
+    for (int32_t i = 0; i < nsizes; ++i) sizes.push_back(r.U32());
+    const int32_t nnames = r.I32();
+    if (nnames != nsizes) Fail("the game's main_ps4.hdr is not one this reads");
+    for (int32_t i = 0; i < nnames; ++i) names.push_back(r.Str(size_t(r.I32())));
+    const size_t strings_start = r.o;
+    const int32_t ns = r.I32();
+    for (int32_t i = 0; i < ns; ++i) {
+      const int32_t c = r.I32();
+      for (int32_t j = 0; j < c; ++j) r.Skip(size_t(r.I32()));
+    }
+    strings_blob.assign(p.begin() + strings_start, p.begin() + r.o);
+    const int32_t ne = r.I32();
+    if (ne < 0 || ne > 10000000) Fail("the game's main_ps4.hdr is not one this reads");
+    entries.reserve(size_t(ne));
+    for (int32_t i = 0; i < ne; ++i) {
+      ArkEntry e;
+      e.offset = r.I64();
+      e.path = r.Str(size_t(r.I32()));
+      e.flags = r.I32();
+      e.size = r.U32();
+      by_path[e.path] = entries.size();
+      entries.push_back(std::move(e));
+    }
+    tail.assign(p.begin() + r.o, p.end());
+  }
+
+  const ArkEntry* Find(const std::string& path) const {
+    auto it = by_path.find("ps4/" + path);
+    return it == by_path.end() ? nullptr : &entries[it->second];
+  }
+  bool Has(const std::string& path) const { return Find(path) != nullptr; }
+
+  Bytes Load(const std::string& path) const {
+    const ArkEntry* e = Find(path);
+    if (!e) Fail("the game has no " + path);
+#ifdef CHARACTER_MODS_TOOL
+    if (const char* res = std::getenv("RB4_RES")) return ReadAll(fs::path(res) / path);  // extracted files
+#endif
+    int64_t off = e->offset;
+    size_t ark = 0;
+    while (ark < sizes.size() && off >= int64_t(sizes[ark])) off -= sizes[ark++];
+    if (ark >= sizes.size()) Fail("the game's index points past its archives: " + path);
+    std::ifstream f(folder / FromUtf8(names[ark]), std::ios::binary);
+    if (!f) Fail("cannot read the game's " + names[ark]);
+    f.seekg(off);
+    Bytes data(e->size);
+    if (e->size && !f.read(reinterpret_cast<char*>(data.data()), e->size)) Fail("cannot read " + path);
+    return data;
+  }
+
+  // The index again, with `files` (game paths without "ps4/") in a new ark of its own (`ark_name`), its bytes `ark`.
+  Bytes Rewritten(const std::vector<std::pair<std::string, Bytes>>& files, const std::string& ark_name,
+                  Bytes& ark) const {
+    uint64_t total = 0;
+    for (uint32_t s : sizes) total += s;
+    std::unordered_map<std::string, std::pair<int64_t, uint32_t>> place;
+    for (const auto& [path, data] : files) {
+      place["ps4/" + path] = {int64_t(total + ark.size()), uint32_t(data.size())};
+      ark.insert(ark.end(), data.begin(), data.end());
+      ark.resize((ark.size() + 15) & ~size_t(15), 0);
+    }
+    std::vector<ArkEntry> out = entries;
+    size_t hit = 0;
+    for (ArkEntry& e : out) {
+      auto it = place.find(e.path);
+      if (it == place.end()) continue;
+      e.offset = it->second.first;
+      e.size = it->second.second;
+      ++hit;
+    }
+    if (hit < place.size()) Fail("a file to replace is not in the game's index");
+    Bytes b;
+    PutU32(b, uint32_t(version));
+    PutU32(b, uint32_t(unk));
+    b.insert(b.end(), guid.begin(), guid.end());
+    PutU32(b, uint32_t(sizes.size() + 1));
+    PutU32(b, uint32_t(sizes.size() + 1));
+    for (uint32_t s : sizes) PutU32(b, s);
+    PutU32(b, uint32_t(ark.size()));
+    PutU32(b, uint32_t(names.size() + 1));
+    for (const std::string& n : names) { PutU32(b, uint32_t(n.size())); b.insert(b.end(), n.begin(), n.end()); }
+    PutU32(b, uint32_t(ark_name.size()));
+    b.insert(b.end(), ark_name.begin(), ark_name.end());
+    b.insert(b.end(), strings_blob.begin(), strings_blob.end());
+    PutU32(b, uint32_t(out.size()));
+    for (const ArkEntry& e : out) {
+      PutI64(b, e.offset);
+      PutU32(b, uint32_t(e.path.size()));
+      b.insert(b.end(), e.path.begin(), e.path.end());
+      PutU32(b, uint32_t(e.flags));
+      PutU32(b, e.size);
+    }
+    b.insert(b.end(), tail.begin(), tail.end());
+    Bytes file(4);
+    SetU32(file, 0, uint32_t(seed));
+    const Bytes enc = Crypt(b.data(), b.size(), seed, x);
+    file.insert(file.end(), enc.begin(), enc.end());
+    return file;
+  }
+};
+
+// ---------------------------------------------------------------------------------------------------------------
+// Rock Band 4: outfits, skeletons, meshes, textures
+
+// An outfit's .char_ps4, read for its names in order: the textures of each material, then the meshes drawn with it.
+struct Outfit {
+  struct Material {
+    std::vector<std::string> textures;  // game paths (".bmp_ps4" / ".png_ps4")
+    std::vector<std::string> meshes;    // game paths ("x.fbx++mesh++y_ps4")
+  };
+  std::vector<Material> materials;
+  std::string skeleton;  // game path (".skel_ps4")
+  std::vector<std::string> AllMeshes() const {
+    std::vector<std::string> all;
+    for (const Material& m : materials) all.insert(all.end(), m.meshes.begin(), m.meshes.end());
+    return all;
+  }
+};
+
+Outfit ReadOutfit(const Bytes& data) {
+  Outfit outfit;
+  std::vector<std::string> strings;
+  std::string cur;
+  for (uint8_t c : data) {
+    if (c >= 0x20 && c < 0x7f) { cur.push_back(char(c)); continue; }
+    if (cur.size() >= 5) strings.push_back(cur);
+    cur.clear();
+  }
+  if (cur.size() >= 5) strings.push_back(cur);
+  bool mesh_last = true;
+  for (const std::string& s : strings) {
+    if (s.rfind("char/", 0) != 0) continue;
+    const size_t m = s.find(".fbx::mesh::");
+    if (m != std::string::npos) {
+      if (outfit.materials.empty()) outfit.materials.emplace_back();
+      // The file's name: lower case, a sub-object's ':' as '+' ("a.fbx::mesh::b:c" -> "a.fbx++mesh++b+c_ps4").
+      std::string object = Lower(s.substr(m + 12));
+      std::replace(object.begin(), object.end(), ':', '+');
+      outfit.materials.back().meshes.push_back(Lower(s.substr(0, m)) + ".fbx++mesh++" + object + "_ps4");
+      mesh_last = true;
+    } else if (EndsWith(s, ".bmp") || EndsWith(s, ".png")) {
+      if (mesh_last) outfit.materials.emplace_back();
+      outfit.materials.back().textures.push_back(Lower(s) + "_ps4");
+      mesh_last = false;
+    } else if (EndsWith(s, ".skel")) {
+      outfit.skeleton = Lower(s) + "_ps4";
+    }
+  }
+  return outfit;
+}
+
+struct Skeleton {
+  std::vector<std::string> names;
+  std::vector<V3> joints;  // bind positions, cm
+  int Find(const std::string& name) const {
+    for (size_t i = 0; i < names.size(); ++i) if (names[i] == name) return int(i);
+    return -1;
+  }
+};
+
+Skeleton ReadRbSkeleton(const Bytes& d) {
+  Reader r(d, false);
+  r.U32();
+  r.Skip(r.U32());  // its path
+  r.U32();          // version
+  const uint32_t count = r.U32();
+  if (count > 1024) Fail("a costume's skeleton is not one this reads");
+  r.Skip(4 * size_t(count));
+  r.Skip(4 * size_t(r.U32()));
+  r.Skip(52 * size_t(r.U32()));
+  const uint32_t ninv = r.U32();
+  Skeleton s;
+  for (uint32_t i = 0; i < ninv; ++i) {
+    double m[4][3];
+    for (auto& row : m) for (double& v : row) v = r.F32();
+    // joint = -t * inverse(R) (row vectors): solve p * R = -t.
+    const double a = m[0][0], b = m[0][1], c = m[0][2], dd = m[1][0], e = m[1][1], f = m[1][2], g = m[2][0], h = m[2][1],
+                 k = m[2][2];
+    const double det = a * (e * k - f * h) - b * (dd * k - f * g) + c * (dd * h - e * g);
+    V3 p;
+    if (std::abs(det) > 1e-12) {
+      const double inv[3][3] = {{(e * k - f * h) / det, (c * h - b * k) / det, (b * f - c * e) / det},
+                                {(f * g - dd * k) / det, (a * k - c * g) / det, (c * dd - a * f) / det},
+                                {(dd * h - e * g) / det, (b * g - a * h) / det, (a * e - b * dd) / det}};
+      const double t[3] = {-m[3][0], -m[3][1], -m[3][2]};
+      p.x = t[0] * inv[0][0] + t[1] * inv[1][0] + t[2] * inv[2][0];
+      p.y = t[0] * inv[0][1] + t[1] * inv[1][1] + t[2] * inv[2][1];
+      p.z = t[0] * inv[0][2] + t[1] * inv[1][2] + t[2] * inv[2][2];
+    }
+    s.joints.push_back(p);
+  }
+  const uint32_t nnames = r.U32();
+  for (uint32_t i = 0; i < nnames; ++i) s.names.push_back(r.Str(r.U32()));
+  if (s.names.size() != s.joints.size()) Fail("a costume's skeleton is not one this reads");
+  return s;
+}
+
+constexpr size_t kMeshHeader = 8 + 20 + 5 + 12;  // magic, version, vertex type, counts, flags, three values
+constexpr size_t kMeshVertices = kMeshHeader + 16;
+
+// A mesh of the game's with nothing drawn: every vertex at one point under the floor, on one bone.
+Bytes HiddenMesh(Bytes d) {
+  if (d.size() < kMeshVertices || std::memcmp(d.data(), "HXMESH", 6) != 0) Fail("a mesh to hide is not one this reads");
+  const uint32_t nv = uint32_t(d[20]) | uint32_t(d[21]) << 8 | uint32_t(d[22]) << 16 | uint32_t(d[23]) << 24;
+  if (kMeshVertices + size_t(nv) * 64 > d.size()) Fail("a mesh to hide is not one this reads");
+  for (uint32_t i = 0; i < nv; ++i) {
+    uint8_t* v = &d[kMeshVertices + size_t(i) * 64];
+    const float pos[3] = {0.0f, -500.0f, 0.0f};
+    std::memcpy(v, pos, 12);
+    const uint16_t w[4] = {65535, 0, 0, 0};
+    std::memcpy(v + 52, w, 8);
+    std::memset(v + 60, 0, 4);
+  }
+  return d;
+}
+
+struct RbTexture {
+  Bytes raw;
+  size_t data_start = 0;                 // where the first mip's length is
+  std::vector<std::pair<int, int>> mips;
+  std::vector<size_t> sizes;
+  size_t footer_start = 0;
+  uint32_t usage = 0;                     // 0 colour, 3 normal, 4 smoothness, 6 pbr, 7 mask
+  BlockFormat Format(size_t mip) const {
+    const int w = std::max(mips[mip].first, 4), h = std::max(mips[mip].second, 4);
+    const size_t bpb = sizes[mip] / std::max<size_t>(1, size_t(w / 4) * (h / 4));
+    if (bpb == 8) return usage == 0 ? BlockFormat::kBc1 : BlockFormat::kBc4;
+    if (bpb == 16) return usage == 0 ? BlockFormat::kBc3 : BlockFormat::kBc5;
+    Fail("a costume texture is in a format this does not write");
+  }
+};
+
+RbTexture ReadRbTexture(Bytes raw) {
+  RbTexture t;
+  Reader r(raw, false);
+  r.o = 8 + 0x3c;
+  t.usage = r.U32();
+  r.o = 8 + 0x7c;
+  const uint32_t n = r.U32();
+  if (n == 0 || n > 16) Fail("a costume texture is not one this reads");
+  for (uint32_t i = 0; i < n; ++i) {
+    const int w = r.I32(), h = r.I32();
+    r.Skip(12);
+    t.mips.emplace_back(w, h);
+  }
+  r.U32();
+  t.data_start = r.o;
+  for (uint32_t i = 0; i < n; ++i) {
+    const uint32_t size = r.U32();
+    r.Skip(size);
+    t.sizes.push_back(size);
+  }
+  t.footer_start = r.o;
+  t.raw = std::move(raw);
+  for (size_t i = 0; i < n; ++i) t.Format(i);  // checks each mip's format
+  return t;
+}
+
+// The texture again with every mip made by `make(w, h)` (an image of that size, encoded in the mip's format).
+Bytes WriteRbTexture(const RbTexture& t, const std::function<Image(int, int)>& make) {
+  Bytes out(t.raw.begin(), t.raw.begin() + t.data_start);
+  for (size_t i = 0; i < t.mips.size(); ++i) {
+    const int w = t.mips[i].first, h = t.mips[i].second;
+    const Bytes enc = EncodeBlocks(make(std::max(w, 1), std::max(h, 1)), t.Format(i));
+    if (enc.size() != t.sizes[i]) Fail("a costume texture's size came out wrong");
+    PutU32(out, uint32_t(enc.size()));
+    out.insert(out.end(), enc.begin(), enc.end());
+  }
+  out.insert(out.end(), t.raw.begin() + t.footer_start, t.raw.end());
+  return out;
+}
+
+Image Solid(int w, int h, uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
+  Image img;
+  img.w = w;
+  img.h = h;
+  img.rgba.resize(size_t(w) * h * 4);
+  for (size_t i = 0; i < size_t(w) * h; ++i) {
+    img.rgba[i * 4] = r; img.rgba[i * 4 + 1] = g; img.rgba[i * 4 + 2] = b; img.rgba[i * 4 + 3] = a;
+  }
+  return img;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Guitar Hero World Tour: the rocker's bones
+
+// The bone names of the Guitar Hero rocker skeleton that have a Rock Band 4 counterpart (sides are added).
+struct BoneName {
+  const char* gh;
+  const char* rb;
+};
+constexpr BoneName kCentreBones[] = {
+    {"Control_Root", "bone_pelvis"}, {"Bone_Pelvis", "bone_pelvis"}, {"Bone_Stomach_Lower", "bone_spine1"},
+    {"Bone_Stomach_Upper", "bone_spine2"}, {"Bone_Chest", "bone_spine3"}, {"Bone_Neck", "bone_neck"},
+    {"Bone_Head", "bone_head"},
+};
+constexpr BoneName kSideBones[] = {
+    {"Collar", "clavicle"}, {"Bicep", "upperArm"}, {"Twist_Bicep_Top", "upperTwist1"},
+    {"Twist_Bicep_Mid", "upperTwist2"}, {"Forearm", "foreArm"}, {"Twist_Wrist", "foreTwist2"}, {"Palm", "hand"},
+    {"Thigh", "thigh"}, {"Twist_Thigh", "thighTwist"}, {"Knee", "knee"}, {"Ankle", "ankle"}, {"Toe", "toe"},
+    {"Split_Ass", "pelvis"},
+    {"Hand_Index_Base", "index01"}, {"Hand_Index_Mid", "index02"}, {"Hand_Index_Top", "index03"},
+    {"Hand_Middle_Base", "middlefinger01"}, {"Hand_Middle_Mid", "middlefinger02"}, {"Hand_Middle_Top", "middlefinger03"},
+    {"Hand_Ring_Base", "ringfinger01"}, {"Hand_Ring_Mid", "ringfinger02"}, {"Hand_Ring_Top", "ringfinger03"},
+    {"Hand_Pinkey_Base", "pinky01"}, {"Hand_Pinkey_Mid", "pinky02"}, {"Hand_Pinkey_Top", "pinky03"},
+    {"Hand_Thumb_Base", "thumb01"}, {"Hand_Thumb_Mid", "thumb02"}, {"Hand_Thumb_Top", "thumb03"},
+};
+// Where a Rock Band 4 bone missing from a costume's skeleton goes instead.
+constexpr BoneName kRbFallback[] = {
+    {"upperTwist1", "upperArm"}, {"upperTwist2", "upperArm"}, {"foreTwist2", "foreArm"}, {"thighTwist", "thigh"},
+    {"toe", "ankle"}, {"index01", "hand"}, {"index02", "index01"}, {"index03", "index02"},
+    {"middlefinger01", "hand"}, {"middlefinger02", "middlefinger01"}, {"middlefinger03", "middlefinger02"},
+    {"ringfinger01", "hand"}, {"ringfinger02", "ringfinger01"}, {"ringfinger03", "ringfinger02"},
+    {"pinky01", "hand"}, {"pinky02", "pinky01"}, {"pinky03", "pinky02"},
+    {"thumb01", "hand"}, {"thumb02", "thumb01"}, {"thumb03", "thumb02"},
+};
+
+struct GhSkeleton {
+  std::vector<uint32_t> keys;     // name checksums
+  std::vector<int> parents;       // -1: root
+  std::vector<V3> joints;         // bind positions, cm (Guitar Hero axes are Rock Band 4's)
+  std::unordered_map<uint32_t, int> by_key;
+  int Find(const std::string& name) const {
+    auto it = by_key.find(QbKey(name));
+    return it == by_key.end() ? -1 : it->second;
+  }
+};
+
+GhSkeleton ReadGhSkeleton(const Bytes& d) {
+  Reader r(d, true);
+  const uint32_t count = r.U16At(6);
+  if (count == 0 || count > 512) Fail("the mod's skeleton is not one this reads");
+  uint32_t offs[8];
+  for (int i = 0; i < 8; ++i) offs[i] = r.U32At(16 + 4 * size_t(i));
+  GhSkeleton s;
+  for (uint32_t i = 0; i < count; ++i) {
+    s.keys.push_back(r.U32At(offs[0] + 4 * size_t(i)));
+    s.by_key[s.keys.back()] = int(i);
+  }
+  for (uint32_t i = 0; i < count; ++i) {
+    const uint32_t parent = r.U32At(offs[1] + 4 * size_t(i));
+    auto it = s.by_key.find(parent);
+    s.parents.push_back(parent == 0 || it == s.by_key.end() || it->second == int(i) ? -1 : it->second);
+  }
+  for (uint32_t i = 0; i < count; ++i) {
+    // The bind matrix (4x4, row vectors); the joint is its inverse's translation row.
+    double m[4][4];
+    for (int a = 0; a < 4; ++a)
+      for (int b = 0; b < 4; ++b) m[a][b] = r.F32At(offs[5] + 64 * size_t(i) + 4 * size_t(a * 4 + b));
+    // Rigid: inverse = [R^T, -t R^T].
+    const double t[3] = {m[3][0], m[3][1], m[3][2]};
+    V3 p;
+    p.x = -(t[0] * m[0][0] + t[1] * m[0][1] + t[2] * m[0][2]);
+    p.y = -(t[0] * m[1][0] + t[1] * m[1][1] + t[2] * m[1][2]);
+    p.z = -(t[0] * m[2][0] + t[1] * m[2][1] + t[2] * m[2][2]);
+    s.joints.push_back(p * 100.0);
+  }
+  return s;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Guitar Hero World Tour: the PC scene (.skin.xen) and texture dictionary (.tex.xen)
+
+struct GhVertex {
+  V3 pos, normal;  // cm, Rock Band 4 axes
+  double u = 0, v = 0;
+  double w[3] = {1, 0, 0};
+  uint8_t bones[3] = {0, 0, 0};
+};
+struct GhMesh {
+  std::vector<uint32_t> samples;  // its material's textures (checksums), in order
+  uint32_t texture = 0;           // the diffuse one (0: none found), chosen once the textures are read
+  std::vector<GhVertex> vertices;
+  std::vector<std::array<uint32_t, 3>> triangles;
+};
+
+std::vector<GhMesh> ReadGhScene(const Bytes& d) {
+  if (d.size() < 64 || d[4] != 0xFA || d[5] != 0xAA) Fail("a model of the mod is compressed or not a PC model");
+  Reader r(d, true);
+  r.o = 32;
+  // Materials: their texture samples (the diffuse map among them, chosen later).
+  const size_t mats_start = r.o;
+  const uint8_t mat_version = r.U8();
+  r.U8();
+  const uint16_t mat_count = r.U16();
+  const uint32_t mats_size = r.U32();
+  r.Skip(8);
+  std::unordered_map<uint32_t, std::vector<uint32_t>> samples;
+  if (mat_version > 3) {
+    for (uint16_t i = 0; i < mat_count; ++i) {
+      const size_t start = r.o;
+      const uint32_t checksum = r.U32();
+      r.U32();
+      r.Skip(104);
+      r.U32();  // template
+      r.U32();
+      r.U32(); r.U32(); r.U32(); r.U32();  // vertex and pixel shader properties
+      const uint32_t tex_count = r.U32();
+      const uint32_t tex_start = r.U32();
+      r.U32();
+      const uint32_t size = r.U32();
+      if (size < 16 || start + size > d.size()) Fail("a model's material is not one this reads");
+      for (uint32_t t = 0; t < std::min<uint32_t>(tex_count, 16); ++t)
+        samples[checksum].push_back(r.U32At(start + tex_start + 4 * size_t(t)));
+      r.o = start + size;
+    }
+  }
+  r.o = mats_start + mats_size;
+  if (r.U32() == 0xBABEFACE) r.Skip(r.U32());
+  else r.o = (mats_start + mats_size + 127) & ~size_t(127);
+  // The scene.
+  const size_t scene = r.o;
+  r.Skip(48 + 4 + 8 + 4 + 4 + 4);
+  r.U32();  // mesh indices
+  r.U32();  // sMesh count
+  r.U32();
+  r.Skip(16 + 8);
+  const uint32_t sector_count = r.U32();
+  const uint32_t off_sector = r.U32();
+  const uint32_t off_geom = r.U32();
+  r.U32();
+  r.U32();
+  const uint32_t off_smesh = r.U32();
+  if (sector_count > 100000) Fail("a model is not one this reads");
+  std::vector<uint32_t> sector_flags;
+  for (uint32_t i = 0; i < sector_count; ++i) sector_flags.push_back(r.U32At(scene + off_sector + 96 * size_t(i) + 8));
+  std::vector<GhMesh> meshes;
+  size_t geom = scene + off_geom;
+  for (uint32_t s = 0; s < sector_count; ++s) {
+    if (sector_flags[s] & 0x20) continue;
+    const uint32_t first = r.U32At(geom + 4 + 8 + 4 + 32 + 24);
+    const int32_t count = int32_t(r.U32At(geom + 4 + 8 + 4 + 32 + 24 + 4));
+    geom += 96;
+    for (int32_t k = 0; k < count; ++k) {
+      Reader m(d, true);
+      m.o = scene + off_smesh + 112 * (size_t(first) + size_t(k));
+      m.Skip(16);
+      const size_t off_uvs = scene + m.U32();
+      m.Skip(8);
+      m.U32();  // UV length
+      m.U32();
+      const uint32_t flags = m.U32();
+      m.U8(); m.U8(); m.U8();
+      const uint8_t stride = m.U8();
+      m.Skip(8);
+      const uint32_t material = m.U32();
+      m.Skip(12);
+      const uint16_t face_count = m.U16();
+      const uint16_t vertex_count = m.U16();
+      m.Skip(8);
+      m.U32();
+      m.U32();
+      const size_t off_faces = scene + m.U32();
+      const int32_t starter = m.I32();
+      m.U32();
+      const uint32_t face_type = m.U32();
+      if (!(flags & (1u << 7)) || starter < 0) continue;  // not skinned: no bones to follow
+      GhMesh mesh;
+      if (auto it = samples.find(material); it != samples.end()) mesh.samples = it->second;
+      // Weighted vertices: pieces of 1, 2 or 3 bones each.
+      Reader v(d, true);
+      v.o = scene + size_t(starter) + 16;
+      v.U32();
+      const uint32_t pieces = v.U32() + v.U32() + v.U32();
+      for (uint32_t p = 0; p < pieces && mesh.vertices.size() < vertex_count; ++p) {
+        const uint32_t n = v.U32();
+        uint8_t bones[4] = {v.U8(), v.U8(), v.U8(), v.U8()};
+        v.Skip(8);
+        for (uint32_t i = 0; i < n; ++i) {
+          float x[3][4];
+          for (auto& row : x) for (float& f : row) f = v.F32();
+          const float wu = v.F32(), wv = v.F32();
+          GhVertex gv;
+          gv.pos = V3{x[0][0], x[1][0], x[2][0]} * 100.0;
+          gv.normal = Normalized(V3{x[0][1], x[1][1], x[2][1]});
+          gv.w[0] = wu;
+          gv.w[1] = wv;
+          gv.w[2] = 1.0 - wu - wv;
+          double sum = 0;
+          for (double& w : gv.w) { w = std::max(w, 0.0); sum += w; }
+          for (double& w : gv.w) w = sum > 1e-9 ? w / sum : 1.0 / 3;
+          std::copy(bones, bones + 3, gv.bones);
+          mesh.vertices.push_back(gv);
+        }
+      }
+      if (mesh.vertices.size() != vertex_count) Fail("a model's vertices are not as its header says");
+      // UVs: the first set, in each vertex's UV record.
+      const bool compressed = (flags & ((1u << 16) | (1u << 18) | (1u << 20) | (1u << 22))) != 0;
+      const bool color = (flags & (1u << 4)) != 0, post = (flags & (1u << 14)) != 0;
+      for (uint16_t i = 0; i < vertex_count; ++i) {
+        size_t at = off_uvs + 32 + size_t(stride) * i;
+        if (color) at += 4;
+        if (post) at += 4;
+        if (compressed) {
+          mesh.vertices[i].u = Half(r.U16At(at));
+          mesh.vertices[i].v = Half(r.U16At(at + 2));
+        } else {
+          mesh.vertices[i].u = r.F32At(at);
+          mesh.vertices[i].v = r.F32At(at + 4);
+        }
+      }
+      // Faces.
+      Reader f(d, true);
+      f.o = off_faces + 32;
+      std::vector<uint16_t> idx(face_count);
+      for (uint16_t& i : idx) i = f.U16();
+      auto add = [&](uint32_t a, uint32_t b, uint32_t c) {
+        if (a == b || b == c || a == c) return;
+        if (a >= vertex_count || b >= vertex_count || c >= vertex_count) Fail("a model's faces are not as its header says");
+        mesh.triangles.push_back({a, b, c});
+      };
+      if (face_type == 6) {
+        std::vector<uint16_t> strip;
+        auto flush = [&] {
+          for (size_t j = 2; j < strip.size(); ++j) {
+            if (j % 2 == 0) add(strip[j - 2], strip[j - 1], strip[j]);
+            else add(strip[j - 2], strip[j], strip[j - 1]);
+          }
+          strip.clear();
+        };
+        for (uint16_t i : idx) {
+          if (i == 0x7FFF) flush();
+          else strip.push_back(i);
+        }
+        flush();
+      } else if (face_type == 4) {
+        for (size_t j = 0; j + 2 < idx.size(); j += 3) add(idx[j], idx[j + 1], idx[j + 2]);
+      } else if (face_type == 13) {
+        for (size_t j = 0; j + 3 < idx.size(); j += 4) {
+          add(idx[j], idx[j + 1], idx[j + 2]);
+          add(idx[j], idx[j + 2], idx[j + 3]);
+        }
+      } else {
+        Fail("a model's faces are of a kind this does not read");
+      }
+      meshes.push_back(std::move(mesh));
+    }
+  }
+  return meshes;
+}
+
+// The texture dictionary's images, by name checksum.
+std::map<uint32_t, Image> ReadGhTextures(const Bytes& d) {
+  std::map<uint32_t, Image> out;
+  if (d.size() < 28 || d[0] != 0xFA || d[1] != 0xCE) Fail("a texture file of the mod is compressed or not a PC one");
+  Reader r(d, true);
+  const uint16_t count = r.U16At(6);
+  r.o = r.U32At(8);
+  for (uint16_t i = 0; i < count; ++i) {
+    const size_t start = r.o;
+    const uint8_t version = r.U8();
+    const uint8_t header = r.U8();
+    if (version != 10 || header < 40) Fail("a texture file of the mod is not a PC one");
+    r.U8();
+    r.U8();
+    const uint32_t key = r.U32();
+    r.o = start + 28;
+    const uint32_t off = r.U32(), size = r.U32();
+    r.o = start + header;
+    if (off + uint64_t(size) > d.size()) Fail("a texture file of the mod ends early");
+    if (size >= 4 && std::memcmp(&d[off], "DDS ", 4) == 0) {
+      out[key] = DecodeDds(&d[off], size);
+    } else if (size >= 8 && std::memcmp(&d[off], "\x89PNG", 4) == 0) {
+      int w = 0, h = 0, n = 0;
+      stbi_uc* px = stbi_load_from_memory(&d[off], int(size), &w, &h, &n, 4);
+      if (!px) Fail("a PNG texture of the mod could not be read");
+      Image img;
+      img.w = w;
+      img.h = h;
+      img.rgba.assign(px, px + size_t(w) * h * 4);
+      stbi_image_free(px);
+      out[key] = std::move(img);
+    }
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// character.ini
+
+struct Ini {
+  std::map<std::string, std::vector<std::string>> values;  // "section.key" (lower case) -> its values in order
+  std::string Get(const std::string& key) const {
+    auto it = values.find(key);
+    return it == values.end() || it->second.empty() ? std::string() : it->second.front();
+  }
+};
+Ini ReadIni(const fs::path& path) {
+  Ini ini;
+  std::ifstream f(path, std::ios::binary);
+  std::string line, section;
+  while (std::getline(f, line)) {
+    while (!line.empty() && (line.back() == '\r' || line.back() == ' ' || line.back() == '\t')) line.pop_back();
+    size_t s = 0;
+    while (s < line.size() && (line[s] == ' ' || line[s] == '\t' || uint8_t(line[s]) >= 0xEF)) ++s;
+    line = line.substr(s);
+    if (line.empty() || line[0] == ';' || line[0] == '#') continue;
+    if (line[0] == '[') { section = Lower(line.substr(1, line.find(']') - 1)); continue; }
+    const size_t eq = line.find('=');
+    if (eq == std::string::npos) continue;
+    std::string key = Lower(line.substr(0, eq)), value = line.substr(eq + 1);
+    while (!key.empty() && key.back() == ' ') key.pop_back();
+    while (!value.empty() && value.front() == ' ') value.erase(value.begin());
+    ini.values[section + "." + key].push_back(value);
+  }
+  return ini;
+}
+
+// The file in `root` (any depth) whose name is `name`, case ignored.
+fs::path FindFile(const fs::path& root, const std::string& name) {
+  std::error_code ec;
+  const std::string want = Lower(name);
+  for (auto it = fs::recursive_directory_iterator(root, ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
+    if (it->is_regular_file(ec) && Lower(Utf8(it->path().filename())) == want) return it->path();
+  }
+  return {};
+}
+
+// The mod's models (Mesh= lines, else every .skin.xen) and skeleton (Skeleton=, else the one not for drums).
+struct ModFiles {
+  fs::path ini;
+  std::vector<fs::path> skins;
+  fs::path skeleton;
+};
+ModFiles FindModFiles(const fs::path& folder) {
+  ModFiles m;
+  m.ini = FindFile(folder, "character.ini");
+  if (m.ini.empty()) Fail("no character.ini");
+  const Ini ini = ReadIni(m.ini);
+  auto it = ini.values.find("characterinfo.mesh");
+  if (it != ini.values.end()) {
+    for (const std::string& mesh : it->second) {
+      std::string name = mesh.substr(mesh.find_last_of("/\\") == std::string::npos ? 0 : mesh.find_last_of("/\\") + 1);
+      const fs::path p = FindFile(folder, name + ".xen");
+      if (p.empty()) Fail("the model " + name + " is missing");
+      m.skins.push_back(p);
+    }
+  }
+  if (m.skins.empty()) {
+    std::error_code ec;
+    for (auto e = fs::recursive_directory_iterator(folder, ec); !ec && e != fs::recursive_directory_iterator(); e.increment(ec))
+      if (EndsWith(Lower(Utf8(e->path().filename())), ".skin.xen")) m.skins.push_back(e->path());
+    std::sort(m.skins.begin(), m.skins.end());
+  }
+  if (m.skins.empty()) Fail("no .skin.xen model");
+  const std::string skel = ini.Get("characterinfo.skeleton");
+  if (!skel.empty()) m.skeleton = FindFile(folder, skel + ".ske.xen");
+  if (m.skeleton.empty()) {
+    std::error_code ec;
+    for (auto e = fs::recursive_directory_iterator(folder, ec); !ec && e != fs::recursive_directory_iterator(); e.increment(ec)) {
+      const std::string n = Lower(Utf8(e->path().filename()));
+      if (EndsWith(n, ".ske.xen") && n.find("drummer") == std::string::npos) { m.skeleton = e->path(); break; }
+    }
+  }
+  if (m.skeleton.empty()) Fail("no .ske.xen skeleton (mods using the game's own skeleton cannot be fitted)");
+  return m;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Costumes
+
+// The costumes characters take, in the order given out: none worn by the game's ready-made characters.
+// Each gender's own first (the two genders' versions of a costume often share a colour map), then the shared ones.
+constexpr const char* kFemaleCostumes[] = {
+    "glam_glittertard", "costume_halfandhalf", "punk_overalls", "punk_furflannel", "bodysuit_leather",
+    "costume_masseffect", "costume_neonwarrior", "costume_metalpope", "costume_cosmonaut",
+};
+constexpr const char* kMaleCostumes[] = {
+    "costume_neonwarrior", "costume_metalpope", "costume_cosmonaut", "costume_archer", "bodysuit_leather",
+    "costume_masseffect", "glam_glittertard", "costume_halfandhalf", "punk_overalls", "punk_furflannel",
+};
+// The head and hair no ready-made character uses, hidden for custom characters of that gender.
+constexpr const char* kFemaleHidden[] = {"char/musician/outfit/head/female/head_06/head_06.char_ps4",
+                                         "char/musician/outfit/hair/female/hair_messyshort/hair_messyshort.char_ps4"};
+constexpr const char* kMaleHidden[] = {"char/musician/outfit/head/male/head_07/head_07.char_ps4",
+                                       "char/musician/outfit/hair/male/hair_messyshort/hair_messyshort.char_ps4"};
+
+std::string OutfitPath(bool male, const std::string& costume) {
+  return std::string("char/musician/outfit/costume/") + (male ? "male/" : "female/") + costume + "/" + costume + ".char_ps4";
+}
+
+// What a costume becomes: its model (`mesh`), its colour map and the other textures of that material, its skeleton,
+// and its other meshes to hide.
+struct CostumePlan {
+  std::string mesh;
+  std::string color;
+  std::vector<std::string> textures;  // the material's others
+  std::vector<std::string> hidden;
+  std::string skeleton;
+  std::set<std::string> Files() const {
+    std::set<std::string> f(hidden.begin(), hidden.end());
+    f.insert(mesh);
+    f.insert(color);
+    f.insert(textures.begin(), textures.end());
+    return f;
+  }
+};
+
+bool IsColor(const std::string& tex) {
+  const std::string l = Lower(tex);
+  return l.find("_color.") != std::string::npos || l.find("_basecolor.") != std::string::npos ||
+         l.find("_diff.") != std::string::npos;
+}
+
+std::optional<CostumePlan> PlanCostume(const ArkIndex& index, bool male, const std::string& costume) {
+  const std::string outfit_path = OutfitPath(male, costume);
+  if (!index.Has(outfit_path)) return std::nullopt;
+  const Outfit outfit = ReadOutfit(index.Load(outfit_path));
+  if (outfit.skeleton.empty() || !index.Has(outfit.skeleton)) return std::nullopt;
+  // The material drawn with the biggest colour map of the costume's own (not the body's skin).
+  const Outfit::Material* main = nullptr;
+  std::string main_color;
+  uint64_t best = 0;
+  for (const Outfit::Material& m : outfit.materials) {
+    if (m.meshes.empty()) continue;
+    for (const std::string& t : m.textures) {
+      if (t.find("/outfit/skin/") != std::string::npos || !IsColor(t) || !index.Has(t)) continue;
+      const ArkEntry* e = index.Find(t);
+      if (e->size > best) { best = e->size; main = &m; main_color = t; }
+    }
+  }
+  if (!main) return std::nullopt;
+  CostumePlan plan;
+  plan.skeleton = outfit.skeleton;
+  plan.color = main_color;
+  plan.mesh = main->meshes.front();
+  for (const std::string& mesh : main->meshes) {
+    const std::string own = "++mesh++" + costume + "_ps4";
+    if (EndsWith(mesh, own)) plan.mesh = mesh;
+  }
+  for (const std::string& t : main->textures)
+    if (t != main_color && t.find("/outfit/skin/") == std::string::npos && index.Has(t)) plan.textures.push_back(t);
+  for (const std::string& mesh : outfit.AllMeshes())
+    if (mesh != plan.mesh && index.Has(mesh)) plan.hidden.push_back(mesh);
+  if (!index.Has(plan.mesh)) return std::nullopt;
+  return plan;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// One character, built into its costume's files
+
+struct Fit {
+  M3 a;
+  V3 from, to;  // a vertex p goes to a * (p - from) + to
+};
+
+void BuildCharacter(const ArkIndex& index, const fs::path& folder, bool male, const CostumePlan& plan,
+                    std::vector<std::pair<std::string, Bytes>>& files) {
+  const ModFiles mod = FindModFiles(folder);
+  const GhSkeleton gh = ReadGhSkeleton(ReadAll(mod.skeleton));
+  const Skeleton rb = ReadRbSkeleton(index.Load(plan.skeleton));
+
+  // The Rock Band 4 bone (an index of the costume's skeleton) of a Rock Band 4 name, through the fallbacks.
+  auto rb_bone = [&](std::string name) {
+    for (int guard = 0; guard < 8; ++guard) {
+      const int i = rb.Find(name);
+      if (i >= 0) return i;
+      std::string next;
+      const bool sided = name.size() > 7 && name[6] == '-' && (name[5] == 'L' || name[5] == 'R');
+      const std::string base = sided ? name.substr(7) : name.substr(5);
+      for (const BoneName& f : kRbFallback) if (base == f.gh) next = sided ? name.substr(0, 7) + f.rb : "bone_" + std::string(f.rb);
+      if (next.empty()) break;
+      name = next;
+    }
+    Fail("the costume's skeleton has no " + name);
+  };
+  // Each Guitar Hero bone's Rock Band 4 name (empty: none of its own).
+  std::vector<std::string> rb_name(gh.keys.size());
+  for (const BoneName& b : kCentreBones) { const int i = gh.Find(b.gh); if (i >= 0) rb_name[i] = b.rb; }
+  for (const char* side : {"L", "R"}) {
+    for (const BoneName& b : kSideBones) {
+      const int i = gh.Find(std::string("Bone_") + b.gh + "_" + side);
+      if (i < 0) continue;
+      rb_name[i] = std::string(b.rb) == "pelvis" ? "bone_pelvis" : std::string("bone_") + side + "-" + b.rb;
+    }
+  }
+  // Bones without one go with their nearest ancestor that has one.
+  std::vector<int> owner(gh.keys.size(), -1);  // the Guitar Hero bone whose Rock Band 4 bone it follows
+  for (size_t i = 0; i < gh.keys.size(); ++i) {
+    int j = int(i);
+    for (int guard = 0; j >= 0 && rb_name[j].empty() && guard < 512; ++guard) j = gh.parents[j];
+    owner[i] = j >= 0 && !rb_name[j].empty() ? j : gh.Find("Bone_Pelvis");
+    if (owner[i] < 0) Fail("the mod's skeleton has no pelvis");
+  }
+  std::vector<int> target(gh.keys.size());
+  for (size_t i = 0; i < gh.keys.size(); ++i) target[i] = rb_bone(rb_name[owner[i]]);
+  // The Guitar Hero joint standing for each Rock Band 4 bone: the first bone mapped to it.
+  std::map<int, int> counterpart;
+  for (size_t i = 0; i < gh.keys.size(); ++i) {
+    if (int(i) != owner[i]) continue;
+    if (!counterpart.count(target[i]) && gh.Find("Control_Root") != int(i)) counterpart[target[i]] = int(i);
+  }
+  for (size_t i = 0; i < gh.keys.size(); ++i)
+    if (!counterpart.count(target[i])) counterpart[target[i]] = owner[i];
+
+  // Each bone's fit: by default moved by its joint's gap; legs, arms, hands and fingers turned onto Rock Band 4's.
+  std::vector<Fit> fit(gh.keys.size());
+  for (size_t i = 0; i < gh.keys.size(); ++i) {
+    fit[i].from = gh.joints[counterpart[target[i]]];
+    fit[i].to = rb.joints[target[i]];
+  }
+  auto ghj = [&](const std::string& n) -> const V3* { const int i = gh.Find(n); return i >= 0 ? &gh.joints[i] : nullptr; };
+  auto rbj = [&](const std::string& n) { return rb.joints[rb_bone(n)]; };
+  auto set = [&](const std::string& n, const M3& a, const V3& from, const V3& to) {
+    const int i = gh.Find(n);
+    if (i < 0) return;
+    fit[i].a = a;
+    fit[i].from = from;
+    fit[i].to = to;
+  };
+  for (const std::string s : {"L", "R"}) {
+    const std::string rs = "bone_" + s + "-";
+    const V3 *thigh = ghj("Bone_Thigh_" + s), *knee = ghj("Bone_Knee_" + s), *ankle = ghj("Bone_Ankle_" + s),
+             *toe = ghj("Bone_Toe_" + s);
+    if (thigh && knee && ankle && toe) {
+      const M3 th = SegmentFit(*thigh, *knee, rbj(rs + "thigh"), rbj(rs + "knee"), true);
+      const M3 sh = SegmentFit(*knee, *ankle, rbj(rs + "knee"), rbj(rs + "ankle"), true);
+      const M3 ft = SegmentFit(*ankle, *toe, rbj(rs + "ankle"), rbj(rs + "toe"), false);
+      set("Bone_Thigh_" + s, th, *thigh, rbj(rs + "thigh"));
+      set("Bone_Twist_Thigh_" + s, th, *thigh, rbj(rs + "thigh"));
+      set("Bone_Knee_" + s, sh, *knee, rbj(rs + "knee"));
+      set("Bone_Ankle_" + s, ft, *ankle, rbj(rs + "ankle"));
+      set("Bone_Toe_" + s, ft, *ankle, rbj(rs + "ankle"));
+    }
+    const V3 *collar = ghj("Bone_Collar_" + s), *bicep = ghj("Bone_Bicep_" + s), *forearm = ghj("Bone_Forearm_" + s),
+             *palm = ghj("Bone_Palm_" + s), *middle = ghj("Bone_Hand_Middle_Base_" + s);
+    if (collar && bicep && forearm && palm) {
+      // The collarbone turned only, fixed at the shoulder: lengths differ much between games.
+      const M3 cl = SegmentFit(*collar, *bicep, rbj(rs + "clavicle"), rbj(rs + "upperArm"), false);
+      const M3 ua = SegmentFit(*bicep, *forearm, rbj(rs + "upperArm"), rbj(rs + "foreArm"), true);
+      const M3 fa = SegmentFit(*forearm, *palm, rbj(rs + "foreArm"), rbj(rs + "hand"), true);
+      set("Bone_Collar_" + s, cl, *bicep, rbj(rs + "upperArm"));
+      for (const char* n : {"Bicep", "Twist_Bicep_Top", "Twist_Bicep_Mid"})
+        set(std::string("Bone_") + n + "_" + s, ua, *bicep, rbj(rs + "upperArm"));
+      for (const char* n : {"Forearm", "Twist_Wrist"}) set(std::string("Bone_") + n + "_" + s, fa, *forearm, rbj(rs + "foreArm"));
+      if (middle) {
+        const M3 hd = SegmentFit(*palm, *middle, rbj(rs + "hand"), rbj(rs + "middlefinger01"), false);
+        set("Bone_Palm_" + s, hd, *palm, rbj(rs + "hand"));
+      }
+      const std::pair<const char*, const char*> fingers[] = {
+          {"Index", "index"}, {"Middle", "middlefinger"}, {"Ring", "ringfinger"}, {"Pinkey", "pinky"}, {"Thumb", "thumb"}};
+      for (const auto& [gf, rf] : fingers) {
+        const std::string g = std::string("Bone_Hand_") + gf + "_";
+        const V3 *b0 = ghj(g + "Base_" + s), *b1 = ghj(g + "Mid_" + s), *b2 = ghj(g + "Top_" + s);
+        if (!b0 || !b1 || !b2) continue;
+        const V3 r0 = rbj(rs + rf + "01"), r1 = rbj(rs + rf + "02"), r2 = rbj(rs + rf + "03");
+        set(g + "Base_" + s, SegmentFit(*b0, *b1, r0, r1, true), *b0, r0);
+        set(g + "Mid_" + s, SegmentFit(*b1, *b2, r1, r2, true), *b1, r1);
+        set(g + "Top_" + s, SegmentFit(*b1, *b2, r1, r2, false), *b2, r2);
+      }
+    }
+  }
+
+  // The mod's models and textures.
+  std::vector<GhMesh> meshes;
+  std::map<uint32_t, Image> textures;
+  for (const fs::path& skin : mod.skins) {
+    std::vector<GhMesh> m = ReadGhScene(ReadAll(skin));
+    meshes.insert(meshes.end(), std::make_move_iterator(m.begin()), std::make_move_iterator(m.end()));
+    std::string tex_name = Utf8(skin.filename());
+    tex_name = tex_name.substr(0, tex_name.size() - std::string(".skin.xen").size()) + ".tex.xen";
+    const fs::path tex = FindFile(folder, tex_name);
+    if (!tex.empty()) for (auto& [k, img] : ReadGhTextures(ReadAll(tex))) textures.emplace(k, std::move(img));
+  }
+  if (meshes.empty()) Fail("the mod's models have no skinned mesh");
+  // Each mesh's diffuse map: its material's first texture that is not a normal map (mostly blue, red and green
+  // about half).
+  auto normal_map = [](const Image& img) {
+    double sum[3] = {0, 0, 0};
+    const size_t n = size_t(img.w) * img.h, step = std::max<size_t>(1, n / 4096);
+    size_t count = 0;
+    for (size_t i = 0; i < n; i += step, ++count) for (int k = 0; k < 3; ++k) sum[k] += img.rgba[i * 4 + k];
+    for (double& v : sum) v /= std::max<size_t>(count, 1);
+    return sum[2] > 190 && std::abs(sum[0] - 128) < 40 && std::abs(sum[1] - 128) < 40;
+  };
+  for (GhMesh& m : meshes) {
+    for (uint32_t key : m.samples) {
+      auto it = textures.find(key);
+      if (it == textures.end()) continue;
+      if (!m.texture) m.texture = key;  // the first found, if all look like normal maps
+      if (!normal_map(it->second)) { m.texture = key; break; }
+    }
+  }
+  // The textures used, in one colour map: one column of rows (four or fewer), else two columns.
+  std::vector<uint32_t> used;
+  for (const GhMesh& m : meshes)
+    if (textures.count(m.texture) && std::find(used.begin(), used.end(), m.texture) == used.end()) used.push_back(m.texture);
+  const int cols = used.size() <= 4 ? 1 : 2;
+  const int rows = std::max<int>(1, int((used.size() + cols - 1) / cols));
+  std::map<uint32_t, std::array<double, 4>> cell;  // x0, y0, w, h of the map
+  for (size_t i = 0; i < used.size(); ++i)
+    cell[used[i]] = {double(i % cols) / cols, double(i / cols) / rows, 1.0 / cols, 1.0 / rows};
+
+  // Vertices fitted, in Rock Band 4's form.
+  std::vector<V3> P, N;
+  std::vector<std::array<double, 2>> UV;
+  std::vector<std::array<double, 3>> W;
+  std::vector<std::array<int, 3>> B;
+  std::vector<std::array<uint32_t, 3>> T;
+  for (const GhMesh& m : meshes) {
+    const uint32_t base = uint32_t(P.size());
+    auto c = cell.find(m.texture);
+    for (const GhVertex& v : m.vertices) {
+      V3 p, n;
+      std::array<int, 3> b{};
+      for (int k = 0; k < 3; ++k) {
+        const int gi = std::min<int>(v.bones[k], int(gh.keys.size()) - 1);
+        const Fit& f = fit[gi];
+        p += (f.a * (v.pos - f.from) + f.to) * v.w[k];
+        n += (f.a * v.normal) * v.w[k];
+        b[k] = target[gi];
+      }
+      P.push_back(p);
+      N.push_back(Normalized(n));
+      double u = v.u, vv = v.v;
+      if (c != cell.end()) {
+        if (cols > 1) u = std::clamp(u, 0.0, 1.0);
+        u = c->second[0] + u * c->second[2];
+        vv = c->second[1] + std::clamp(vv, 0.0, 1.0) * c->second[3];
+      } else {
+        u = 0;
+        vv = 0;
+      }
+      UV.push_back({u, vv});
+      W.push_back({v.w[0], v.w[1], v.w[2]});
+      B.push_back(b);
+    }
+    for (const auto& t : m.triangles) T.push_back({t[0] + base, t[1] + base, t[2] + base});
+  }
+  // Wound counter-clockwise outward as Rock Band 4 draws: a whole model turned when most of its faces are not.
+  size_t against = 0;
+  for (const auto& t : T) {
+    const V3 fn = Cross(P[t[1]] - P[t[0]], P[t[2]] - P[t[0]]);
+    if (Dot(fn, N[t[0]] + N[t[1]] + N[t[2]]) < 0) ++against;
+  }
+  if (against * 2 > T.size()) for (auto& t : T) std::swap(t[1], t[2]);
+  if (P.size() > 0xFFFFFF || T.empty()) Fail("the mod's model is empty or too big");
+
+  // The mesh: the costume's header, these vertices and faces.
+  const Bytes tmpl = index.Load(plan.mesh);
+  if (tmpl.size() < kMeshVertices || std::memcmp(tmpl.data(), "HXMESH", 6) != 0) Fail("the costume's mesh is not one this reads");
+  Bytes mesh(tmpl.begin(), tmpl.begin() + kMeshHeader);
+  SetU32(mesh, 20, uint32_t(P.size()));
+  SetU32(mesh, 24, uint32_t(T.size()));
+  V3 lo{1e9, 1e9, 1e9}, hi{-1e9, -1e9, -1e9};
+  for (const V3& p : P) {
+    lo = {std::min(lo.x, p.x), std::min(lo.y, p.y), std::min(lo.z, p.z)};
+    hi = {std::max(hi.x, p.x), std::max(hi.y, p.y), std::max(hi.z, p.z)};
+  }
+  const V3 centre = (lo + hi) * 0.5;
+  double radius = 0;
+  for (const V3& p : P) radius = std::max(radius, Length(p - centre));
+  PutF32(mesh, float(centre.x)); PutF32(mesh, float(centre.y)); PutF32(mesh, float(centre.z)); PutF32(mesh, float(radius));
+  for (size_t i = 0; i < P.size(); ++i) {
+    uint8_t rec[64] = {};
+    const float pos[3] = {float(P[i].x), float(P[i].y), float(P[i].z)};
+    std::memcpy(rec, pos, 12);
+    const V3 n = N[i];
+    V3 tan = Normalized(Cross(n, std::abs(n.y) < 0.9 ? V3{0, 1, 0} : V3{1, 0, 0}));
+    const V3 bit = Cross(n, tan) * -1.0;
+    const V3 vecs[3] = {n, tan, bit};
+    for (int k = 0; k < 3; ++k) {
+      const int16_t s[4] = {int16_t(std::lround(std::clamp(vecs[k].x, -1.0, 1.0) * 32767)),
+                            int16_t(std::lround(std::clamp(vecs[k].y, -1.0, 1.0) * 32767)),
+                            int16_t(std::lround(std::clamp(vecs[k].z, -1.0, 1.0) * 32767)), 0};
+      std::memcpy(rec + 12 + 8 * k, s, 8);
+    }
+    const uint16_t one = ToHalf(1.0f);
+    for (int k = 0; k < 4; ++k) std::memcpy(rec + 36 + 2 * k, &one, 2);
+    const uint16_t uv[4] = {ToHalf(float(UV[i][0])), ToHalf(float(UV[i][1])), ToHalf(float(UV[i][0])), ToHalf(float(UV[i][1]))};
+    std::memcpy(rec + 44, uv, 8);
+    int32_t wq[4] = {int32_t(std::lround(W[i][0] * 65535)), int32_t(std::lround(W[i][1] * 65535)),
+                     int32_t(std::lround(W[i][2] * 65535)), 0};
+    wq[0] += 65535 - (wq[0] + wq[1] + wq[2]);
+    const uint16_t w16[4] = {uint16_t(std::clamp(wq[0], 0, 65535)), uint16_t(wq[1]), uint16_t(wq[2]), 0};
+    std::memcpy(rec + 52, w16, 8);
+    for (int k = 0; k < 3; ++k) rec[60 + k] = uint8_t(B[i][k]);
+    mesh.insert(mesh.end(), rec, rec + 64);
+  }
+  for (const auto& t : T) for (uint32_t v : t) PutU32(mesh, v);
+  files.emplace_back(plan.mesh, std::move(mesh));
+
+  // The colour map; the material's other maps made plain (no tint masks, a flat normal, a matte finish).
+  const RbTexture color = ReadRbTexture(index.Load(plan.color));
+  Image atlas;
+  {
+    const int aw = color.mips[0].first, ah = color.mips[0].second;
+    atlas = Solid(aw, ah, 128, 128, 128, 255);
+    for (const auto& [key, rect] : cell) {
+      const int x0 = int(rect[0] * aw), y0 = int(rect[1] * ah), w = int(rect[2] * aw), h = int(rect[3] * ah);
+      const Image part = Resize(textures.at(key), w, h);
+      for (int y = 0; y < h; ++y)
+        for (int x = 0; x < w; ++x) {
+          uint8_t* d = &atlas.rgba[(size_t(y0 + y) * aw + x0 + x) * 4];
+          std::memcpy(d, &part.rgba[(size_t(y) * w + x) * 4], 3);
+          d[3] = 255;
+        }
+    }
+  }
+  files.emplace_back(plan.color, WriteRbTexture(color, [&](int w, int h) { return Resize(atlas, w, h); }));
+  for (const std::string& path : plan.textures) {
+    const RbTexture t = ReadRbTexture(index.Load(path));
+    uint8_t a = 0, b = 0;
+    if (t.usage == 3) { a = 128; b = 128; }        // normal: flat
+    else if (t.usage == 4) { a = 70; }             // smoothness
+    else if (t.usage == 6) { a = 110; b = 0; }     // pbr
+    else if (t.usage == 0) { a = 128; b = 128; }   // another colour map: grey
+    files.emplace_back(path, WriteRbTexture(t, [&](int w, int h) { return Solid(w, h, a, b, t.usage == 0 ? 128 : 0, 255); }));
+  }
+  for (const std::string& path : plan.hidden) files.emplace_back(path, HiddenMesh(index.Load(path)));
+  (void)male;
+}
+
+ArkIndex ReadGameIndex(const fs::path& game_data) {
+  ArkIndex index;
+  const fs::path hdr = game_data / "main_ps4.hdr";
+  std::error_code ec;
+  if (!fs::exists(hdr, ec)) Fail("the game's main_ps4.hdr is missing (install the game first)");
+  index.Read(hdr);
+  return index;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// The Characters folder
+
+constexpr const char* kStateFile = "rb4_character.txt";
+
+void ReadState(const fs::path& folder, Character& c) {
+  std::ifstream f(folder / kStateFile, std::ios::binary);
+  std::string line;
+  while (std::getline(f, line)) {
+    if (!line.empty() && line.back() == '\r') line.pop_back();
+    const size_t eq = line.find('=');
+    if (eq == std::string::npos) continue;
+    const std::string key = line.substr(0, eq), value = line.substr(eq + 1);
+    if (key == "on") c.on = value == "1";
+    else if (key == "gender") c.male = value == "male";
+    else if (key == "costume") c.costume = value;
+  }
+}
+
+}  // namespace
+
+// ---------------------------------------------------------------------------------------------------------------
+// The interface
+
+Library ScanFolder(const fs::path& folder) {
+  Library lib;
+  lib.folder = folder;
+  std::error_code ec;
+  for (auto it = fs::directory_iterator(folder, ec); !ec && it != fs::directory_iterator(); it.increment(ec)) {
+    if (!it->is_directory(ec)) continue;
+    const std::string name = Utf8(it->path().filename());
+    if (name.empty() || name[0] == '.') continue;
+    Character c;
+    c.folder = name;
+    c.name = name;
+    try {
+      const ModFiles m = FindModFiles(it->path());
+      const Ini ini = ReadIni(m.ini);
+      if (!ini.Get("characterinfo.name").empty()) c.name = ini.Get("characterinfo.name");
+      else if (!ini.Get("modinfo.name").empty()) c.name = ini.Get("modinfo.name");
+      c.author = ini.Get("modinfo.author");
+      c.male = Lower(ini.Get("characterinfo.gender")) != "female";
+    } catch (const std::exception& e) {
+      c.error = e.what();
+    }
+    ReadState(it->path(), c);
+    lib.characters.push_back(std::move(c));
+  }
+  std::sort(lib.characters.begin(), lib.characters.end(),
+            [](const Character& a, const Character& b) { return Lower(a.folder) < Lower(b.folder); });
+  return lib;
+}
+
+bool Save(const Library& library, const Character& c) {
+  const std::string text = std::string("on=") + (c.on ? "1" : "0") + "\ngender=" + (c.male ? "male" : "female") +
+                           "\ncostume=" + c.costume + "\n";
+  return WriteFileAtomically(library.folder / FromUtf8(c.folder) / kStateFile, Bytes(text.begin(), text.end()));
+}
+
+AddResult AddFrom(const fs::path& characters_folder, Library& library, const fs::path& source) {
+  AddResult r;
+  try {
+    const ModFiles m = FindModFiles(source);
+    const fs::path root = m.ini.parent_path();
+    std::string folder = Utf8(root.filename());
+    for (char& ch : folder) if (ch == '.' && &ch == &folder[0]) ch = '_';
+    if (folder.empty()) folder = "Character";
+    std::error_code ec;
+    fs::create_directories(characters_folder, ec);
+    std::string unique = folder;
+    for (int n = 2; fs::exists(characters_folder / FromUtf8(unique), ec); ++n) unique = folder + " " + std::to_string(n);
+    const fs::path dest = characters_folder / FromUtf8(unique);
+    fs::path staging = characters_folder / FromUtf8(".adding " + unique);
+    fs::remove_all(staging, ec);
+    fs::create_directories(staging, ec);
+    if (ec) Fail("cannot write the Characters folder: " + ec.message());
+    std::vector<fs::path> copy = m.skins;
+    copy.push_back(m.ini);
+    copy.push_back(m.skeleton);
+    for (const fs::path& skin : m.skins) {
+      std::string t = Utf8(skin.filename());
+      t = t.substr(0, t.size() - std::string(".skin.xen").size()) + ".tex.xen";
+      const fs::path tex = FindFile(source, t);
+      if (!tex.empty()) copy.push_back(tex);
+    }
+    for (const fs::path& f : copy) {
+      fs::copy_file(f, staging / f.filename(), fs::copy_options::overwrite_existing, ec);
+      if (ec) { fs::remove_all(staging, ec); Fail("cannot copy " + Utf8(f.filename()) + ": " + ec.message()); }
+    }
+    fs::rename(staging, dest, ec);
+    if (ec) { fs::remove_all(staging, ec); Fail("cannot write the Characters folder: " + ec.message()); }
+    Library fresh = ScanFolder(characters_folder);
+    for (Character& c : fresh.characters) {
+      if (c.folder != unique) continue;
+      c.on = true;
+      Save(fresh, c);
+    }
+    library = std::move(fresh);
+    r.ok = true;
+    r.folder = unique;
+  } catch (const std::exception& e) {
+    r.error = e.what();
+  }
+  return r;
+}
+
+bool Remove(Library& library, size_t index) {
+  if (index >= library.characters.size()) return false;
+  std::error_code ec;
+  const fs::path dir = library.folder / FromUtf8(library.characters[index].folder);
+  const fs::path gone = library.folder / FromUtf8(".removing " + library.characters[index].folder);
+  fs::rename(dir, gone, ec);
+  if (ec) return false;
+  fs::remove_all(gone, ec);
+  library.characters.erase(library.characters.begin() + ptrdiff_t(index));
+  return true;
+}
+
+std::string CostumeDisplayName(const std::string& costume) {
+  std::string s = costume;
+  for (const char* prefix : {"costume_", "bodysuits_", "bodysuit_"})
+    if (s.rfind(prefix, 0) == 0) { s = s.substr(std::strlen(prefix)); break; }
+  bool up = true;
+  for (char& c : s) {
+    if (c == '_') { c = ' '; up = true; continue; }
+    if (up) c = char(std::toupper(static_cast<unsigned char>(c)));
+    up = false;
+  }
+  return s;
+}
+
+bool AssignCostumesIn(const fs::path& game_data, Library& library, std::string* error) {
+  try {
+    const ArkIndex index = ReadGameIndex(game_data);
+    std::set<std::string> taken_files;
+    std::set<std::pair<bool, std::string>> taken;
+    std::vector<Character*> need;
+    // Characters on keep their costume while it is still theirs alone.
+    for (Character& c : library.characters) {
+      if (!c.on) continue;
+      if (!c.costume.empty() && !taken.count({c.male, c.costume})) {
+        if (auto plan = PlanCostume(index, c.male, c.costume)) {
+          const std::set<std::string> f = plan->Files();
+          if (std::none_of(f.begin(), f.end(), [&](const std::string& s) { return taken_files.count(s) > 0; })) {
+            taken.insert({c.male, c.costume});
+            taken_files.insert(f.begin(), f.end());
+            continue;
+          }
+        }
+      }
+      need.push_back(&c);
+    }
+    for (Character* c : need) {
+      const std::string before = c->costume;
+      c->costume.clear();
+      const auto& list = c->male ? std::vector<const char*>(std::begin(kMaleCostumes), std::end(kMaleCostumes))
+                                 : std::vector<const char*>(std::begin(kFemaleCostumes), std::end(kFemaleCostumes));
+      for (const char* costume : list) {
+        if (taken.count({c->male, costume})) continue;
+        auto plan = PlanCostume(index, c->male, costume);
+        if (!plan) continue;
+        const std::set<std::string> f = plan->Files();
+        if (std::any_of(f.begin(), f.end(), [&](const std::string& s) { return taken_files.count(s) > 0; })) continue;
+        c->costume = costume;
+        taken.insert({c->male, costume});
+        taken_files.insert(f.begin(), f.end());
+        break;
+      }
+      if (c->costume.empty()) c->error = "no free costume left for another " + std::string(c->male ? "male" : "female") + " character";
+      if (c->costume != before) Save(library, *c);
+    }
+    return true;
+  } catch (const std::exception& e) {
+    if (error) *error = e.what();
+    return false;
+  }
+}
+
+std::string BuildFiles(const fs::path& game_data, const fs::path& characters_folder,
+                       const std::vector<Character>& characters, const fs::path& out_folder,
+                       const std::function<void(size_t, const std::string&)>& progress,
+                       std::vector<std::pair<std::string, std::string>>& errors) {
+  std::error_code ec;
+  const fs::path hdr_out = out_folder / "main_ps4.hdr", ark_out = out_folder / "mods_ps4_0.ark";
+  try {
+    std::vector<const Character*> on;
+    for (const Character& c : characters) if (c.on && !c.costume.empty()) on.push_back(&c);
+    if (on.empty()) {
+      fs::remove(hdr_out, ec);
+      fs::remove(ark_out, ec);
+      return {};
+    }
+    const ArkIndex index = ReadGameIndex(game_data);
+    std::vector<std::pair<std::string, Bytes>> files;
+    std::set<std::string> written;
+    bool any_male = false, any_female = false;
+    size_t built = 0;
+    for (size_t i = 0; i < on.size(); ++i) {
+      const Character& c = *on[i];
+      if (progress) progress(i, c.name);
+      try {
+        auto plan = PlanCostume(index, c.male, c.costume);
+        if (!plan) Fail("its costume " + c.costume + " is not in the game");
+        std::vector<std::pair<std::string, Bytes>> mine;
+        BuildCharacter(index, characters_folder / FromUtf8(c.folder), c.male, *plan, mine);
+        bool clash = false;
+        for (const auto& f : mine) clash |= written.count(f.first) > 0;
+        if (clash) Fail("its costume shares files with another character's");
+        for (auto& f : mine) { written.insert(f.first); files.push_back(std::move(f)); }
+        (c.male ? any_male : any_female) = true;
+        errors.emplace_back(c.folder, std::string());
+        ++built;
+        Log("characters: %s built into %s (%s)", c.name.c_str(), c.costume.c_str(), c.male ? "male" : "female");
+      } catch (const std::exception& e) {
+        errors.emplace_back(c.folder, e.what());
+        Log("characters: %s not built: %s", c.name.c_str(), e.what());
+      }
+    }
+    // The head and hair custom characters wear: hidden.
+    for (int g = 0; g < 2; ++g) {
+      if (!(g ? any_male : any_female)) continue;
+      for (const char* outfit_path : g ? kMaleHidden : kFemaleHidden) {
+        if (!index.Has(outfit_path)) continue;
+        for (const std::string& mesh : ReadOutfit(index.Load(outfit_path)).AllMeshes())
+          if (index.Has(mesh) && written.insert(mesh).second) files.emplace_back(mesh, HiddenMesh(index.Load(mesh)));
+      }
+    }
+    if (built == 0) {
+      fs::remove(hdr_out, ec);
+      fs::remove(ark_out, ec);
+      return {};
+    }
+    Bytes ark;
+    const Bytes hdr = index.Rewritten(files, "mods_ps4_0.ark", ark);
+    fs::create_directories(out_folder, ec);
+    if (!WriteFileAtomically(ark_out, ark) || !WriteFileAtomically(hdr_out, hdr))
+      Fail("cannot write " + Utf8(out_folder) + " (is the game running?)");
+    return {};
+  } catch (const std::exception& e) {
+    return e.what();
+  }
+}
+
+#ifndef CHARACTER_MODS_TOOL
+void Build::Run(fs::path exe_dir, Library library) {
+  std::vector<std::pair<std::string, std::string>> errors;
+  size_t count = 0;
+  for (const Character& c : library.characters) count += c.on && !c.costume.empty();
+  {
+    std::lock_guard lock(mutex_);
+    progress_.count = count;
+  }
+  const std::string error = BuildFiles(GameDataRoot(exe_dir), library.folder, library.characters, exe_dir / "mods",
+                                       [&](size_t i, const std::string& name) {
+                                         std::lock_guard lock(mutex_);
+                                         progress_.index = i;
+                                         progress_.current = name;
+                                       },
+                                       errors);
+  std::lock_guard lock(mutex_);
+  errors_ = errors;
+  progress_.built = size_t(std::count_if(errors.begin(), errors.end(), [](const auto& e) { return e.second.empty(); }));
+  progress_.error = error;
+  progress_.state = error.empty() ? State::kDone : State::kFailed;
+}
+
+fs::path CharactersFolder(const fs::path& exe_dir) { return GameUserDataFolder(exe_dir) / "Characters"; }
+Library Scan(const fs::path& exe_dir) { return ScanFolder(CharactersFolder(exe_dir)); }
+AddResult Add(const fs::path& exe_dir, Library& library, const fs::path& source) {
+  return AddFrom(CharactersFolder(exe_dir), library, source);
+}
+bool AssignCostumes(const fs::path& exe_dir, Library& library, std::string* error) {
+  return AssignCostumesIn(GameDataRoot(exe_dir), library, error);
+}
+
+Build::~Build() {
+  if (thread_.joinable()) thread_.join();
+}
+
+void Build::Start(const fs::path& exe_dir, const Library& library) {
+  if (thread_.joinable()) thread_.join();
+  {
+    std::lock_guard lock(mutex_);
+    progress_ = {};
+    progress_.state = State::kRunning;
+    errors_.clear();
+  }
+  thread_ = std::thread([this, exe_dir, library] { Run(exe_dir, library); });
+}
+
+Build::Progress Build::Get() const {
+  std::lock_guard lock(mutex_);
+  return progress_;
+}
+
+std::vector<std::pair<std::string, std::string>> Build::Errors() const {
+  std::lock_guard lock(mutex_);
+  return errors_;
+}
+#endif
+
+}  // namespace launcher::characters

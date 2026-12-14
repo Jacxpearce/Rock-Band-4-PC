@@ -28,8 +28,9 @@ constexpr const char* kDonateUrl = "https://ko-fi.com/elguslml";
 // Achievements, Mods (opening on its first section with rows), Controls, Settings (opening on Display; Updates its
 // last category).
 // Launcher next: Convert after DLC, in a game that has it (game::kHasConvert).
-constexpr Page kTabs[] = {Page::kPlay,        Page::kDlc,      Page::kConvert, Page::kAchievements,
-                          Page::kModsHighway, Page::kControls, Page::kDisplay};
+// A PlayStation 4 game: its own Mods tab, the custom characters (kCharacters), where the others' is.
+constexpr Page kTabs[] = {Page::kPlay,        Page::kDlc,        Page::kConvert,  Page::kAchievements,
+                          Page::kModsHighway, Page::kCharacters, Page::kControls, Page::kDisplay};
 
 bool HasPage(Page page) {
 #ifdef GAME_PS4_TITLE_ID
@@ -39,6 +40,8 @@ bool HasPage(Page page) {
   // (src/rb4/controller_remap.cpp), and the players' instruments (Players). Its trophies are on the Achievements tab,
   // named Trophies (texts.cpp, ForPs4).
   if (page == Page::kModsHighway) return false;
+#else
+  if (page == Page::kCharacters) return false;
 #endif
   return (page != Page::kDlc || game::kHasDlcPage) && (page != Page::kConvert || game::kHasConvert);
 }
@@ -269,8 +272,8 @@ void App::Header(const ImRect& rect) {
 
   // The tabs, in the window's middle (not left of the brand's block), between LB and RB; the profile's pages have no
   // bumpers (LB and RB change their sections there).
-  const char* labels[] = {t_.nav_play, t_.nav_dlc,      t_.nav_convert, t_.nav_achievements,
-                          t_.nav_mods, t_.nav_controls, t_.nav_settings};
+  const char* labels[] = {t_.nav_play, t_.nav_dlc,  t_.nav_convert,  t_.nav_achievements,
+                          t_.nav_mods, t_.nav_mods, t_.nav_controls, t_.nav_settings};
   static_assert(std::size(labels) == std::size(kTabs));
   constexpr Type kTab{Font::kDisplayMedium, 18, 0.02f};
   constexpr float kPill = 22.0f;
@@ -584,6 +587,13 @@ std::vector<App::Hint> App::PageHints() const {
         return {{HintKey::kX, t_.convert_remove}, {HintKey::kB, t_.hint_back}};
       }
       if (convert_focus_kind_ == 2) return {{HintKey::kB, t_.hint_back}};
+      return {{HintKey::kA, t_.hint_select}, {HintKey::kB, t_.hint_back}};
+    case Page::kCharacters:
+      // Launcher next: a character's row switches it (A), removes it (X) or changes its gender (Y).
+      if (characters_focus_kind_ == 1) {
+        return {{HintKey::kA, t_.dlc_hint_toggle}, {HintKey::kX, t_.chars_remove}, {HintKey::kY, t_.chars_hint_gender},
+                {HintKey::kB, t_.hint_back}};
+      }
       return {{HintKey::kA, t_.hint_select}, {HintKey::kB, t_.hint_back}};
     case Page::kDlc: {
       // The folder mode's page has "More info" (Y); the extracting mode's, its installed rows only.

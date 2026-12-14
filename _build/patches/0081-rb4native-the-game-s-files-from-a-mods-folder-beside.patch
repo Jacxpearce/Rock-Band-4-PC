@@ -1,0 +1,76 @@
+From 851d0e1a3b9f3ca169ae4e9128221137eb8517e2 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Mon, 14 Dec 2026 08:49:01 -0500
+Subject: [PATCH] rb4native: the game's files from a mods folder beside
+ RB4Native.exe
+
+A file the game opens under /app0 that mods\ has (an archive index
+main_ps4.hdr listing an archive of the mods, mods_ps4_0.ark) is read from
+there; the installed game is never changed, and without a mods folder nothing
+changes. Each file read from mods is logged once.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Jnri5zWEn2N7sPHcLwG3Bc
+---
+ src/rb4native/host/lib_files.cpp | 32 ++++++++++++++++++++++++++++++++
+ 1 file changed, 32 insertions(+)
+
+diff --git a/src/rb4native/host/lib_files.cpp b/src/rb4native/host/lib_files.cpp
+index e3ef2999..08adae55 100644
+--- a/src/rb4native/host/lib_files.cpp
++++ b/src/rb4native/host/lib_files.cpp
+@@ -51,6 +51,36 @@ std::mutex g_mutex;
+ std::map<s32, std::shared_ptr<File>> g_files;
+ s32 g_next_fd = 3;  // 0-2 are the standard streams
+ 
++// Mods: a file of the game's (/app0/...) that the mods folder beside RB4Native.exe has (the
++// launcher's mods: an archive index main_ps4.hdr listing their archive mods_ps4_0.ark too) is
++// read from there; the installed game is never changed. No mods folder, nothing changes.
++fs::path ModPath(const std::string& guest) {
++    static const fs::path mods = [] {
++        std::error_code ec;
++        wchar_t exe[MAX_PATH] = {};
++        GetModuleFileNameW(nullptr, exe, MAX_PATH);
++        const fs::path folder = fs::path(exe).parent_path() / "mods";
++        return fs::is_directory(folder, ec) ? folder : fs::path();
++    }();
++    if (mods.empty()) return {};
++    std::string path = guest;
++    for (char& c : path) {
++        if (c == '\\') c = '/';
++    }
++    if (path.compare(0, 6, "/app0/") != 0) return {};
++    std::error_code ec;
++    const fs::path candidate = mods / fs::u8path(path.substr(6));
++    if (!fs::is_regular_file(candidate, ec)) return {};
++    static std::mutex logged_mutex;
++    static std::map<std::string, bool> logged;
++    std::lock_guard lock(logged_mutex);
++    if (!logged[path]) {
++        logged[path] = true;
++        Log("mods: %s from %s", path.c_str(), candidate.string().c_str());
++    }
++    return candidate;
++}
++
+ // The host path of a guest path, or empty if the runtime does not know that place.
+ #ifdef RB4NATIVE_WITH_SHADPS4
+ // The runtime's own mounts first (the save data, lib_savedata.cpp), then shadPS4's mount points
+@@ -58,12 +88,14 @@ s32 g_next_fd = 3;  // 0-2 are the standard streams
+ // libraries agree.
+ fs::path HostPath(const std::string& guest) {
+     if (auto own = MountedPath(guest); !own.empty()) return own;
++    if (auto mod = ModPath(guest); !mod.empty()) return mod;
+     auto* mnt = Common::Singleton<Core::FileSys::MntPoints>::Instance();
+     return mnt->GetHostPath(guest);
+ }
+ #else
+ fs::path HostPath(const std::string& guest) {
+     if (auto own = MountedPath(guest); !own.empty()) return own;
++    if (auto mod = ModPath(guest); !mod.empty()) return mod;
+     std::string path = guest;
+     for (char& c : path) {
+         if (c == '\\') c = '/';
+-- 
+2.43.0
+

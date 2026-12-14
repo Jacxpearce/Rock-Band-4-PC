@@ -103,9 +103,12 @@ inline constexpr std::array<Language, 0> kLanguages{};
 // The game's own switches. Settings > Game: the Discord status (rb4_discord_presence, read by RB4Native.exe: "Playing
 // Rock Band 4" with the menu or the song on the player's Discord profile). Settings > Graphics > Image (kUpscaling,
 // drawn there for this game): AMD FSR 1 (rb4_fsr) for a picture smaller than the window.
-inline constexpr std::array<Toggle, 2> kToggles{{
+// Settings > Game also: the Rock Shop with everything unlocked (rb4_rock_shop_unlocked: the game's own Rock Shop cheat,
+// any piece taken free).
+inline constexpr std::array<Toggle, 3> kToggles{{
     {.cvar = "rb4_discord_presence", .default_value = true, .group = ToggleGroup::kGame},
     {.cvar = "rb4_fsr", .default_value = false, .group = ToggleGroup::kUpscaling},
+    {.cvar = "rb4_rock_shop_unlocked", .default_value = false, .group = ToggleGroup::kGame},
 }};
 inline constexpr bool kHasModPacks = false;
 // The Convert tab: Clone Hero songs made into Rock Band 4 add-on folders by the LibForge fork's ForgeTool

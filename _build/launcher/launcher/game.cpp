@@ -11,13 +11,16 @@ const GameTexts& GameTextsFor(uint32_t) {
       .welcome_title = nullptr,
       .welcome_text = nullptr,
       .toggles = {"Discord status", "Show the song you play on your Discord profile.",
-                  "AMD FSR 1", "Sharper enlarging when the render resolution is below your screen's."},
+                  "AMD FSR 1", "Sharper enlarging when the render resolution is below your screen's.",
+                  "Rock Shop: everything unlocked", "Every outfit piece and instrument free in the Rock Shop."},
       .toggle_help = {"While Discord is open on this PC, your profile shows Playing Rock Band 4, with the main menu "
                       "or the song you play (its title, artist and time). Off: Discord shows nothing from the game.",
                       "When the render resolution (Display) is lower than the window or screen, AMD FidelityFX Super "
                       "Resolution 1 enlarges the picture with sharper edges than plain scaling, so a lower render "
                       "resolution runs faster and still looks clean. At or above your screen's resolution it does "
-                      "nothing: the picture is then scaled down, which smooths its edges (supersampling)."},
+                      "nothing: the picture is then scaled down, which smooths its edges (supersampling).",
+                      "The game's own Rock Shop cheat: any piece, locked by the campaign or not, can be taken free "
+                      "(the shop marks it CHEAT! (UNLOCKED)). Off: the shop as the game has it."},
       .choices = {"Player 1's instrument", "What the game sees player 1's controller as.",
                   "Player 2's instrument", "What the game sees player 2's controller as.",
                   "Player 3's instrument", "What the game sees player 3's controller as.",

@@ -1,0 +1,44 @@
+From f2162dab38ec32d4638033a3a461b3fc279f7c7e Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Mon, 14 Dec 2026 09:45:11 -0500
+Subject: [PATCH] rb4native: the launcher's Rock Shop: everything unlocked
+
+rb4_rock_shop_unlocked turns on the game's own Rock Shop cheat (its flag at
+0x1b33ba8, read by 0xe5c120): any outfit piece, locked or not, can be taken
+free, the shop marking it CHEAT! (UNLOCKED).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Jnri5zWEn2N7sPHcLwG3Bc
+---
+ src/rb4native/host/runtime.cpp | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+diff --git a/src/rb4native/host/runtime.cpp b/src/rb4native/host/runtime.cpp
+index 94a99be7..e6cb661d 100644
+--- a/src/rb4native/host/runtime.cpp
++++ b/src/rb4native/host/runtime.cpp
+@@ -23,6 +23,7 @@
+ #include "rb4native/host/game.h"
+ #include "rb4native/host/imports.h"
+ #include "rb4native/host/log.h"
++#include "rb4native/host/options.h"
+ #include "rb4native/loader/linker.h"
+ 
+ namespace fs = std::filesystem;
+@@ -313,6 +314,13 @@ void PrepareImage(const fs::path& game_folder) {
+     std::memcpy(memory, g_image.memory.data(), g_image.memory.size());
+     GrowGpuHeap();
+     PatchSongSources();
++    // The launcher's "Rock Shop: everything unlocked": the game's own Rock Shop cheat (its flag,
++    // toggled by a developer key on the real game: 0x1b33ba8, read by 0xe5c120), so any piece,
++    // locked or not, can be taken free (the shop marks it "CHEAT! (UNLOCKED)").
++    if (Option("rb4_rock_shop_unlocked") == "true") {
++        *reinterpret_cast<volatile u8*>(g_image.base + 0x1b33ba8) = 1;
++        Log("rock shop: everything unlocked (the game's own cheat)");
++    }
+     g_prepared = true;
+ }
+ 
+-- 
+2.43.0
+
