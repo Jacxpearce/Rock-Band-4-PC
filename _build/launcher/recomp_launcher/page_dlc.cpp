@@ -331,6 +331,14 @@ void App::DlcFolderPage(const ImRect& rect) {
   ImGuiID choose_id = 0;
   std::vector<ImGuiID> rightmost;  // the folder column's controls right from which is the list
 
+#ifdef GAME_PS4_TITLE_ID
+  // Launcher next: a PlayStation 4 game's DLC tab holds the Convert tab's songs too. Its left column adds songs:
+  // .pkg packages, the songs folder, songs to convert (page_convert.cpp, ConvertColumn); the list at the right.
+  ConvertColumn(ImRect(ImVec2(page_left + Px(56.0f), columns_top), ImVec2(page_left + Px(56.0f) + Px(356.0f), foot)),
+                dlc_install_.Get().state == DlcInstall::State::kRunning || dlc_search_.valid());
+  choose_id = page_focus_;  // left from the list: back to Install .pkg
+  if (false)
+#endif
   // The DLC folder: its heading, two sentences, the folder (or the place to drop one) and what it holds, the extracted
   // copies of its packages; at the foot Choose (or Change) and Open the DLC folder.
   {

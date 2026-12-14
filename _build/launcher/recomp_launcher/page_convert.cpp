@@ -540,40 +540,46 @@ void App::ConvertColumn(const ImRect& area, bool dlc_busy) {
   DrawLabel(kHeading, ImVec2(x, y), col::kText, t_.dlc_add_title);
   y += LineHeight(kHeading) + Px(12.0f);
 
-  // Packages: Install .pkg (a folder of them, searched and installed), and what the install is doing.
+  // Packages: Install .pkg (the files chosen, installed into the add-ons folder), and what the install is doing or did.
   ButtonSpec pkg_spec{ButtonKind::kPrimary, Type{Font::kSemiBold, 15}, 42, 18, 10, Icon::kPlus, 16, 2.2f};
-  if (Button("##dlc_choose", ImVec2(x, y), pkg_spec, t_.dlc_install_pkg, !dlc_busy)) BrowseDlc();
+  if (Button("##dlc_install_pkg", ImVec2(x, y), pkg_spec, t_.dlc_install_pkg, !dlc_busy)) BrowseDlcPackages();
   first = ImGui::GetItemID();
   ids.push_back({first, first});
   y += Px(42.0f) + Px(8.0f);
   {
     const DlcInstall::Progress install = dlc_install_.Get();
     std::string state;
-    ImU32 color = col::kTextDim;
     if (install.state == DlcInstall::State::kRunning) {
+      const int percent = install.total ? int(install.done * 100 / install.total) : 0;
       char text[512];
-      std::snprintf(text, sizeof(text), t_.dlc_installing_short, install.current.c_str(), int(install.index + 1),
-                    int(install.count));
+      std::snprintf(text, sizeof(text), t_.dlc_pkg_installing, int(install.index + 1), int(install.count),
+                    install.current.c_str(), percent);
       state = text;
-      color = col::kTextMuted;
     } else if (dlc_search_.valid()) {
-      state = t_.dlc_searching_short;
-      color = col::kTextMuted;
-    } else if (install.state == DlcInstall::State::kDone && install.installed > 0) {
-      char text[96];
-      std::snprintf(text, sizeof(text), install.installed == 1 ? t_.dlc_installed_one : t_.dlc_installed_many,
-                    int(install.installed));
-      state = text;
-      color = col::kSuccess;
-    } else if (dlc_found_ && dlc_found_->empty()) {
-      state = t_.dlc_none_found_short;
+      state = t_.dlc_pkg_reading;
+    } else {
+      state = dlc_install_note_;
     }
-    if (!state.empty()) y += DrawParagraph(kSmall, ImVec2(x, y), width, 1.4f, color, state) + Px(6.0f);
+    if (!state.empty()) y += DrawParagraph(kSmall, ImVec2(x, y), width, 1.4f, col::kTextMuted, state) + Px(6.0f);
     if (install.state == DlcInstall::State::kRunning && install.total) {
       Progress(ImRect(ImVec2(x, y), ImVec2(x + width, y + Px(6.0f))), float(double(install.done) / double(install.total)),
                col::kChip, col::kAccent);
       y += Px(14.0f);
     }
+  }
+  // The songs folder read where it is (a PS4's dump elsewhere): its path, and Choose or Change.
+  {
+    const bool has_folder = dlc_library_ && !dlc_library_->folder.empty();
+    DrawLabel(kSmall, ImVec2(x, y), col::kTextDim, t_.dlc_library_title);
+    y += LineHeight(kSmall) + Px(2.0f);
+    const char* change = has_folder ? t_.dlc_change_folder : t_.dlc_choose_folder;
+    const float link_w = MeasureText(Type{Font::kSemiBold, 14.0f}, change).x;
+    const std::string path = has_folder ? Utf8Of(dlc_library_->folder) : std::string("\xE2\x80\x94");
+    DrawLabel(kPath, ImVec2(x, y), has_folder ? col::kText : col::kTextDim,
+              FitPath(kPath, path, width - link_w - Px(16.0f)));
+    if (Link("##dlc_choose", ImVec2(x + width - link_w, y + Px(1.0f)), change, 14.0f)) BrowseDlc();
+    ids.push_back({ImGui::GetItemID(), ImGui::GetItemID()});
+    y += LineHeight(kPath) + Px(4.0f);
   }
   y += Px(10.0f);
   FillRect(ImRect(ImVec2(x, y), ImVec2(x + width, y + Snap(Px(1.0f)))), col::kHairline);
@@ -708,6 +714,13 @@ void App::ConvertColumn(const ImRect& area, bool dlc_busy) {
   ImGui::SetCursorScreenPos(origin);
   ImGui::Dummy(ImVec2(width, y - origin.y + Px(8.0f)));
   ColumnNav(ids);
+  // Right from the column enters the list (ImGui would not reach its rows, in their own scroll).
+  ImGuiContext& g = *GImGui;
+  if (dlc_list_entry_ && g.NavMoveSubmitted && g.NavMoveDir == ImGuiDir_Right &&
+      std::any_of(ids.begin(), ids.end(), [&](const auto& id) { return id[0] == g.NavId || id[1] == g.NavId; })) {
+    RequestFocus(dlc_list_entry_);
+    ImGui::NavMoveRequestCancel();
+  }
   EndScroll();
   if (removed != SIZE_MAX && removed < convert_list_.size()) {
     convert_list_.erase(convert_list_.begin() + ptrdiff_t(removed));

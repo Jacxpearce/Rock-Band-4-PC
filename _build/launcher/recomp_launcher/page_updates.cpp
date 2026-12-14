@@ -513,11 +513,12 @@ void App::UpdatesCategory(const ImRect& rect) {
     }
     y = row.Max.y;
   }
+  updates_bottom_ = y;
   // The controller: up and down between them, left back to the categories (and B), right from a category onto the
   // first.
   ColumnNav(ids);
   for (const auto& id : ids) {
-    if (g.NavId == id[0] && g.NavMoveSubmitted && g.NavMoveDir == ImGuiDir_Left) {
+    if (category_focus_ && g.NavId == id[0] && g.NavMoveSubmitted && g.NavMoveDir == ImGuiDir_Left) {
       RequestFocus(category_focus_);
       ImGui::NavMoveRequestCancel();
     }

@@ -289,6 +289,9 @@ class App {
   // kDisplay to kOnline).
   void SettingsPage(const ImRect& rect, int card_category = -1, const char* card_id = nullptr);
   void SettingsGrid(const ImRect& rect);
+  float settings_card_height_[4] = {300, 300, 300, 300};  // each card's height at the last frame (SettingsGrid)
+  float settings_card_content_ = 0.0f;                   // the rows' height of the card just drawn
+  float updates_bottom_ = 0.0f;                          // where UpdatesCategory's rows ended
   // Settings > Updates (launcher 3.30, page_updates.cpp): the version, the card that checks or updates, its switches and
   // the release notes' row, in the category's place; the release notes in the info sheet.
   void UpdatesCategory(const ImRect& rect);
