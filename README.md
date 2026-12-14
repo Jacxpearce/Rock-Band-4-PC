@@ -28,7 +28,7 @@ add-ons, saves and settings.
 ## 💻 Requirements
 
 - Windows 10 or 11, 64-bit
-- A graphics card with Vulkan 1.3
+- A GTX 1660 Super or AMD Radeon RX5600XT or better
 - A 64-bit (x86-64) CPU from the last ten years
 - About 24 GB of free space
 - 16 GB of RAM recommended; render resolutions above 1080p need more
