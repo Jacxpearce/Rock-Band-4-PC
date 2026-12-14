@@ -25,12 +25,12 @@
 2. **Get your packages ready.** Put fake packages (fPKG) of your copy in **one folder**:
    - the **base game** (required)
    - **update 2.21** (required)
-   - your add-ons (optional)
+   - Rivals (optional)
 
    Retail packages can't be installed, only fake packages. A dump of version 2.21 also works.
 3. **Open `Rock Band 4 Launcher.exe`** and choose any one of those packages (or the dump's `eboot.bin`). The launcher
    checks the folder first and tells you if the base game or update 2.21 is missing. Installing takes 10 to 30
-   minutes and about 24 GB.
+   minutes and is about 24 GB.
 4. **Press Play.**
 
 The launcher updates itself: when a new release is out, Settings → **Updates** installs it in place and keeps your
