@@ -165,7 +165,10 @@ function(recomp_launcher_add target)
 
   # The resource compiler gets the same include directories, where it also looks for the files a resource names: the
   # script finds "fonts/..." here and "art/..." in the game's folder. A change to any of them rebuilds the resources.
-  file(GLOB resources CONFIGURE_DEPENDS "${dir}/fonts/*.ttf" "${ARG_GAME_DIR}/art/*.svg" "${dir}/launcher_version.h")
+  # The icon (icon.ico, icon.png beside the resource script) too: a new icon rebuilds the resources.
+  get_filename_component(rc_dir "${ARG_RC}" DIRECTORY)
+  file(GLOB resources CONFIGURE_DEPENDS "${dir}/fonts/*.ttf" "${ARG_GAME_DIR}/art/*.svg" "${dir}/launcher_version.h"
+       "${rc_dir}/icon.ico" "${rc_dir}/icon.png")
   set_source_files_properties("${ARG_RC}" PROPERTIES OBJECT_DEPENDS "${resources}")
 endfunction()
 

@@ -1,20 +1,31 @@
-# Rock Band 4 PC
+<p align="center">
+  <img src="_build/launcher/res/icon.png" alt="Rock Band 4 PC icon: a drum head printed with a speaker" width="160">
+</p>
 
-Play Rock Band 4 natively on Windows from your own PlayStation 4 copy
+<h1 align="center">Rock Band 4 PC</h1>
 
-**Latest version: 0.3.7**
+<p align="center"><b>Play Rock Band 4 on your PC, natively, from your own PlayStation 4 copy.</b></p>
 
+<p align="center">
+  <a href="https://github.com/Jacxpearce/Rock-Band-4-PC/releases"><img src="https://img.shields.io/github/v/release/Jacxpearce/Rock-Band-4-PC?include_prereleases&label=download" alt="Download"></a>
+  <a href="https://github.com/Jacxpearce/Rock-Band-4-PC/issues"><img src="https://img.shields.io/github/issues/Jacxpearce/Rock-Band-4-PC?label=issues" alt="Issues"></a>
+</p>
+
+**Latest version: 0.3.8**
+
+> [!IMPORTANT]
 > **The game is not included.** This project and its releases contain no game code, data, art or keys. You need your
-> own copy of Rock Band 4 for PS4. The launcher installs it on your PC
+> own copy of Rock Band 4 for PS4: the launcher installs it on your PC. Mods and custom content are yours to source
+> too: the launcher builds everything from your own files. Not affiliated with Harmonix or Sony.
 
-## 🚀 Getting started
+## 🎮 Start playing in 4 steps
 
 1. **Download** the latest `RB4PC-x.x.x.zip` from [Releases](https://github.com/Jacxpearce/Rock-Band-4-PC/releases)
    and extract it anywhere you can write to (not `Program Files`).
 2. **Get your packages ready.** Put fake packages (fPKG) of your copy in **one folder**:
-   - the **base game** — required
-   - **update 2.21** — required
-   - your add-ons — optional
+   - the **base game** (required)
+   - **update 2.21** (required)
+   - your add-ons (optional)
 
    Retail packages can't be installed, only fake packages. A dump of version 2.21 also works.
 3. **Open `Rock Band 4 Launcher.exe`** and choose any one of those packages (or the dump's `eboot.bin`). The launcher
@@ -22,119 +33,151 @@ Play Rock Band 4 natively on Windows from your own PlayStation 4 copy
    minutes and about 24 GB.
 4. **Press Play.**
 
-The launcher updates itself: when a new release is out, the **Updates** page installs it in place and keeps your game,
-add-ons, saves and settings.
+The launcher updates itself: when a new release is out, Settings → **Updates** installs it in place and keeps your
+game, add-ons, saves and settings. Turn on beta versions there to get pre-releases too.
 
-## 💻 Requirements
+**What you need:**
 
 - Windows 10 or 11, 64-bit
-- A GTX 1660 Super or AMD Radeon RX5600XT or better
+- A GTX 1660 Super / Radeon RX 5600 XT or better
 - A 64-bit (x86-64) CPU from the last ten years
 - About 24 GB of free space
 - 16 GB of RAM recommended; render resolutions above 1080p need more
 
-## ✨ Features
+## ✨ What you get
 
-### 🎸 Songs
+**🖥️ It looks better**
 
-- **Your add-ons, on or off:** official DLC and converted songs are listed on the DLC tab, each one can be turned on
-  or off. You can also point the launcher at a songs folder elsewhere for dumps from your PS4, it is read where it sits
-- **Convert customs:** turn Clone Hero songs (folders or `.sng`) and Rock Band 3 customs (`rb3con`) into Rock Band 4
-  songs on the Convert tab. They're installed straight into the game.
-
-### 🖥️ Graphics
-
-Settings → **Display**:
 - **Render resolution** from 720p to 4K. The list shows the real size the game draws at for your screen's shape.
-- **Ultrawide and 16:10:** on 21:9 or 32:9 the game draws wider; on 16:10 it draws taller. No stretching, no bars.
+- **Ultrawide and 16:10:** on 21:9 or 32:9 the game draws wider, on 16:10 taller. No stretching, no bars, and the
+  main menu's 16:9 dark fade is gone.
 - **Frame rate** from 60 to 240 FPS. Song timing follows the audio, so higher rates only look smoother.
-- **AMD FSR 1** for sharper upscaling when the render resolution is below your screen's.
-- **Sharpening** off, low, medium, high at any resolution.
-- **Brightness**
-- **texture filtering** trilinear and **anisotropic filtering** up to 16x.
+- **AMD FSR 1**, **sharpening** (off, low, medium, high), **brightness**, **texture filtering** and **anisotropic
+  filtering** up to 16×.
+- Compiled shaders are saved between runs, so each new shader stutters only once, ever.
 
-Compiled shaders are saved between runs, so each new shader stutters only once, ever.
+**🎸 It plays your way**
 
-### 🎮 Controls
+- **Up to four players**, each with their own instrument (Guitar, Drums or Vocals) and their own controller: pick
+  which player each controller is.
+- **Remap any controller**, and calibrate whammy and tilt.
+- **Keyboard as a guitar** for player 1: frets, solo frets, strum, whammy, Overdrive and Pause, all remappable, and a
+  switch to turn the keyboard off.
+- **Auto strum** for guitar players: pressing a fret plays the note by itself.
+- **Microphone:** choose which mic vocals use, with a level meter.
 
-- **Each player's instrument:** Vocals, Guitar or Drums.
-- **Controllers and Instruments:** up to four players. Remap any controller, calibrate whammy and tilt
-- **Keyboard as a guitar** for player 1: frets, solo frets, strum, whammy and Overdrive, all remappable.
-- **Auto strum** for each player: in a song, pressing a fret plays the note by itself.
-- **Microphone:** choose which Mic vocals uses, with a level meter
+**🎵 It plays your songs**
 
-### 🏆 Everything else
+- **Your add-ons, on or off:** official DLC, add-on packs and converted songs are listed on the DLC tab, each one
+  turned on or off or removed. Install `.pkg` add-ons straight from the tab.
+- **Convert customs:** Clone Hero songs (folders or `.sng`) and Rock Band 3 customs (`rb3con`) become Rock Band 4
+  songs, installed straight into the game, with their preview audio.
+- **Song sources in the song list:** converted songs keep their source (Customs, or one you type), and ported
+  community songs get their game's name: Guitar Hero I–III, World Tour, 5, Warriors of Rock, Metallica, Van Halen,
+  Aerosmith, Smash Hits, Rocks the 80s, Band Hero, Rock Band VR and their DLC. Each source gets its own folder.
+
+**🧑‍🎤 It plays as anyone**
+
+- **Custom characters:** add Guitar Hero World Tour: Definitive Edition character mods on the **Mods** tab. Each
+  character is worn as one of Rock Band 4's costumes, about ten at once, male or female. Pick its costume in the Rock
+  Shop, then wear head 6 (female) or head 7 (male) and the Messy Short hair so the character's own face and hair show.
+- **Rock Shop: everything unlocked** (Settings → Game): every outfit piece and instrument free.
+
+**🏠 It feels at home on PC**
 
 - **Trophies:** unlock in game with a pop-up, and show on the launcher's Trophies tab.
-- **Discord status:** your profile shows *Playing Rock Band 4* with the song and artist
+- **Discord status:** your profile shows *Playing Rock Band 4* with the song and artist.
 - **Your name in the game:** the launcher's profile name is player 1's.
-- **Quit from the main menu:** press B for a "Quit the game?" prompt.
+- **Quit from the main menu:** hold B (Circle) for 3 seconds for a "Quit the game?" prompt.
 - **Saves and logs where you can find them:** `user\` and `logs\` next to the game.
 
-## 🐞 Reporting a problem
+## 🧭 The launcher
+
+| Tab | What it does |
+|---|---|
+| **Play** | Starts the game, with your profile. |
+| **DLC** | Install `.pkg` add-ons, convert Clone Hero songs and Rock Band 3 customs (with their source), and turn your songs on or off. |
+| **Mods** | Your custom characters: add a mod's folder, turn each one on or off, choose male or female, see which Rock Shop costume it wears. |
+| **Trophies** | Your trophies, unlocked and locked. |
+| **Controls** | One table: each controller's player, instrument, auto strum, buttons and whammy/tilt calibration; the keyboard and the microphone below it. |
+| **Settings** | One page of cards: Display, Graphics, Game and Updates. |
+
+## 💡 Tips
+
+- Drop files on the launcher's window: `.pkg` add-ons and song folders on the DLC tab, character mods on the Mods tab.
+- If converted songs don't show their source, use **Rebuild Song Cache** in the game.
+- Custom characters and the main menu fix live in `mods\` next to the game, built from your own files by the launcher.
+
+## 🐞 Found a problem?
 
 [Open an issue](https://github.com/Jacxpearce/Rock-Band-4-PC/issues) with what you were doing, and attach the logs
 from that session. They're all in `logs\` next to the game: `RB4Native.log` (the game) and `launcher_*.log`
 (the launcher).
 
-### Known issues
+**Known issues**
 
 - Online play is off: the game runs as if PlayStation Network were unavailable.
 - The first songs after an update can stutter while shaders compile again.
 - Instruments have mostly been tested with a CRKD guitar; drums and other guitars may need remapping.
-- Installs from 0.1.4 to 0.1.8 keep saves and trophies in `%APPDATA%\RB4Recomp` instead of `user\`. The game and launcher both still find them there.
+- Custom characters don't blink or lip-sync, and their hair doesn't swing.
+- Character mods that use Guitar Hero's own skeleton (no `.ske.xen` in the mod) can't be added.
+- A community song whose audio file has fewer channels than its `.mogg.dta` lists can crash the game when you scroll
+  past it: fix the song's `.mogg.dta`.
+- Installs from 0.1.4 to 0.1.8 keep saves and trophies in `%APPDATA%\RB4Recomp` instead of `user\`. The game and
+  launcher both still find them there.
 
-## ⚙️ How it works
+## 🙏 Thanks
 
-The PS4 has an x86-64 CPU, Rock Band 4's own code runs **directly on your CPU**, unchanged. There's
-no CPU emulation. `RB4Native.exe` loads the game's code and gives it what the PS4 would: threads, files, memory,
-saves, trophies, audio and controllers. Graphics, video and a few system libraries still come from
-[shadPS4](https://github.com/shadps4-emu/shadPS4), which translates the PS4's GPU commands to Vulkan, until this
-project has a renderer of its own.
+- [shadPS4](https://github.com/shadps4-emu/shadPS4) and the [shadPS4-rb4](https://github.com/mothership-q/shadPS4-rb4)
+  fork (GPL-2.0-or-later): the renderer and PS4 libraries
+- The [Bloodborne PC port](https://github.com/Supermedo/bloodborne_pc) (GPL-2.0-or-later): several graphics fixes
+- The players who sent builds and logs, including ultrawide support and the quad permute fix (shreddingvegeta)
+- RecompLauncher by Gustavo Garcia (MIT): the launcher, as in [TBRBRecomp](https://github.com/ElGuslml/TBRBRecomp)
+- [LibForge](https://github.com/maxton/LibForge) (LGPL 2.1): ForgeTool, for song conversion
+- [Xelu's Free Controller Prompts](https://thoseawesomeguys.com/prompts/) (CC0): button glyphs in the launcher
+- Dear ImGui, SDL, toml++ and stb; the Oswald and Source Sans 3 fonts (SIL Open Font License)
+- The Guitar Hero World Tour: Definitive Edition modding community, whose character mods the Mods tab reads
+- Harmonix, for Rock Band 4
 
-## 🔧 Building from source
+## 🛠️ For developers
 
-You need Windows with **Visual Studio 2022 or later Build Tools** (C++, plus the **C++ Clang Compiler for Windows**
-component), CMake, Ninja and Git. Then double-click `_build\build_all.bat`.
+**How it works.** The PS4 has an x86-64 CPU, so Rock Band 4's own code runs **directly on your CPU**, unchanged:
+there's no CPU emulation. `RB4Native.exe` loads the game's code and gives it what the PS4 would: threads, files,
+memory, saves, trophies, audio and controllers. Graphics, video and a few system libraries still come from shadPS4,
+which translates the PS4's GPU commands to Vulkan. Game files in `mods\` next to the game are read in place of the
+game's own (custom characters, the main menu fix).
 
-It shows each step as it goes and:
+**Building.** You need Windows with **Visual Studio 2022 or later Build Tools** (C++, plus the **C++ Clang Compiler
+for Windows** component), CMake, Ninja and Git. Then run `_build\build_all.bat`. It:
 
 1. clones [mothership-q/shadPS4-rb4](https://github.com/mothership-q/shadPS4-rb4) (branch `rb4dx`, commit `39e61201`)
    into `_build\src` and applies `_build\patches\` in order;
 2. builds `RB4Native.exe` and the launcher;
 3. writes the package to `RB4Recomp\` and the release to `Releases\RB4PC-<version>.zip`.
 
-Every build is the next version (0.1.9 → 0.2.0 → 0.2.1…): the build updates `_build\launcher\res\version.h` and the
-"Latest version" line at the top of this file, and puts them back if it fails. To publish, attach the zip to a GitHub
-release tagged with that version (for example `v0.2.0`); launchers then offer it as an update.
-
-The first build takes 20 to 60 minutes. The Convert tab's ForgeTool is copied in when it has been built in
-`D:\LibForge-RE\LibForge`. Build logs: `_build\build_all.log`, `_build\build.log` and
+Every build is the next version: the build updates `_build\launcher\res\version.h` and the "Latest version" line at
+the top of this file. To publish, attach the zip to a GitHub release tagged with that version (for example `v0.3.7`);
+launchers then offer it as an update. The first build takes 20 to 60 minutes. The DLC tab's ForgeTool is copied in
+when it has been built in `D:\LibForge-RE\LibForge`. Build logs: `_build\build_all.log`, `_build\build.log` and
 `_build\launcher\launcher_build.log`.
 
 | Folder | What's in it |
 |---|---|
-| `_build\patches\` | This project's changes to shadPS4: fixes, the installer, and the native runtime |
-| `_build\launcher\` | The launcher (RecompLauncher with Rock Band 4's profile) |
+| `_build\patches\` | This project's changes to shadPS4: fixes, the installer and the native runtime |
+| `_build\launcher\` | The launcher (RecompLauncher with Rock Band 4's profile), and the icon in `res\` |
 | `NativeRuntime\` | The standalone native runtime, and notes on the game's imports |
 | `NativeRenderer\` | Notes and tools toward a renderer of this project's own |
 
-## 🙏 Credits
+## 🤖 A note about AI
 
-- [shadPS4](https://github.com/shadps4-emu/shadPS4) and the [shadPS4-rb4](https://github.com/mothership-q/shadPS4-rb4)
-  fork (GPL-2.0-or-later) — the renderer and PS4 libraries
-- The [Bloodborne PC port](https://github.com/Supermedo/bloodborne_pc) (GPL-2.0-or-later) — several graphics fixes
-- The players who sent builds and logs, including ultrawide support and the quad permute fix (shreddingvegeta)
-- RecompLauncher by Gustavo Garcia (MIT) — the launcher
-- [LibForge](https://github.com/maxton/LibForge) (LGPL 2.1) — ForgeTool, for song conversion
-- [Xelu's Free Controller Prompts](https://thoseawesomeguys.com/prompts/) (CC0) — button glyphs in launcher
-- Dear ImGui, SDL, toml++ and stb; the Oswald and Source Sans 3 fonts (SIL Open Font License)
-- Harmonix, for Rock Band 4
+Much of this project was written with the help of Claude (Anthropic), working from the game's own behaviour, logs
+and players' reports. Every change is tested in game before release, but if something looks off, please
+[open an issue](https://github.com/Jacxpearce/Rock-Band-4-PC/issues).
 
 ## 📜 License
 
 `RB4Native.exe` is built from shadPS4 and, like this project's patches to it, is under the GPL-2.0-or-later. The
 launcher is under the MIT License. Third-party components keep their own licenses (`licenses\` in a release).
 
-Rock Band is a trademark of Harmonix Music Systems. This project is not affiliated with or endorsed by Harmonix, Sony
-Interactive Entertainment or the shadPS4 project.
+Rock Band is a trademark of Harmonix Music Systems. Guitar Hero is a trademark of Activision. This project is not
+affiliated with or endorsed by Harmonix, Activision, Sony Interactive Entertainment or the shadPS4 project.
