@@ -1,0 +1,48 @@
+From 08384a4f319b73dd068b1db1ffd27080f0bd7b68 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Mon, 14 Dec 2026 13:46:48 -0500
+Subject: [PATCH] rb4native: hold Circle to quit, each pad's hold of its own
+
+The game reads several pads in turn; a pad without Circle ended the hold of
+the one with it, so the prompt never opened.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Jnri5zWEn2N7sPHcLwG3Bc
+---
+ src/rb4native/host/quit_prompt.cpp | 13 ++++++++-----
+ 1 file changed, 8 insertions(+), 5 deletions(-)
+
+diff --git a/src/rb4native/host/quit_prompt.cpp b/src/rb4native/host/quit_prompt.cpp
+index 334992a3..70e89c23 100644
+--- a/src/rb4native/host/quit_prompt.cpp
++++ b/src/rb4native/host/quit_prompt.cpp
+@@ -42,7 +42,9 @@ std::atomic<bool> g_open{false};
+ std::mutex g_mutex;
+ std::map<s32, u32> g_previous;  // each pad's buttons at its last read
+ u32 g_hidden = 0;               // buttons kept from the game until they are let go
+-u64 g_circle_since = 0;         // when Circle went down on the main menu (GetTickCount64), 0: not held
++// When Circle went down on the main menu (GetTickCount64), each pad's: the game reads several pads in turn, and one
++// without Circle must not end another's hold.
++std::map<s32, u64> g_circle_since;
+ constexpr u64 kHoldMs = 3000;
+ 
+ // theRBMetaState's current and pending layouts; false when the object is not where version 2.21
+@@ -133,10 +135,11 @@ void QuitPromptFilter(s32 handle, PadData* data, s32 count) {
+             Log("quit prompt: closed");
+         }
+     } else {
+-        if ((pressed & kCircle) && OnMainMenu()) g_circle_since = GetTickCount64();
+-        if (!(now & kCircle)) g_circle_since = 0;
+-        if (g_circle_since && GetTickCount64() - g_circle_since >= kHoldMs) {
+-            g_circle_since = 0;
++        u64& since = g_circle_since[handle];
++        if ((pressed & kCircle) && OnMainMenu()) since = GetTickCount64();
++        if (!(now & kCircle)) since = 0;
++        if (since && GetTickCount64() - since >= kHoldMs) {
++            since = 0;
+             if (OnMainMenuQuiet()) {
+                 g_open = true;
+                 g_hidden |= kCircle;
+-- 
+2.43.0
+

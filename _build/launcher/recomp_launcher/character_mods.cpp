@@ -714,6 +714,12 @@ Outfit ReadOutfit(const Bytes& data) {
 }
 
 struct Skeleton {
+  std::string path;                           // its own path, as written in it
+  uint32_t version = 4;
+  std::vector<int32_t> parents;               // the root is its own parent
+  std::vector<std::array<float, 13>> locals;  // rotation, scale, translation (m), three ones
+  std::vector<std::array<float, 12>> inverse; // the inverse bind matrices (4x3, cm)
+  Bytes tail;                                 // what follows the names, kept as it is
   std::vector<std::string> names;
   std::vector<V3> joints;  // bind positions, cm
   int Find(const std::string& name) const {
@@ -724,19 +730,27 @@ struct Skeleton {
 
 Skeleton ReadRbSkeleton(const Bytes& d) {
   Reader r(d, false);
-  r.U32();
-  r.Skip(r.U32());  // its path
-  r.U32();          // version
+  Skeleton s;
+  if (r.U32() != 1) Fail("a costume's skeleton is not one this reads");
+  s.path = r.Str(r.U32());
+  s.version = r.U32();
   const uint32_t count = r.U32();
   if (count > 1024) Fail("a costume's skeleton is not one this reads");
-  r.Skip(4 * size_t(count));
-  r.Skip(4 * size_t(r.U32()));
-  r.Skip(52 * size_t(r.U32()));
+  for (uint32_t i = 0; i < count; ++i) s.parents.push_back(r.I32());
+  r.Skip(4 * size_t(r.U32()));  // the children, made again when written
+  const uint32_t nlocal = r.U32();
+  for (uint32_t i = 0; i < nlocal; ++i) {
+    std::array<float, 13> l{};
+    for (float& f : l) f = r.F32();
+    s.locals.push_back(l);
+  }
   const uint32_t ninv = r.U32();
-  Skeleton s;
   for (uint32_t i = 0; i < ninv; ++i) {
+    std::array<float, 12> raw{};
+    for (float& f : raw) f = r.F32();
+    s.inverse.push_back(raw);
     double m[4][3];
-    for (auto& row : m) for (double& v : row) v = r.F32();
+    for (int k = 0; k < 12; ++k) m[k / 3][k % 3] = raw[size_t(k)];
     // joint = -t * inverse(R) (row vectors): solve p * R = -t.
     const double a = m[0][0], b = m[0][1], c = m[0][2], dd = m[1][0], e = m[1][1], f = m[1][2], g = m[2][0], h = m[2][1],
                  k = m[2][2];
@@ -755,8 +769,74 @@ Skeleton ReadRbSkeleton(const Bytes& d) {
   }
   const uint32_t nnames = r.U32();
   for (uint32_t i = 0; i < nnames; ++i) s.names.push_back(r.Str(r.U32()));
-  if (s.names.size() != s.joints.size()) Fail("a costume's skeleton is not one this reads");
+  if (s.names.size() != s.joints.size() || s.names.size() != count || s.locals.size() != count)
+    Fail("a costume's skeleton is not one this reads");
+  s.tail.assign(d.begin() + ptrdiff_t(r.o), d.end());
   return s;
+}
+
+// The skeleton as the game's file: the children are each bone's offsets then lists (the root left out of its own),
+// then the root.
+Bytes WriteRbSkeleton(const Skeleton& s) {
+  const size_t n = s.names.size();
+  Bytes b;
+  PutU32(b, 1);
+  PutU32(b, uint32_t(s.path.size()));
+  b.insert(b.end(), s.path.begin(), s.path.end());
+  PutU32(b, s.version);
+  PutU32(b, uint32_t(n));
+  for (int32_t p : s.parents) PutU32(b, uint32_t(p));
+  std::vector<uint32_t> children;
+  std::vector<uint32_t> offsets;
+  uint32_t root = 0;
+  for (size_t i = 0; i < n; ++i) {
+    offsets.push_back(uint32_t(n + 1 + children.size()));
+    for (size_t j = 0; j < n; ++j)
+      if (size_t(s.parents[j]) == i && j != i) children.push_back(uint32_t(j));
+    if (s.parents[i] == int32_t(i) || s.parents[i] < 0) root = uint32_t(i);
+  }
+  offsets.push_back(uint32_t(n + 1 + children.size()));
+  PutU32(b, uint32_t(offsets.size() + children.size() + 1));
+  for (uint32_t v : offsets) PutU32(b, v);
+  for (uint32_t v : children) PutU32(b, v);
+  PutU32(b, root);
+  PutU32(b, uint32_t(n));
+  for (const auto& l : s.locals) for (float f : l) PutF32(b, f);
+  PutU32(b, uint32_t(n));
+  for (const auto& m : s.inverse) for (float f : m) PutF32(b, f);
+  PutU32(b, uint32_t(n));
+  for (const std::string& name : s.names) {
+    PutU32(b, uint32_t(name.size()));
+    b.insert(b.end(), name.begin(), name.end());
+  }
+  b.insert(b.end(), s.tail.begin(), s.tail.end());
+  return b;
+}
+
+// The costume's skeleton with the head's face bones added (those under bone_head it lacks), as the head piece has
+// them: so the costume's face moves with the game's face animations (blinks, lip-sync), which drive bones by name.
+Skeleton WithFaceBones(Skeleton costume, const Skeleton& head) {
+  const int head_bone = head.Find("bone_head");
+  if (head_bone < 0 || costume.Find("bone_head") < 0) return costume;
+  auto under_head = [&](int i) {
+    for (int guard = 0; guard < 64 && i >= 0; ++guard) {
+      if (i == head_bone) return true;
+      if (head.parents[size_t(i)] == i) return false;
+      i = head.parents[size_t(i)];
+    }
+    return false;
+  };
+  for (size_t i = 0; i < head.names.size(); ++i) {
+    if (int(i) == head_bone || !under_head(int(i)) || costume.Find(head.names[i]) >= 0) continue;
+    const int parent = costume.Find(head.names[size_t(head.parents[i])]);
+    if (parent < 0) continue;  // its parent is added first (the head's order is parents first)
+    costume.parents.push_back(parent);
+    costume.locals.push_back(head.locals[i]);
+    costume.inverse.push_back(head.inverse[i]);
+    costume.names.push_back(head.names[i]);
+    costume.joints.push_back(head.joints[i]);
+  }
+  return costume;
 }
 
 constexpr size_t kMeshHeader = 8 + 20 + 5 + 12;  // magic, version, vertex type, counts, flags, three values
@@ -868,6 +948,24 @@ constexpr BoneName kSideBones[] = {
     {"Hand_Ring_Base", "ringfinger01"}, {"Hand_Ring_Mid", "ringfinger02"}, {"Hand_Ring_Top", "ringfinger03"},
     {"Hand_Pinkey_Base", "pinky01"}, {"Hand_Pinkey_Mid", "pinky02"}, {"Hand_Pinkey_Top", "pinky03"},
     {"Hand_Thumb_Base", "thumb01"}, {"Hand_Thumb_Mid", "thumb02"}, {"Hand_Thumb_Top", "thumb03"},
+};
+// The face's bones (Guitar Hero's full names) and the Rock Band 4 head's.
+constexpr BoneName kFaceBones[] = {
+    {"Bone_Jaw", "bone_jaw"},
+    {"Bone_Eye_L", "bone_eye_L"}, {"Bone_Eye_R", "bone_eye_R"},
+    {"Bone_Eyelid_Upper_L", "bone_upperEyelid_mid_L"}, {"Bone_Eyelid_Upper_R", "bone_upperEyelid_mid_R"},
+    {"Bone_Eyelid_Lower_L", "bone_lowerEyelid_mid_L"}, {"Bone_Eyelid_Lower_R", "bone_lowerEyelid_mid_R"},
+    {"Bone_Brow_L", "bone_brow_mid_L"}, {"Bone_Brow_R", "bone_brow_mid_R"},
+    {"Bone_Brow_Mid_L", "bone_brow_in2_L"}, {"Bone_Brow_Mid_R", "bone_brow_in2_R"},
+    {"Bone_Cheek_L", "bone_cheek_mid_L"}, {"Bone_Cheek_R", "bone_cheek_mid_R"},
+    {"Bone_Cheek_Upper_L", "bone_upperCheek_mid_L"}, {"Bone_Cheek_Upper_R", "bone_upperCheek_mid_R"},
+    {"Bone_Mouth_L", "bone_upperlip_corner_L"}, {"Bone_Mouth_R", "bone_upperlip_corner_R"},
+    {"Bone_Lip_Upper_Mid", "bone_upperlip_mid"}, {"Bone_Lip_Lower_Mid", "bone_lowerlip_mid"},
+    {"Bone_Lip_Upper_L", "bone_upperlip_L"}, {"Bone_Lip_Upper_R", "bone_upperlip_R"},
+    {"Bone_Lip_Lower_L", "bone_lowerlip_L"}, {"Bone_Lip_Lower_R", "bone_lowerlip_R"},
+    {"Bone_Lip_Upper_Corner_L", "bone_upperlip_corner_L"}, {"Bone_Lip_Upper_Corner_R", "bone_upperlip_corner_R"},
+    {"Bone_Lip_Lower_Corner_L", "bone_lowerlip_corner_L"}, {"Bone_Lip_Lower_Corner_R", "bone_lowerlip_corner_R"},
+    {"Bone_Nostrils", "bone_nose_MID"}, {"Bone_Tongue", "bone_tongue2"},
 };
 // Where a Rock Band 4 bone missing from a costume's skeleton goes instead.
 constexpr BoneName kRbFallback[] = {
@@ -1256,6 +1354,7 @@ struct CostumePlan {
     f.insert(mesh);
     f.insert(color);
     f.insert(textures.begin(), textures.end());
+    f.insert(skeleton);
     return f;
   }
 };
@@ -1312,7 +1411,12 @@ void BuildCharacter(const ArkIndex& index, const fs::path& folder, bool male, co
                     std::vector<std::pair<std::string, Bytes>>& files) {
   const ModFiles mod = FindModFiles(folder);
   const GhSkeleton gh = ReadGhSkeleton(ReadAll(mod.skeleton));
-  const Skeleton rb = ReadRbSkeleton(index.Load(plan.skeleton));
+  // The costume's skeleton, with the face bones of the head every custom character of its gender wears (hidden).
+  const std::string head_skeleton = std::string(male ? kMaleHidden[0] : kFemaleHidden[0]);
+  const std::string head_skel_path = head_skeleton.substr(0, head_skeleton.size() - std::string(".char_ps4").size()) + ".skel_ps4";
+  const Skeleton costume_skel = ReadRbSkeleton(index.Load(plan.skeleton));
+  const Skeleton rb = index.Has(head_skel_path) ? WithFaceBones(costume_skel, ReadRbSkeleton(index.Load(head_skel_path)))
+                                                : costume_skel;
 
   // The Rock Band 4 bone (an index of the costume's skeleton) of a Rock Band 4 name, through the fallbacks.
   auto rb_bone = [&](std::string name) {
@@ -1338,6 +1442,14 @@ void BuildCharacter(const ArkIndex& index, const fs::path& folder, bool male, co
       rb_name[i] = std::string(b.rb) == "pelvis" ? "bone_pelvis" : std::string("bone_") + side + "-" + b.rb;
     }
   }
+  // The face's bones onto the head's (when the skeleton has them): they are what blinks and sings.
+  std::vector<bool> face(gh.keys.size(), false);
+  for (const BoneName& b : kFaceBones) {
+    const int i = gh.Find(b.gh);
+    if (i < 0 || rb.Find(b.rb) < 0) continue;
+    rb_name[i] = b.rb;
+    face[size_t(i)] = true;
+  }
   // Bones without one go with their nearest ancestor that has one.
   std::vector<int> owner(gh.keys.size(), -1);  // the Guitar Hero bone whose Rock Band 4 bone it follows
   for (size_t i = 0; i < gh.keys.size(); ++i) {
@@ -1362,6 +1474,12 @@ void BuildCharacter(const ArkIndex& index, const fs::path& folder, bool male, co
   for (size_t i = 0; i < gh.keys.size(); ++i) {
     fit[i].from = gh.joints[counterpart[target[i]]];
     fit[i].to = rb.joints[target[i]];
+  }
+  // The face moves with the head as one piece, as before: its own shape kept, only its bones now the head's face bones
+  // (bound where the game's head has them, so at rest nothing moves).
+  if (const int head_gh = gh.Find("Bone_Head"); head_gh >= 0) {
+    for (size_t i = 0; i < gh.keys.size(); ++i)
+      if (face[i]) fit[i] = fit[size_t(head_gh)];
   }
   auto ghj = [&](const std::string& n) -> const V3* { const int i = gh.Find(n); return i >= 0 ? &gh.joints[i] : nullptr; };
   auto rbj = [&](const std::string& n) { return rb.joints[rb_bone(n)]; };
@@ -1543,6 +1661,7 @@ void BuildCharacter(const ArkIndex& index, const fs::path& folder, bool male, co
   }
   for (const auto& t : T) for (uint32_t v : t) PutU32(mesh, v);
   files.emplace_back(plan.mesh, std::move(mesh));
+  if (rb.names.size() > costume_skel.names.size()) files.emplace_back(plan.skeleton, WriteRbSkeleton(rb));
 
   // The colour map; the material's other maps made plain (no tint masks, a flat normal, a matte finish).
   const RbTexture color = ReadRbTexture(index.Load(plan.color));
