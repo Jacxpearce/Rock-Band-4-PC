@@ -11,7 +11,7 @@
   <a href="https://github.com/Jacxpearce/Rock-Band-4-PC/issues"><img src="https://img.shields.io/github/issues/Jacxpearce/Rock-Band-4-PC?label=issues" alt="Issues"></a>
 </p>
 
-**Latest version: 0.5.1**
+**Latest version: 0.5.2**
 
 > [!IMPORTANT]
 > **The game is not included.** This project and its releases contain no game code, data, art or keys. You need your

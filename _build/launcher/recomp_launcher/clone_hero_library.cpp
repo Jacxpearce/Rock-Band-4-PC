@@ -24,7 +24,9 @@ std::string Utf8(const fs::path& path) {
 
 fs::path PathOfUtf8(const std::string& text) { return fs::path(std::u8string(text.begin(), text.end())); }
 
-// What a song is now: a .sng's size and time; a folder's files' count, sizes and newest time (its chart, ini, audio).
+// What a song is now: a .sng's size and time; a folder's files' count, sizes and newest time (its chart, ini, audio),
+// and what ForgeTool makes of it (kMade): a song made by an older ForgeTool is made again once.
+constexpr const char* kMade = "anim1";  // songs with band animation, camera cuts and lip-sync
 std::string Stamp(const ConvertSource& source) {
   std::error_code ec;
   uint64_t count = 0, bytes = 0;
@@ -46,8 +48,8 @@ std::string Stamp(const ConvertSource& source) {
     }
   }
   char text[96];
-  std::snprintf(text, sizeof(text), "%llu:%llu:%lld", (unsigned long long)count, (unsigned long long)bytes,
-                (long long)newest);
+  std::snprintf(text, sizeof(text), "%llu:%llu:%lld:%s", (unsigned long long)count, (unsigned long long)bytes,
+                (long long)newest, kMade);
   return text;
 }
 
