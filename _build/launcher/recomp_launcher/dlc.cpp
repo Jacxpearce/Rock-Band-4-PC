@@ -13,6 +13,7 @@
 #include <array>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <cwchar>
 #include <cwctype>
@@ -20,7 +21,9 @@
 #include <iterator>
 #include <map>
 #include <mutex>
+#include <regex>
 #include <set>
+#include <sstream>
 #include <utility>
 
 #include "game.h"
@@ -599,8 +602,87 @@ std::vector<std::pair<uint32_t, uint32_t>> MoggBlockPoints(const std::vector<uin
   return points;
 }
 
+// The channels of an unencrypted mogg (version 10), from its Vorbis header; 0 when it can't tell.
+int MoggChannels(const std::filesystem::path& mogg) {
+  std::ifstream in(mogg, std::ios::binary);
+  uint32_t head[2] = {};
+  if (!in.read(reinterpret_cast<char*>(head), sizeof(head)) || head[0] != 10) return 0;
+  uint8_t page[27 + 255 + 12];
+  in.seekg(std::streamoff(head[1]));
+  if (!in.read(reinterpret_cast<char*>(page), 27) || std::memcmp(page, "OggS", 4) != 0) return 0;
+  const int segments = page[26];
+  if (!in.read(reinterpret_cast<char*>(page + 27), segments + 12)) return 0;
+  const uint8_t* id = page + 27 + segments;
+  return id[0] == 1 && std::memcmp(id + 1, "vorbis", 6) == 0 ? id[11] : 0;
+}
+
+// A mogg.dta's text with no channel past `channels`: in a track's list, (crowd_channels ...) and the like the missing
+// channels dropped (an entry left empty dropped), and pans, vols and cores cut to one value per channel. Unchanged when
+// nothing names a missing channel.
+std::string TrimChannelList(const std::string& text, int channels) {
+  static const std::regex entry(R"(\(\s*([A-Za-z_][A-Za-z0-9_]*)\s*\(([-0-9.\s]*)\)\s*\))");
+  std::string out;
+  size_t copied = 0;
+  for (auto it = std::sregex_iterator(text.begin(), text.end(), entry); it != std::sregex_iterator(); ++it) {
+    const std::smatch& m = *it;
+    const std::string name = m[1];
+    const bool per_channel = name == "pans" || name == "vols" || name == "cores";
+    std::istringstream values(m[2].str());
+    std::vector<std::string> kept;
+    size_t count = 0;
+    for (std::string value; values >> value; ++count) {
+      if (per_channel ? kept.size() < size_t(channels)
+                      : value.find('.') != std::string::npos || std::atoi(value.c_str()) < channels) {
+        kept.push_back(value);
+      }
+    }
+    if (kept.size() == count) continue;
+    std::string joined;
+    for (const std::string& value : kept) joined += (joined.empty() ? "" : " ") + value;
+    out.append(text, copied, size_t(m.position(0)) - copied);
+    if (!kept.empty()) {
+      out.append(text, size_t(m.position(0)), size_t(m.position(2) - m.position(0)));
+      out += joined;
+      out.append(text, size_t(m.position(2) + m.length(2)), size_t(m.position(0) + m.length(0) - m.position(2) - m.length(2)));
+    }
+    copied = size_t(m.position(0) + m.length(0));
+  }
+  if (copied == 0) return text;
+  out.append(text, copied);
+  return out;
+}
+
+// A song whose mogg.dta names more channels than its mogg has (some packs' mistake: For Whom the Bell Tolls (GHM)
+// lists 16, its mogg has 14) crashes the game's audio mixer when its preview plays: the list trimmed to the mogg, the
+// original kept beside it as .mogg.dta.bak. Whether it was changed.
+bool FixChannelList(const std::filesystem::path& mogg) {
+  const int channels = MoggChannels(mogg);
+  if (channels <= 0) return false;  // encrypted or not Vorbis: left alone
+  std::filesystem::path dta = mogg;
+  dta += L".dta";
+  std::string text;
+  {
+    std::ifstream in(dta, std::ios::binary);
+    if (!in) return false;
+    text.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+  }
+  const std::string fixed = TrimChannelList(text, channels);
+  if (fixed == text) return false;
+  std::filesystem::path backup = dta;
+  backup += L".bak";
+  std::error_code ec;
+  if (!std::filesystem::exists(backup, ec)) {
+    std::ofstream(backup, std::ios::binary) << text;
+  }
+  std::ofstream out(dta, std::ios::binary | std::ios::trunc);
+  if (!(out << fixed)) return false;  // read-only: left as it is
+  Log("dlc: the audio channel list fixed to %d channels in %s", channels, Utf8(dta.wstring()).c_str());
+  return true;
+}
+
 // The moggs of an add-on folder (songs\<name>\<name>.mogg) whose seek table ForgeTool made at page starts, rewritten;
-// how many. Only the header (a few KB) is read for the others, and a read-only one is left as it is.
+// how many. Only the header (a few KB) is read for the others, and a read-only one is left as it is. Each song's
+// mogg.dta is checked against its mogg's channels too (FixChannelList).
 int RepairPreviews(const std::filesystem::path& addon) {
   int repaired = 0;
   std::error_code ec;
@@ -609,6 +691,7 @@ int RepairPreviews(const std::filesystem::path& addon) {
     if (!song.is_directory(song_ec)) continue;
     for (const auto& file : std::filesystem::directory_iterator(song.path(), song_ec)) {
       if (file.path().extension() != L".mogg") continue;
+      FixChannelList(file.path());
       uint32_t head[5] = {};
       std::vector<uint32_t> table;
       {
