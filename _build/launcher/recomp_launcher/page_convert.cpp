@@ -710,9 +710,23 @@ void App::ConvertColumn(const ImRect& area, bool dlc_busy) {
                   [&] { BrowseDlc(); });
       });
 
-  // Clone Hero Songs: the library's folder, and what its reading or making is doing.
+  // Clone Hero Songs: Sources (each top folder's source, at the right), the library's folder, what it is doing.
   card(
-      t_.clone_hero_title, [](float) {},
+      t_.clone_hero_title,
+      [&](float top) {
+        const char* label = dlc_sources_open_ ? t_.convert_close : t_.clone_hero_sources;
+        const float bw = ButtonWidth(small, label);
+        if (Button("##clone_hero_sources", ImVec2(x + width - bw, top), small, label)) {
+          dlc_sources_open_ = !dlc_sources_open_;
+          dlc_convert_open_ = false;
+          if (dlc_sources_open_) {
+            clone_hero_folders_ = CloneHeroTopFolders(exe_dir_);
+            clone_hero_sources_ = CloneHeroSources(exe_dir_);
+          }
+        }
+        ids.push_back({ImGui::GetItemID(), ImGui::GetItemID()});
+        sources_card_id_ = ImGui::GetItemID();
+      },
       [&] {
         const bool has = !clone_hero_folder_.empty();
         path_line(t_.clone_hero_folder, clone_hero_folder_, "##clone_hero_choose", has, [&] { BrowseCloneHero(); });
@@ -741,6 +755,7 @@ void App::ConvertColumn(const ImRect& area, bool dlc_busy) {
         const float bw = ButtonWidth(small, label);
         if (Button("##convert_open", ImVec2(x + width - bw, top), small, label)) {
           dlc_convert_open_ = !dlc_convert_open_;
+          dlc_sources_open_ = false;
           if (dlc_convert_open_ && convert_panel_first_) RequestFocus(convert_panel_first_);
         }
         ids.push_back({ImGui::GetItemID(), ImGui::GetItemID()});
@@ -765,7 +780,9 @@ void App::ConvertColumn(const ImRect& area, bool dlc_busy) {
   ColumnNav(ids);
   // Right from the column: the convert list while it is open, else the add-ons (ImGui would not reach their rows).
   ImGuiContext& g = *GImGui;
-  const ImGuiID right_target = dlc_convert_open_ ? convert_panel_first_ : dlc_list_entry_;
+  const ImGuiID right_target = dlc_convert_open_   ? convert_panel_first_
+                               : dlc_sources_open_ ? sources_panel_first_
+                                                   : dlc_list_entry_;
   if (right_target && g.NavMoveSubmitted && g.NavMoveDir == ImGuiDir_Right &&
       std::any_of(ids.begin(), ids.end(), [&](const auto& id) { return id[0] == g.NavId || id[1] == g.NavId; })) {
     RequestFocus(right_target);
@@ -773,6 +790,67 @@ void App::ConvertColumn(const ImRect& area, bool dlc_busy) {
   }
   EndScroll();
   page_focus_ = first;
+}
+
+// The Clone Hero Songs card's Sources, at the right of the DLC tab while open: a row for each of the library's top
+// folders, its name and the source typed for it (empty: Clone Hero). Leaving a field changed keeps it and reads the
+// library again: that folder's songs are made again under their new source.
+void App::CloneHeroSourcesPanel(const ImRect& area) {
+  constexpr Type kHeading{Font::kDisplayMedium, 26, 0.015f};
+  constexpr Type kSmall{Font::kRegular, 13};
+  constexpr Type kName{Font::kSemiBold, 15};
+  std::vector<std::array<ImGuiID, 2>> ids;
+  const float x = area.Min.x;
+  const float width = area.GetWidth();
+  DrawLabel(kHeading, ImVec2(x, area.Min.y), col::kText, t_.clone_hero_sources);
+  const float back_w = MeasureText(Type{Font::kSemiBold, 14.0f}, t_.dlc_back_to_list).x + Px(4.0f) + Px(14.0f * 0.95f);
+  if (Link("##sources_back", ImVec2(area.Max.x - back_w, area.Min.y + Px(8.0f)), t_.dlc_back_to_list, 14.0f)) {
+    dlc_sources_open_ = false;
+    if (sources_card_id_) RequestFocus(sources_card_id_);
+  }
+  const ImGuiID back_id = ImGui::GetItemID();
+  float top = area.Min.y + LineHeight(kHeading) + Px(6.0f);
+  top += DrawParagraph(kSmall, ImVec2(x, top), width, 1.4f, col::kTextMuted,
+                       clone_hero_folder_.empty() ? t_.clone_hero_sources_empty : t_.clone_hero_sources_intro) +
+         Px(10.0f);
+  FillRect(ImRect(ImVec2(x, top), ImVec2(area.Max.x, top + Snap(Px(1.0f)))), col::kHairline);
+
+  BeginScroll("##sources_panel", ImRect(ImVec2(x, top + Px(8.0f)), ImVec2(area.Max.x + Px(16.0f), area.Max.y)));
+  const ImVec2 origin = ImGui::GetCursorScreenPos();
+  float y = origin.y;
+  const float field_w = std::min(Px(260.0f), width * 0.5f);
+  bool changed = false;
+  for (const std::string& folder : clone_hero_folders_) {
+    ImGui::PushID(folder.c_str());
+    const ImRect row(ImVec2(x, y), ImVec2(x + width, y + Px(48.0f)));
+    DrawLabel(kName, ImVec2(x, row.GetCenter().y - LineHeight(kName) * 0.5f), col::kText,
+              Ellipsize(kName, folder, width - field_w - Px(16.0f)));
+    std::string& value = clone_hero_sources_[folder];
+    TextField("##source", ImRect(ImVec2(row.Max.x - field_w, row.Min.y + Px(4.0f)), ImVec2(row.Max.x, row.Max.y - Px(4.0f))),
+              &value, 40, "Clone Hero");
+    if (ImGui::IsItemDeactivatedAfterEdit()) changed = true;
+    ids.push_back({ImGui::GetItemID(), ImGui::GetItemID()});
+    FillRect(ImRect(ImVec2(row.Min.x, row.Max.y - Snap(Px(1.0f))), row.Max), col::kHairline);
+    ImGui::PopID();
+    y = row.Max.y;
+  }
+  ImGui::SetCursorScreenPos(origin);
+  ImGui::Dummy(ImVec2(width, y - origin.y + Px(8.0f)));
+  sources_panel_first_ = ids.empty() ? back_id : ids.front()[0];
+  ColumnNav(ids);
+  ImGuiContext& g = *GImGui;
+  if (g.NavMoveSubmitted && g.NavMoveDir == ImGuiDir_Left &&
+      std::any_of(ids.begin(), ids.end(), [&](const auto& id) { return id[0] == g.NavId; })) {
+    if (sources_card_id_) RequestFocus(sources_card_id_);
+    ImGui::NavMoveRequestCancel();
+  }
+  back_focus_ = sources_card_id_;
+  EndScroll();
+  if (changed) {
+    SaveCloneHeroSources(exe_dir_, clone_hero_sources_);
+    Log("clone hero: the folders' sources changed: reading the library again");
+    StartCloneHeroScan();
+  }
 }
 
 // The Convert songs card's list, at the right of the DLC tab while it is open: the source, the two ways to add songs,

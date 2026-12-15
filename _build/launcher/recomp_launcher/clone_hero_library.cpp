@@ -51,10 +51,10 @@ std::string Stamp(const ConvertSource& source) {
   return text;
 }
 
-// The index (clone_hero\index.txt): "stamp<TAB>add-on folder<TAB>song path" a line; the folder empty for a song that
-// failed.
+// The index (clone_hero\index.txt): "stamp<TAB>add-on folder<TAB>source code<TAB>song path" a line; the folder empty
+// for a song that failed. (Lines of 0.4.9 had no source code: Clone Hero's.)
 struct Entry {
-  std::string stamp, folder;
+  std::string stamp, folder, origin = "clone_hero";
 };
 using Index = std::map<std::string, Entry>;  // by the song's path (UTF-8)
 
@@ -66,10 +66,15 @@ Index LoadIndex(const fs::path& exe_dir) {
   std::string line;
   while (std::getline(in, line)) {
     if (!line.empty() && line.back() == '\r') line.pop_back();
-    const size_t a = line.find('\t');
-    const size_t b = a == std::string::npos ? a : line.find('\t', a + 1);
-    if (b == std::string::npos) continue;
-    index[line.substr(b + 1)] = {line.substr(0, a), line.substr(a + 1, b - a - 1)};
+    std::vector<std::string> fields;
+    for (size_t at = 0;;) {
+      const size_t tab = line.find('\t', at);
+      fields.push_back(line.substr(at, tab == std::string::npos ? std::string::npos : tab - at));
+      if (tab == std::string::npos) break;
+      at = tab + 1;
+    }
+    if (fields.size() == 3) index[fields[2]] = {fields[0], fields[1]};
+    if (fields.size() == 4) index[fields[3]] = {fields[0], fields[1], fields[2]};
   }
   return index;
 }
@@ -82,7 +87,9 @@ void SaveIndex(const fs::path& exe_dir, const Index& index) {
   part += ".part";
   {
     std::ofstream out(part, std::ios::binary | std::ios::trunc);
-    for (const auto& [song, entry] : index) out << entry.stamp << '\t' << entry.folder << '\t' << song << '\n';
+    for (const auto& [song, entry] : index) {
+      out << entry.stamp << '\t' << entry.folder << '\t' << entry.origin << '\t' << song << '\n';
+    }
   }
   fs::rename(part, path, ec);
 }
@@ -125,6 +132,50 @@ void SaveCloneHeroFolder(const fs::path& exe_dir, const fs::path& folder) {
 
 fs::path CloneHeroData(const fs::path& exe_dir) { return exe_dir / "clone_hero"; }
 
+std::map<std::string, std::string> CloneHeroSources(const fs::path& exe_dir) {
+  std::map<std::string, std::string> sources;
+  std::ifstream in(CloneHeroData(exe_dir) / "sources.txt", std::ios::binary);
+  std::string line;
+  while (std::getline(in, line)) {
+    if (!line.empty() && line.back() == '\r') line.pop_back();
+    const size_t tab = line.find('\t');
+    if (tab != std::string::npos && tab + 1 < line.size()) sources[line.substr(0, tab)] = line.substr(tab + 1);
+  }
+  return sources;
+}
+
+void SaveCloneHeroSources(const fs::path& exe_dir, const std::map<std::string, std::string>& sources) {
+  std::error_code ec;
+  fs::create_directories(CloneHeroData(exe_dir), ec);
+  std::ofstream out(CloneHeroData(exe_dir) / "sources.txt", std::ios::binary | std::ios::trunc);
+  for (const auto& [folder, name] : sources) {
+    const auto [code, shown] = CloneHeroSourceOf(name);
+    if (code == "clone_hero") continue;  // empty or Clone Hero itself: nothing to keep
+    out << folder << '\t' << name << '\n';
+    SaveSourceName(exe_dir, code, shown);  // the name the game's song list shows
+  }
+}
+
+std::vector<std::string> CloneHeroTopFolders(const fs::path& exe_dir) {
+  std::vector<std::string> folders;
+  std::error_code ec;
+  for (fs::directory_iterator it(CloneHeroFolder(exe_dir), ec), end; !ec && it != end; it.increment(ec)) {
+    std::error_code inner;
+    if (it->is_directory(inner)) folders.push_back(Utf8(it->path().filename()));
+  }
+  std::sort(folders.begin(), folders.end());
+  return folders;
+}
+
+std::pair<std::string, std::string> CloneHeroSourceOf(std::string name) {
+  while (!name.empty() && name.back() == ' ') name.pop_back();
+  while (!name.empty() && name.front() == ' ') name.erase(name.begin());
+  std::string code = SourceCode(name);
+  KnownSource(name, &code, &name);
+  if (code.empty()) return {"clone_hero", "Clone Hero"};
+  return {code, name};
+}
+
 std::string CloneHeroKey(const fs::path& song) {
   uint64_t hash = 1469598103934665603ull;  // FNV-1a
   for (const char c : Utf8(song)) hash = (hash ^ static_cast<unsigned char>(c)) * 1099511628211ull;
@@ -144,13 +195,19 @@ CloneHeroScan ScanCloneHero(const fs::path& exe_dir) {
     return scan;
   }
   Index index = LoadIndex(exe_dir);
+  const std::map<std::string, std::string> sources = CloneHeroSources(exe_dir);
   std::set<std::string> seen;
   for (ConvertSource& source : FindConvertSources(folder)) {
     if (source.con) continue;  // Rock Band 3 packages: the Convert column's
     const std::string key = Utf8(source.path);
     seen.insert(key);
+    // Its source: its top-level folder's, else Clone Hero.
+    const fs::path relative = source.path.lexically_relative(folder);
+    const auto top = relative.empty() || relative.begin() == relative.end() ? sources.end()
+                                                                              : sources.find(Utf8(*relative.begin()));
+    source.origin = CloneHeroSourceOf(top == sources.end() ? std::string() : top->second).first;
     const auto it = index.find(key);
-    if (it != index.end() && it->second.stamp == Stamp(source)) {
+    if (it != index.end() && it->second.stamp == Stamp(source) && it->second.origin == source.origin) {
       ++scan.known;
       continue;
     }
@@ -181,9 +238,9 @@ void SaveCloneHeroIndex(const fs::path& exe_dir, const Conversion::Progress& mad
       if (it != index.end() && !it->second.folder.empty() && it->second.folder != song.output) {
         RemoveSong(exe_dir, key, it->second.folder, false);
       }
-      index[key] = {Stamp(song.source), song.output};
+      index[key] = {Stamp(song.source), song.output, song.source.origin};
     } else if (song.state == Conversion::SongState::kFailed) {
-      index[key] = {Stamp(song.source), ""};
+      index[key] = {Stamp(song.source), "", song.source.origin};
     }
   }
   SaveIndex(exe_dir, index);

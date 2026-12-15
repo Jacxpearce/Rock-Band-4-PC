@@ -360,6 +360,9 @@ struct Texts {
   const char* convert_card_running;  // %d songs
   const char* dlc_back_to_list;
   const char* dlc_clone_hero_note;
+  const char* clone_hero_sources;        // the card's button, and the panel's title
+  const char* clone_hero_sources_intro;
+  const char* clone_hero_sources_empty;
   const char* clone_hero_none;
   const char* clone_hero_reading;
   const char* clone_hero_making;    // %d of %d, the song's name

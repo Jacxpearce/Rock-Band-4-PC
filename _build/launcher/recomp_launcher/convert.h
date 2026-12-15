@@ -33,6 +33,8 @@ struct ConvertSource {
   bool con = false;
   std::string title;   // UTF-8; the folder's or file's name when the song has none
   std::string artist;  // UTF-8; may be empty
+  // A PlayStation 4 game: this song's source code (ForgeTool's --origin), over the conversion's (SetOrigin).
+  std::string origin;
   // "Artist - Title", or the title alone.
   std::string Label() const { return artist.empty() ? title : artist + " - " + title; }
 };

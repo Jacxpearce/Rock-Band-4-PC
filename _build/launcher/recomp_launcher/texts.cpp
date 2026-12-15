@@ -4592,6 +4592,11 @@ Texts ForPs4(Texts t) {
   t.convert_card_count = "%d songs ready to convert.";
   t.convert_card_running = "Converting %d songs\xE2\x80\xA6";
   t.dlc_back_to_list = "Back to your add-ons";
+  t.clone_hero_sources = "Sources";
+  t.clone_hero_sources_intro =
+      "Each folder's songs go under the source you type here; left empty, under Clone Hero. Songs move when you leave "
+      "the field.";
+  t.clone_hero_sources_empty = "Choose your Clone Hero folder first.";
   t.dlc_clone_hero_note =
       "You no longer need to convert Clone Hero songs: choose your Clone Hero folder above and they are added to the "
       "game for you.";

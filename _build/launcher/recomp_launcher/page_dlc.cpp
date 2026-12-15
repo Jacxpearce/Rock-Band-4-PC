@@ -504,6 +504,8 @@ void App::DlcFolderPage(const ImRect& rect) {
 #ifdef GAME_PS4_TITLE_ID
   if (dlc_convert_open_) {
     ConvertPanel(ImRect(ImVec2(page_left + Px(472.0f), columns_top), ImVec2(rect.Max.x - Px(56.0f), foot)));
+  } else if (dlc_sources_open_) {
+    CloneHeroSourcesPanel(ImRect(ImVec2(page_left + Px(472.0f), columns_top), ImVec2(rect.Max.x - Px(56.0f), foot)));
   } else
 #endif
   {

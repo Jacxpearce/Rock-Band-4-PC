@@ -628,6 +628,13 @@ class App {
   void ConvertColumn(const ImRect& area, bool dlc_busy);  // a PlayStation 4 game's DLC tab, its left column
   void ConvertPanel(const ImRect& area);  // the Convert songs card's list, at the DLC tab's right while open
   bool dlc_convert_open_ = false;
+  // The Clone Hero Songs card's Sources: the library's top-level folders and the source typed for each, at the right.
+  void CloneHeroSourcesPanel(const ImRect& area);
+  bool dlc_sources_open_ = false;
+  std::vector<std::string> clone_hero_folders_;              // read when the panel opens
+  std::map<std::string, std::string> clone_hero_sources_;    // folder -> source typed (UTF-8)
+  ImGuiID sources_card_id_ = 0;
+  ImGuiID sources_panel_first_ = 0;
   ImGuiID convert_card_id_ = 0;      // the Convert songs card's Open / Close
   ImGuiID convert_panel_first_ = 0;  // the convert list's first control
   void PollConvert();

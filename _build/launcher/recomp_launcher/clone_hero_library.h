@@ -7,6 +7,7 @@
 #pragma once
 
 #include <filesystem>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -22,6 +23,16 @@ void SaveCloneHeroFolder(const std::filesystem::path& exe_dir, const std::filesy
 std::filesystem::path CloneHeroData(const std::filesystem::path& exe_dir);
 // A song's key: its path's hash (16 hex digits), the name of its stems' folder.
 std::string CloneHeroKey(const std::filesystem::path& song);
+
+// The library's folders' own sources (clone_hero\sources.txt, "folder<TAB>Source name" lines): a song anywhere in one
+// of the library's top-level folders goes under that folder's source, the others under Clone Hero. A song whose source
+// changed is made again at the next reading. Folders and names in UTF-8.
+std::map<std::string, std::string> CloneHeroSources(const std::filesystem::path& exe_dir);
+void SaveCloneHeroSources(const std::filesystem::path& exe_dir, const std::map<std::string, std::string>& sources);
+// The library's top-level folders (their names, sorted).
+std::vector<std::string> CloneHeroTopFolders(const std::filesystem::path& exe_dir);
+// A typed source as its code and the name the game shows (convert.h's SourceCode and KnownSource): "Clone Hero" when empty.
+std::pair<std::string, std::string> CloneHeroSourceOf(std::string name);
 
 struct CloneHeroScan {
   std::vector<ConvertSource> to_make;  // new or changed since they were made

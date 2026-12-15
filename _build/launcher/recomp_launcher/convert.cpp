@@ -789,9 +789,10 @@ void Conversion::RunForgeTool(fs::path forgetool, fs::path work, fs::path output
     // are), not the whole content ID (UP8802-CUSA02084_00-CHHOLLYWOODU0494).
     // The source chosen on the Convert tab, for every song (else each song's own).
     std::vector<std::string> words = {source.con ? "con2folder" : "ch2folder", "--16-char-id"};
-    if (!origin_.empty()) {
+    const std::string& origin = source.origin.empty() ? origin_ : source.origin;
+    if (!origin.empty()) {
       words.push_back("--origin");
-      words.push_back(origin_);
+      words.push_back(origin);
     }
     std::vector<fs::path> paths = {source.path, made_in};
     if (!stems_root_.empty()) {
