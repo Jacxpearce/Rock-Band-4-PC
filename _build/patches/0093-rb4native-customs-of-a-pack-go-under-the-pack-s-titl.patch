@@ -1,0 +1,132 @@
+From 975246f167b6d9054555dfa3e435bddd8566630c Mon Sep 17 00:00:00 2001
+From: RB4Recomp <rb4@local>
+Date: Tue, 15 Dec 2026 16:15:51 -0500
+Subject: [PATCH] rb4native: customs of a pack go under the pack's title, not
+ Customs
+
+---
+ src/rb4native/host/song_sources.cpp | 80 +++++++++++++++++++++++++++++
+ 1 file changed, 80 insertions(+)
+
+diff --git a/src/rb4native/host/song_sources.cpp b/src/rb4native/host/song_sources.cpp
+index 50e60d15..bdef4443 100644
+--- a/src/rb4native/host/song_sources.cpp
++++ b/src/rb4native/host/song_sources.cpp
+@@ -31,6 +31,7 @@
+ #include <deque>
+ #include <filesystem>
+ #include <fstream>
++#include <iterator>
+ #include <map>
+ #include <mutex>
+ #include <string>
+@@ -69,6 +70,7 @@ std::map<std::string, std::string> g_names;   // code -> name, from rb4_sources.
+ std::map<std::string, u32> g_numbers;         // code -> number (9 and up), as songs come
+ std::vector<u64> g_tokens;                    // number - 9 -> the symbol of its name
+ std::deque<std::string> g_strings;            // the names the symbols were made of
++std::map<std::string, std::string> g_packages; // a song's short name -> its package's source code
+ 
+ std::string Trim(std::string text) {
+     while (!text.empty() && std::isspace(static_cast<unsigned char>(text.back()))) text.pop_back();
+@@ -150,6 +152,11 @@ std::string OriginOfBadCode(const char* origin) {
+         const std::string tail = name.substr(under + 1);
+         if (PortedSources().contains(tail)) return tail;
+     }
++    // A song of a package of several (a pack's songs: "Original Versions & GH Masters"): the
++    // package's title (LoadPackages).
++    std::string lower;
++    for (char c : name) lower += char(std::tolower(static_cast<unsigned char>(c)));
++    if (auto it = g_packages.find(lower); it != g_packages.end()) return it->second;
+     return "ugc_plus";
+ }
+ 
+@@ -211,6 +218,78 @@ void LoadNames() {
+     if (!g_names.empty()) Log("song sources: %zu names from rb4_sources.txt", g_names.size());
+ }
+ 
++// A param.sfo's TITLE (its key table, entries of 16 bytes after the 20-byte header).
++std::string SfoTitle(const std::filesystem::path& sfo) {
++    std::ifstream in(sfo, std::ios::binary);
++    const std::string data((std::istreambuf_iterator<char>(in)), {});
++    auto u16_at = [&](size_t at) { return at + 2 <= data.size() ? u32(u8(data[at]) | u8(data[at + 1]) << 8) : 0u; };
++    auto u32_at = [&](size_t at) { return at + 4 <= data.size() ? u16_at(at) | u16_at(at + 2) << 16 : 0u; };
++    if (data.size() < 20 || data.compare(0, 4, std::string("\0PSF", 4)) != 0) return {};
++    const u32 keys = u32_at(8), values = u32_at(12), count = u32_at(16);
++    for (u32 i = 0; i < count; ++i) {
++        const size_t entry = 20 + size_t(i) * 16;
++        const size_t key = keys + u16_at(entry);
++        if (key >= data.size() || std::strcmp(data.c_str() + key, "TITLE") != 0) continue;
++        const size_t value = values + u32_at(entry + 12);
++        const size_t size = u32_at(entry + 4);
++        if (value + size > data.size()) return {};
++        return Trim(std::string(data.c_str() + value, strnlen(data.c_str() + value, size)));
++    }
++    return {};
++}
++
++// The add-on packages of several songs (addcont\CUSA02084, at the top or in a source's folder, as
++// the launcher puts them): their songs' short names and the package's title as a source, for the
++// songs whose origin says only "custom" (OriginOfBadCode). A package of one song (a converted
++// custom) keeps Customs.
++void LoadPackages() {
++    namespace fs = std::filesystem;
++    wchar_t exe[MAX_PATH] = {};
++    GetModuleFileNameW(nullptr, exe, MAX_PATH);
++    const fs::path root = fs::path(exe).parent_path() / "addcont" / "CUSA02084";
++    auto add = [](const fs::path& package) {
++        std::error_code ec;
++        std::vector<std::string> songs;
++        for (fs::directory_iterator it(package / "songs", ec), end; !ec && it != end; it.increment(ec)) {
++            std::error_code inner;
++            if (!it->is_directory(inner)) continue;
++            const std::u8string name = it->path().filename().u8string();
++            std::string lower(name.begin(), name.end());
++            for (char& c : lower) c = char(std::tolower(static_cast<unsigned char>(c)));
++            songs.push_back(lower);
++        }
++        if (songs.size() < 2) return;
++        const std::string title = SfoTitle(package / "sce_sys" / "param.sfo");
++        std::string code = "pack_";
++        for (char c : title) {
++            const char lower = char(std::tolower(static_cast<unsigned char>(c)));
++            if ((lower >= 'a' && lower <= 'z') || (lower >= '0' && lower <= '9')) {
++                code += lower;
++            } else if (code.back() != '_') {
++                code += '_';
++            }
++        }
++        while (code.back() == '_') code.pop_back();
++        if (title.empty() || code.size() <= 5) return;
++        g_names.emplace(code, title);  // rb4_sources.txt's name, if it has one, stays
++        for (const std::string& song : songs) g_packages.emplace(song, code);
++    };
++    std::error_code ec;
++    for (fs::directory_iterator it(root, ec), end; !ec && it != end; it.increment(ec)) {
++        std::error_code inner;
++        if (!it->is_directory(inner)) continue;
++        if (fs::exists(it->path() / "sce_sys" / "param.sfo", inner)) {
++            add(it->path());
++            continue;
++        }
++        for (fs::directory_iterator sub(it->path(), inner), send; !inner && sub != send; sub.increment(inner)) {
++            std::error_code deeper;
++            if (fs::exists(sub->path() / "sce_sys" / "param.sfo", deeper)) add(sub->path());
++        }
++    }
++    if (!g_packages.empty()) Log("song sources: %zu songs of packs get their pack's name", g_packages.size());
++}
++
+ u64 MakeSymbol(const std::string& text) {
+     using Make = SYSV void (*)(u64* out, const char* text);
+     g_strings.push_back(text);
+@@ -342,6 +421,7 @@ void PatchSongSources() {
+         }
+     }
+     LoadNames();
++    LoadPackages();
+     const u64 number_fn = reinterpret_cast<u64>(&SongSourceNumber);
+     const u64 token_fn = reinterpret_cast<u64>(&SongSourceToken);
+ 
+-- 
+2.43.0
+

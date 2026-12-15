@@ -1,0 +1,125 @@
+From 577f46fae0106b03572b9a8f030c8f0b0d64e442 Mon Sep 17 00:00:00 2001
+From: RB4Recomp <rb4@local>
+Date: Tue, 15 Dec 2026 16:04:08 -0500
+Subject: [PATCH] rb4native: the source filter's options in alphabetical order
+
+---
+ src/rb4native/host/mogg_stems.cpp   |  5 +++
+ src/rb4native/host/song_sources.cpp | 52 +++++++++++++++++++++++++++++
+ 2 files changed, 57 insertions(+)
+
+diff --git a/src/rb4native/host/mogg_stems.cpp b/src/rb4native/host/mogg_stems.cpp
+index b13f6bec..f9eaa415 100644
+--- a/src/rb4native/host/mogg_stems.cpp
++++ b/src/rb4native/host/mogg_stems.cpp
+@@ -526,6 +526,11 @@ bool Hook(u64 address, const char* name, T replacement, T* original) {
+ 
+ } // namespace
+ 
++// Other hooks' stubs and trampolines (song_sources.cpp), from the same blocks.
++u8* AllocateNearGame(size_t size, uintptr_t near_address) {
++    return AllocateNear(size, near_address);
++}
++
+ // lib_files.cpp: a .mogg the game opened, by its host path.
+ void NoteMoggOpened(const fs::path& host) {
+     const std::u8string name = host.filename().u8string();
+diff --git a/src/rb4native/host/song_sources.cpp b/src/rb4native/host/song_sources.cpp
+index 9fa232fa..50e60d15 100644
+--- a/src/rb4native/host/song_sources.cpp
++++ b/src/rb4native/host/song_sources.cpp
+@@ -15,6 +15,9 @@
+ //   c7ea13  the source filter's option for a number not seen yet (SongLibraryFilters, its
+ //           "cmp $8; ja; table[number]" of the options' tokens: filter_dlc ... filter_rbn):
+ //           SongSourceToken(number), the game's token for 0-8, a symbol of the source's name above.
++//   c7e690  the source filter's adding of a song (SongLibraryFilters, its options at +0x60..+0x68
++//           in the order their sources were first seen): hooked, the options are kept in the
++//           alphabetical order of the names they show.
+ //   ca68e3  the song list's header for a source (ca67c0, its jump table for 0-8; above 8 it took
+ //           the empty symbol): SongSourceToken through a stub (a jump through an address put in
+ //           the padding at ca6c18), then on to where the function localizes the token.
+@@ -37,11 +40,13 @@
+ #include <windows.h>
+ 
+ #include "log.h"
++#include "rb4/hooks.h"
+ #include "sysv.h"
+ 
+ namespace rb4 {
+ 
+ extern u64 GameImageBase();  // runtime.cpp
++u8* AllocateNearGame(size_t size, uintptr_t near_address);  // mogg_stems.cpp
+ 
+ namespace {
+ 
+@@ -55,6 +60,9 @@ constexpr u64 kFilterTokens = 0x1975E10;  // 9 pointers to the filter tokens' st
+ constexpr u64 kEmptySymbol = 0x18EFB28;
+ constexpr u64 kMakeSymbol = 0x256FD0;     // Symbol::Symbol(Symbol* out, const char*)
+ constexpr u32 kFirstCustom = 9;
++constexpr u64 kFilterAdd = 0xC7E690;      // SongLibraryFilters: a song's source option (this, record)
++constexpr u64 kOptionNumber = 0xEB40;     // a value's int (value, 0): an option's number at +8
++constexpr u64 kLocalize = 0x35E9B0;       // Localize(symbol, 0, 0): the text the game shows for it
+ 
+ std::mutex g_mutex;
+ std::map<std::string, std::string> g_names;   // code -> name, from rb4_sources.txt
+@@ -227,6 +235,46 @@ int KnownNumber(const char* origin) {
+     return -1;
+ }
+ 
++using FilterAddFn = SYSV void (*)(void*, void*);
++using OptionNumberFn = SYSV s32 (*)(void*, s32);
++using LocalizeFn = SYSV const char* (*)(u64, s32, s32);
++FilterAddFn g_filter_add = nullptr;
++
++}  // namespace
++
++SYSV u64 SongSourceToken(u32 number);
++
++namespace {
++
++// The filter's source options, in the alphabetical order of their names (letters' case aside): a
++// new option goes in at its place instead of after the others.
++SYSV void FilterAddHook(void* filters, void* record) {
++    auto** const begin_at = reinterpret_cast<void***>(static_cast<u8*>(filters) + 0x60);
++    auto** const end_at = reinterpret_cast<void***>(static_cast<u8*>(filters) + 0x68);
++    const size_t before = size_t(*end_at - *begin_at);
++    g_filter_add(filters, record);
++    if (size_t(*end_at - *begin_at) <= before) return;  // an option seen before: counted
++    const u64 base = GameImageBase();
++    const auto number_of = reinterpret_cast<OptionNumberFn>(base + kOptionNumber);
++    const auto localize = reinterpret_cast<LocalizeFn>(base + kLocalize);
++    auto name_of = [&](void* option) {
++        const s32 number = number_of(static_cast<u8*>(option) + 8, 0);
++        const char* text = localize(SongSourceToken(u32(number)), 0, 0);
++        std::string name = text ? text : "";
++        for (char& c : name) c = char(std::tolower(static_cast<unsigned char>(c)));
++        return name;
++    };
++    // The new one is last; the others are in order already.
++    void** const first = *begin_at;
++    void** const last = *end_at - 1;
++    const std::string name = name_of(*last);
++    void** at = first;
++    while (at != last && name_of(*at) <= name) ++at;
++    void* const added = *last;
++    std::memmove(at + 1, at, size_t(last - at) * sizeof(void*));
++    *at = added;
++}
++
+ }  // namespace
+ 
+ // The song library's loader: an origin's number (c6fa0a).
+@@ -344,6 +392,10 @@ void PatchSongSources() {
+             p[6] = p[7] = p[8] = 0x90;
+         }
+     }
++    // The filter's options, sorted (the game's code is still writable here).
++    const auto hooked = Rb4::Hooks::Install(at(kFilterAdd), reinterpret_cast<void*>(&FilterAddHook),
++                                            reinterpret_cast<void**>(&g_filter_add), AllocateNearGame);
++    if (!hooked.ok) Log("song sources: the filter's options stay unsorted: %s", hooked.error.c_str());
+     Log("song sources: the player's own sources on (song library, source filter, headers)");
+ }
+ 
+-- 
+2.43.0
+
