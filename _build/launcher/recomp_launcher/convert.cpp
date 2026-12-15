@@ -718,6 +718,62 @@ fs::path SourceFolderName(const std::string& name) {
 }
 
 }  // namespace
+
+bool ChangeSongOrigin(const fs::path& exe_dir, const std::string& folder, const std::string& origin) {
+  if (folder.empty() || origin.size() > 17) return false;
+  const fs::path name = PathOf(folder);
+  // The add-on: in the DLC folder or the disabled one, at the top or in a source's folder.
+  fs::path at, top_of;
+  std::error_code ec;
+  for (const fs::path& top : {DlcFolder(exe_dir), DisabledDlcFolder(exe_dir)}) {
+    if (fs::is_directory(top / name, ec)) {
+      at = top / name;
+    } else {
+      for (fs::directory_iterator it(top, ec), end; !ec && it != end && at.empty(); it.increment(ec)) {
+        std::error_code inner;
+        if (fs::is_directory(it->path() / name, inner)) at = it->path() / name;
+      }
+    }
+    if (!at.empty()) {
+      top_of = top;
+      break;
+    }
+  }
+  if (at.empty()) return false;
+  // Its song data's game_origin (.songdta_ps4: 18 bytes at 10, zero-padded), as ForgeTool's --origin writes it.
+  int written = 0;
+  for (fs::directory_iterator song(at / "songs", ec), end; !ec && song != end; song.increment(ec)) {
+    std::error_code inner;
+    for (fs::directory_iterator file(song->path(), inner), fend; !inner && file != fend; file.increment(inner)) {
+      if (Lower(Utf8Of(file->path().extension())) != ".songdta_ps4") continue;
+      std::error_code size_ec;
+      if (fs::file_size(file->path(), size_ec) < 28 || size_ec) return false;
+      std::fstream data(file->path(), std::ios::in | std::ios::out | std::ios::binary);
+      char field[18] = {};
+      std::memcpy(field, origin.data(), origin.size());
+      data.seekp(10);
+      if (!data.write(field, sizeof(field))) return false;
+      ++written;
+    }
+  }
+  if (written == 0) return false;
+  // Into the new source's folder (addcont\CUSA02084\<source>\<folder>), the old source's folder going when empty.
+  const fs::path group = top_of / SourceFolderName(SourceName(exe_dir, origin));
+  const fs::path target = group / name;
+  if (target != at) {
+    const fs::path old_group = at.parent_path();
+    fs::create_directories(group, ec);
+    fs::rename(at, target, ec);
+    if (ec) {
+      Log("convert: %s: source changed, but the add-on could not move (%s)", folder.c_str(), ec.message().c_str());
+    } else if (old_group != top_of) {
+      std::error_code empty_ec;
+      if (fs::is_empty(old_group, empty_ec)) fs::remove(old_group, empty_ec);
+    }
+  }
+  Log("convert: %s: source now %s", folder.c_str(), origin.c_str());
+  return true;
+}
 #endif
 
 void SaveSourceName(const fs::path& exe_dir, const std::string& code, const std::string& name) {

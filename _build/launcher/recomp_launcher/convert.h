@@ -55,6 +55,9 @@ bool KnownSource(const std::string& typed, std::string* code, std::string* name)
 // rb4_sources.txt next to the game ("code = Name" lines): the name the game's song list shows for a source of the
 // player's (RB4Native.exe, song_sources.cpp). The code's line is replaced, the others kept.
 void SaveSourceName(const std::filesystem::path& exe_dir, const std::string& code, const std::string& name);
+// A made song's source changed without making it again: its add-on folder (as named in the DLC folder, UTF-8) gets the
+// new code in its song data and moves to that source's folder. False when the add-on or its song data is not found.
+bool ChangeSongOrigin(const std::filesystem::path& exe_dir, const std::string& folder, const std::string& origin);
 
 // Where the packages go: <DLC folder>\RB3-Blitz Conversions.
 inline std::filesystem::path ConversionsFolder(const std::filesystem::path& dlc_folder) {

@@ -207,9 +207,16 @@ CloneHeroScan ScanCloneHero(const fs::path& exe_dir) {
                                                                               : sources.find(Utf8(*relative.begin()));
     source.origin = CloneHeroSourceOf(top == sources.end() ? std::string() : top->second).first;
     const auto it = index.find(key);
-    if (it != index.end() && it->second.stamp == Stamp(source) && it->second.origin == source.origin) {
-      ++scan.known;
-      continue;
+    if (it != index.end() && it->second.stamp == Stamp(source)) {
+      // Only its source changed: the made add-on takes it (nothing made again); a song that failed keeps failing.
+      if (it->second.origin != source.origin &&
+          (it->second.folder.empty() || ChangeSongOrigin(exe_dir, it->second.folder, source.origin))) {
+        it->second.origin = source.origin;
+      }
+      if (it->second.origin == source.origin) {
+        ++scan.known;
+        continue;
+      }
     }
     scan.to_make.push_back(std::move(source));
   }
