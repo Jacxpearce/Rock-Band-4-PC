@@ -25,12 +25,12 @@
 2. **Get your packages ready.** Put fake packages (fPKG) of your copy in **one folder**:
    - the **base game** (required)
    - **update 2.21** (required)
-   - your add-ons (optional)
+   - Rivals (optional)
 
    Retail packages can't be installed, only fake packages. A dump of version 2.21 also works.
 3. **Open `Rock Band 4 Launcher.exe`** and choose any one of those packages (or the dump's `eboot.bin`). The launcher
    checks the folder first and tells you if the base game or update 2.21 is missing. Installing takes 10 to 30
-   minutes and about 24 GB.
+   minutes and is about 24 GB.
 4. **Press Play.**
 
 The launcher updates itself: when a new release is out, Settings → **Updates** installs it in place and keeps your
@@ -42,7 +42,7 @@ game, add-ons, saves and settings. Turn on beta versions there to get pre-releas
 - A GTX 1660 Super / Radeon RX 5600 XT or better
 - A 64-bit (x86-64) CPU from the last ten years
 - About 24 GB of free space
-- 16 GB of RAM recommended; render resolutions above 1080p need more
+- 16 GB of RAM recommended, render resolutions above 1080p need more
 
 ## ✨ What you get
 
@@ -52,8 +52,7 @@ game, add-ons, saves and settings. Turn on beta versions there to get pre-releas
 - **Ultrawide and 16:10:** on 21:9 or 32:9 the game draws wider, on 16:10 taller. No stretching, no bars, and the
   main menu's 16:9 dark fade is gone.
 - **Frame rate** from 60 to 240 FPS. Song timing follows the audio, so higher rates only look smoother.
-- **AMD FSR 1**, **sharpening** (off, low, medium, high), **brightness**, **texture filtering** and **anisotropic
-  filtering** up to 16×.
+- **AMD FSR 1**, **sharpening**, **brightness**, **texture filtering** and **anisotropic filtering** up to 16×.
 - Compiled shaders are saved between runs, so each new shader stutters only once, ever.
 
 **🎸 It plays your way**
@@ -63,7 +62,7 @@ game, add-ons, saves and settings. Turn on beta versions there to get pre-releas
 - **Remap any controller**, and calibrate whammy and tilt.
 - **Keyboard as a guitar** for player 1: frets, solo frets, strum, whammy, Overdrive and Pause, all remappable, and a
   switch to turn the keyboard off.
-- **Auto strum** for guitar players: pressing a fret plays the note by itself.
+- **Auto strum** for guitar and controller players: pressing a fret plays the note by itself.
 - **Microphone:** choose which mic vocals use, with a level meter.
 
 **🎵 It plays your songs**
@@ -132,8 +131,8 @@ from that session. They're all in `logs\` next to the game: `RB4Native.log` (the
   fork (GPL-2.0-or-later): the renderer and PS4 libraries
 - The [Bloodborne PC port](https://github.com/Supermedo/bloodborne_pc) (GPL-2.0-or-later): several graphics fixes
 - The players who sent builds and logs, including ultrawide support and the quad permute fix (shreddingvegeta)
-- RecompLauncher by Gustavo Garcia (MIT): the launcher, as in [TBRBRecomp](https://github.com/ElGuslml/TBRBRecomp)
-- [LibForge](https://github.com/maxton/LibForge) (LGPL 2.1): ForgeTool, for song conversion
+- [RecompLauncher](https://github.com/ElGuslml/RecompLauncher) by Gustavo Garcia (MIT)
+- [LibForge]([https://github.com/maxton/LibForge](https://github.com/Jacxpearce/LibForge) (LGPL 2.1): ForgeTool, for somg conversion
 - [Xelu's Free Controller Prompts](https://thoseawesomeguys.com/prompts/) (CC0): button glyphs in the launcher
 - Dear ImGui, SDL, toml++ and stb; the Oswald and Source Sans 3 fonts (SIL Open Font License)
 - The Guitar Hero World Tour: Definitive Edition modding community, whose character mods the Mods tab reads
