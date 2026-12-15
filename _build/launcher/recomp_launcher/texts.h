@@ -348,6 +348,24 @@ struct Texts {
   const char* dlc_title;
   const char* dlc_subtitle;
   const char* dlc_library_title;
+  // The DLC tab's Clone Hero library (clone_hero_library.h).
+  const char* clone_hero_title;
+  const char* clone_hero_folder;
+  const char* dlc_card_packages;
+  const char* dlc_card_convert;
+  const char* convert_open;
+  const char* convert_close;
+  const char* convert_card_line;
+  const char* convert_card_count;    // %d songs
+  const char* convert_card_running;  // %d songs
+  const char* dlc_back_to_list;
+  const char* dlc_clone_hero_note;
+  const char* clone_hero_none;
+  const char* clone_hero_reading;
+  const char* clone_hero_making;    // %d of %d, the song's name
+  const char* clone_hero_ready;     // %d songs
+  const char* clone_hero_failed;    // %d songs
+  const char* clone_hero_missing;
   const char* dlc_library_text;
   const char* dlc_choose_folder;
   const char* dlc_open_folder;

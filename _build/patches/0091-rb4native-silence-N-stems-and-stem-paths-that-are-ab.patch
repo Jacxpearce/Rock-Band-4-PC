@@ -1,0 +1,75 @@
+From d80003afc368bc032cc8ad8f7e5ee18cca1608ef Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 15 Dec 2026 13:37:47 -0500
+Subject: [PATCH] rb4native: "silence N" stems, and stem paths that are
+ absolute
+
+A stem mogg's line "silence N" is N silent channels, for a charted part
+with no audio of its own (Rock Band 4 crashes when the playing part has
+no channels); it has no sample rate of its own. A stem's path may be
+absolute: the launcher's Clone Hero cache lists the stems where the
+songs are.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Jnri5zWEn2N7sPHcLwG3Bc
+---
+ src/rb4native/host/mogg_stems.cpp | 24 +++++++++++++++++++++---
+ 1 file changed, 21 insertions(+), 3 deletions(-)
+
+diff --git a/src/rb4native/host/mogg_stems.cpp b/src/rb4native/host/mogg_stems.cpp
+index d63eb838..b13f6bec 100644
+--- a/src/rb4native/host/mogg_stems.cpp
++++ b/src/rb4native/host/mogg_stems.cpp
+@@ -3,7 +3,8 @@
+ 
+ // A song's audio from separate Ogg Vorbis files (Clone Hero's stems), with no .mogg encoded first.
+ //
+-// A "stem mogg" is a small text file in a .mogg's place (stems: Ogg Vorbis, Ogg Opus or MP3):
++// A "stem mogg" is a small text file in a .mogg's place (stems: Ogg Vorbis, Ogg Opus or MP3, a path
++// relative to its folder or absolute, or "silence N" for N silent channels):
+ //     STEMMOGG
+ //     song.ogg
+ //     guitar.ogg
+@@ -304,6 +305,22 @@ std::unique_ptr<Stem> OpenStem(const fs::path& path) {
+     return stem;
+ }
+ 
++// "silence N": N channels of silence, for a charted part with no audio of its own (Rock Band 4
++// crashes when the playing part has no channels).
++std::unique_ptr<Stem> SilentStem(int channels) {
++    struct Silence : StemDecoder {
++        s32 Read(std::vector<std::vector<float>>&, s32) override { return 0; }
++        void Seek(s64) override {}
++    };
++    if (channels < 1 || channels > 8) return nullptr;
++    auto stem = std::make_unique<Stem>();
++    stem->decoder = std::make_unique<Silence>();
++    stem->decoder->ended = true; // a stem that has ended gives silence (PollSong)
++    stem->channels = channels;
++    stem->queued.assign(channels, {});
++    return stem;
++}
++
+ void Stem::Decode() {
+     if (decoder) {
+         Compact();
+@@ -347,13 +364,14 @@ std::shared_ptr<Song> OpenSong(const char* game_path) {
+         while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.pop_back();
+         if (line.empty()) continue;
+         const fs::path path = host.parent_path() / fs::path(std::u8string(line.begin(), line.end()));
+-        auto stem = OpenStem(path);
++        auto stem = line.rfind("silence ", 0) == 0 ? SilentStem(std::atoi(line.c_str() + 8))
++                                                   : OpenStem(path);
+         if (!stem) {
+             CloseSong(*song);
+             return nullptr;
+         }
+         if (song->rate == 0) song->rate = stem->rate;
+-        if (stem->rate != song->rate) {
++        if (stem->rate != 0 && stem->rate != song->rate) {
+             Log("mogg stems: %s is %d Hz, the song's first stem %d Hz", path.string().c_str(),
+                 stem->rate, song->rate);
+             song->stems.push_back(std::move(stem));
+-- 
+2.43.0
+

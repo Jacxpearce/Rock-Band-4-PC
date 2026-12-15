@@ -109,6 +109,7 @@ function(recomp_launcher_add target)
       "${dir}/page_convert.cpp"
       "${dir}/character_mods.cpp"
       "${dir}/page_characters.cpp"
+      "${dir}/clone_hero_library.cpp"
       "${dir}/ui/ui.cpp"
       "${ARG_GAME_DIR}/game.cpp"
       "${ARG_SDK_DIR}/thirdparty/imgui/backends/imgui_impl_sdl3.cpp")

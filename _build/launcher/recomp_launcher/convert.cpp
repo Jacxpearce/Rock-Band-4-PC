@@ -20,6 +20,7 @@
 #include "posix.h"
 #endif
 
+#include "clone_hero_library.h"
 #include "dlc.h"
 #include "launcher_log.h"
 
@@ -29,7 +30,7 @@ namespace {
 namespace fs = std::filesystem;
 
 constexpr int kMaxDepth = 6;
-constexpr size_t kMaxSongs = 2000;
+constexpr size_t kMaxSongs = 50000;  // a whole Clone Hero library (clone_hero_library.cpp)
 
 std::string Utf8Of(const fs::path& path) {
   const std::u8string text = path.u8string();
@@ -792,9 +793,15 @@ void Conversion::RunForgeTool(fs::path forgetool, fs::path work, fs::path output
       words.push_back("--origin");
       words.push_back(origin_);
     }
+    std::vector<fs::path> paths = {source.path, made_in};
+    if (!stems_root_.empty()) {
+      words.push_back("--stems");
+      words.push_back("@2");
+      paths.push_back(stems_root_ / CloneHeroKey(source.path));
+    }
     words.push_back("@0");
     words.push_back("@1");
-    int code = RunOnyx(forgetool, {source.path, made_in}, words, log, cancel_, error);
+    int code = RunOnyx(forgetool, paths, words, log, cancel_, error);
     const fs::path song = code == 0 ? MadeSongFolder(made_in) : fs::path();
     if (code == 0 && song.empty()) {
       code = 1;

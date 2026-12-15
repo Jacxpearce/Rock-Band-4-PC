@@ -27,6 +27,7 @@
 
 #include "achievements.h"
 #include "character_mods.h"
+#include "clone_hero_library.h"
 #include "convert.h"
 #include "dlc.h"
 #include "highway.h"
@@ -625,7 +626,15 @@ class App {
   };
   void ConvertPage(const ImRect& rect);
   void ConvertColumn(const ImRect& area, bool dlc_busy);  // a PlayStation 4 game's DLC tab, its left column
+  void ConvertPanel(const ImRect& area);  // the Convert songs card's list, at the DLC tab's right while open
+  bool dlc_convert_open_ = false;
+  ImGuiID convert_card_id_ = 0;      // the Convert songs card's Open / Close
+  ImGuiID convert_panel_first_ = 0;  // the convert list's first control
   void PollConvert();
+  // The Clone Hero library (clone_hero_library.h): read at the start and when its folder changes, its new songs made.
+  void PollCloneHero();
+  void StartCloneHeroScan();
+  void BrowseCloneHero();
   void BrowseConvertFolder();
   void BrowseConvertFiles();
   void AddConvertPaths(std::vector<std::string> paths);  // UTF-8
@@ -638,6 +647,15 @@ class App {
   std::string convert_source_;                // a PlayStation 4 game: the songs' source (empty: each song's own)
   Conversion conversion_;
   Conversion::State convert_state_seen_ = Conversion::State::kIdle;
+  Conversion clone_hero_conversion_;
+  std::future<CloneHeroScan> clone_hero_scan_;
+  std::shared_ptr<DialogResult> clone_hero_dialog_ = std::make_shared<DialogResult>();
+  std::filesystem::path clone_hero_folder_;
+  std::string clone_hero_note_;  // what the library's last reading or making did
+  bool clone_hero_started_ = false;
+  int clone_hero_known_ = 0;  // songs made before the running making
+  bool clone_hero_rescan_ = false;  // the folder changed while it was read or made: again after
+  Conversion::State clone_hero_seen_ = Conversion::State::kIdle;
   std::string convert_notice_;
   bool convert_notice_error_ = false;
   int convert_focus_kind_ = 0;  // the footer's hints: 0 a button, 1 a song to convert, 2 a song converted

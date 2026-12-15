@@ -4582,6 +4582,27 @@ Texts ForPs4(Texts t) {
   // The DLC page: add-on folders (custom songs among them), read where they are.
   t.dlc_subtitle = "PlayStation 4 add-ons for the game: extra songs, your custom songs and more.";
   t.dlc_library_title = "Your songs folder";
+  t.clone_hero_title = "Clone Hero Songs";
+  t.clone_hero_folder = "Your Clone Hero folder";
+  t.dlc_card_packages = "Packages";
+  t.dlc_card_convert = "Convert songs";
+  t.convert_open = "Open";
+  t.convert_close = "Close";
+  t.convert_card_line = "Rock Band 3 packages (.rb3con), or a song you want fully converted.";
+  t.convert_card_count = "%d songs ready to convert.";
+  t.convert_card_running = "Converting %d songs\xE2\x80\xA6";
+  t.dlc_back_to_list = "Back to your add-ons";
+  t.dlc_clone_hero_note =
+      "You no longer need to convert Clone Hero songs: choose your Clone Hero folder above and they are added to the "
+      "game for you.";
+  t.clone_hero_none =
+      "Choose your Clone Hero songs folder: each song is added to the game once, its audio left as it is, under the "
+      "Clone Hero source. New songs are added each time the launcher starts.";
+  t.clone_hero_reading = "Looking for new Clone Hero songs\xE2\x80\xA6";
+  t.clone_hero_making = "Adding Clone Hero songs: %d of %d (%s)";
+  t.clone_hero_ready = "%d Clone Hero songs in the game.";
+  t.clone_hero_failed = " %d could not be added (see the launcher's log).";
+  t.clone_hero_missing = "Your Clone Hero folder is not there (a drive unplugged?): nothing was changed.";
   t.dlc_library_text =
       "Choose the folder where you keep the game's add-ons: your custom songs, or an addcont folder of them (each "
       "add-on a folder with sce_sys\\param.sfo). The launcher looks in it and its subfolders, and the game reads "

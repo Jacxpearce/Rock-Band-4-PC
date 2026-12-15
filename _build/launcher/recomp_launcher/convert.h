@@ -38,7 +38,7 @@ struct ConvertSource {
 };
 
 // The songs at `path`: the folder itself when it has a song.ini, the file when it is a .sng (or, for a PlayStation 4
-// game, an rb3con), else every song folder and .sng file (and rb3con) below it (6 folders deep at most, 2000 songs at most). Sorted by their labels.
+// game, an rb3con), else every song folder and .sng file (and rb3con) below it (6 folders deep at most, 50000 songs at most). Sorted by their labels.
 std::vector<ConvertSource> FindConvertSources(const std::filesystem::path& path);
 
 // Onyx's program next to the launcher (empty when it is not there).
@@ -98,6 +98,9 @@ class Conversion {
   // A PlayStation 4 game: the source the next conversion gives its songs (ForgeTool's --origin, a SourceCode);
   // empty: each song's own.
   void SetOrigin(std::string code) { origin_ = std::move(code); }
+  // A PlayStation 4 game: the audio stems kept as they are (ForgeTool's --stems), a .sng's written to
+  // <root>\<CloneHeroKey of the song>; empty: encoded.
+  void SetStems(std::filesystem::path root) { stems_root_ = std::move(root); }
 
  private:
   void Run(std::filesystem::path onyx, std::filesystem::path work, std::filesystem::path output);
@@ -112,6 +115,7 @@ class Conversion {
   std::thread thread_;
   std::atomic<bool> cancel_{false};
   std::string origin_;
+  std::filesystem::path stems_root_;
 };
 
 }  // namespace launcher

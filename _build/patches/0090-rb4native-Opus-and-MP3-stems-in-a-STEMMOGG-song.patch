@@ -1,0 +1,461 @@
+From 496a917c681b6d690479013e269a9c436dc6002a Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 15 Dec 2026 13:18:12 -0500
+Subject: [PATCH] rb4native: Opus and MP3 stems in a STEMMOGG song
+
+The game's reader only decodes Vorbis, so an Ogg Opus stem (libopus,
+fetched by CMake at v1.5.2) or an MP3 stem (minimp3, already in the build
+for the trophy sound) is decoded here and queued like a Vorbis stem's
+samples, seeks included: Opus from the page 80 ms before the frame,
+decoded and dropped up to it; MP3 with minimp3's sample-accurate seek.
+Checked off the game against ffmpeg: an Opus stem's length matches to the
+frame and a seek lands on the same samples as decoding from the start.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Jnri5zWEn2N7sPHcLwG3Bc
+---
+ CMakeLists.txt                       |  10 ++
+ src/rb4native/host/mogg_stems.cpp    |  63 ++++++--
+ src/rb4native/host/stem_decoders.cpp | 212 +++++++++++++++++++++++++++
+ src/rb4native/host/stem_decoders.h   |  31 ++++
+ 4 files changed, 302 insertions(+), 14 deletions(-)
+ create mode 100644 src/rb4native/host/stem_decoders.cpp
+ create mode 100644 src/rb4native/host/stem_decoders.h
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index a6f4451e..7a5c15b1 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -1411,6 +1411,7 @@ set(RB4NATIVE_SOURCES
+     src/rb4native/host/lib_audio.cpp
+     src/rb4native/host/lib_files.cpp
+     src/rb4native/host/mogg_stems.cpp
++    src/rb4native/host/stem_decoders.cpp
+     src/rb4native/host/lib_kernel.cpp
+     src/rb4native/host/lib_pad.cpp
+     src/rb4native/host/lib_pthread.cpp
+@@ -1431,6 +1432,15 @@ set(RB4NATIVE_SOURCES
+ )
+ add_executable(RB4Native src/main.cpp ${RB4NATIVE_SOURCES} $<TARGET_OBJECTS:shadps4_objs>)
+ target_compile_definitions(RB4Native PRIVATE RB4_NATIVE=1 RB4NATIVE_WITH_SHADPS4=1)
++# libopus (BSD-3-Clause), for songs' Ogg Opus stems (src/rb4native/host/stem_decoders.cpp).
++set(OPUS_BUILD_PROGRAMS OFF CACHE BOOL "" FORCE)
++set(OPUS_BUILD_TESTING OFF CACHE BOOL "" FORCE)
++set(OPUS_INSTALL_PKG_CONFIG_MODULE OFF CACHE BOOL "" FORCE)
++set(OPUS_INSTALL_CMAKE_CONFIG_MODULE OFF CACHE BOOL "" FORCE)
++FetchContent_Declare(opus GIT_REPOSITORY https://github.com/xiph/opus.git GIT_TAG v1.5.2 GIT_SHALLOW TRUE
++                     EXCLUDE_FROM_ALL)
++FetchContent_MakeAvailable(opus)
++target_link_libraries(RB4Native PRIVATE Opus::opus)
+ foreach(target shadps4_objs RB4Native)
+     foreach(property INCLUDE_DIRECTORIES COMPILE_DEFINITIONS COMPILE_OPTIONS)
+         get_target_property(value shadps4 ${property})
+diff --git a/src/rb4native/host/mogg_stems.cpp b/src/rb4native/host/mogg_stems.cpp
+index e8ebd719..d63eb838 100644
+--- a/src/rb4native/host/mogg_stems.cpp
++++ b/src/rb4native/host/mogg_stems.cpp
+@@ -3,7 +3,7 @@
+ 
+ // A song's audio from separate Ogg Vorbis files (Clone Hero's stems), with no .mogg encoded first.
+ //
+-// A "stem mogg" is a small text file in a .mogg's place:
++// A "stem mogg" is a small text file in a .mogg's place (stems: Ogg Vorbis, Ogg Opus or MP3):
+ //     STEMMOGG
+ //     song.ogg
+ //     guitar.ogg
+@@ -22,11 +22,13 @@
+ // Reader fields: +0x48 paused, +0x49 done, +0x50 stream, +0x3FC pending seek (-1: none), +0x482
+ // failed.
+ //
+-// When the game opens a stem mogg, each stem gets a reader of the game's own (its Vorbis decoder,
+-// nothing of ours) opened from memory: the stem's Ogg data behind a mogg header made here, with
++// When the game opens a stem mogg, each Vorbis stem gets a reader of the game's own (its Vorbis
++// decoder) opened from memory: the stem's Ogg data behind a mogg header made here, with
+ // the seek table the game needs to start anywhere (the preview). Those readers hand their samples to
+ // a stand-in stream (ConsumeData sees its vtable), and the song's own reader, whose Poll is
+ // replaced, passes them on to the real stream, channel after channel, at the song's position.
++// Opus and MP3 stems, which the game has no decoder for, are decoded here (stem_decoders.cpp). All
++// of a song's stems have one sample rate (Opus: 48 kHz).
+ 
+ #include <algorithm>
+ #include <cctype>
+@@ -46,6 +48,7 @@
+ #include "common/types.h"
+ #include "rb4/hooks.h"
+ #include "rb4native/host/log.h"
++#include "rb4native/host/stem_decoders.h"
+ #include "rb4native/host/sysv.h"
+ 
+ namespace fs = std::filesystem;
+@@ -179,7 +182,8 @@ struct StandIn {
+ 
+ struct Stem {
+     std::vector<u8> mogg; // the reader reads it in place
+-    void* reader = nullptr;
++    void* reader = nullptr;               // a Vorbis stem: the game's reader
++    std::unique_ptr<StemDecoder> decoder; // an Opus or MP3 stem: decoded here
+     StandIn stand_in{};
+     s32 channels = 0, rate = 0;
+     s64 frames = 0;
+@@ -190,8 +194,17 @@ struct Stem {
+         return queued.empty() ? 0 : queued[0].size() - start;
+     }
+     bool Done() const {
++        if (decoder) return decoder->ended;
+         return Field<u8>(reader, 0x49) != 0 || Field<u8>(reader, 0x482) != 0;
+     }
++    // Drops the frames already passed on.
++    void Compact() {
++        if (start == 0) return;
++        for (auto& channel : queued) channel.erase(channel.begin(), channel.begin() + start);
++        start = 0;
++    }
++    // Decodes more (the game's reader hands it to Queue through its stand-in stream).
++    void Decode();
+ };
+ 
+ struct Song {
+@@ -230,10 +243,7 @@ void** StandInVtable() {
+ 
+ // Frames a stem's reader decoded: kept, as many as fit.
+ s32 Queue(Stem& stem, float** pcm, s32 frames) {
+-    if (stem.start > 0) {
+-        for (auto& channel : stem.queued) channel.erase(channel.begin(), channel.begin() + stem.start);
+-        stem.start = 0;
+-    }
++    stem.Compact();
+     const size_t have = stem.Available();
+     const s32 taken = std::min<s32>(frames, static_cast<s32>(kBuffered > have ? kBuffered - have : 0));
+     for (s32 c = 0; c < stem.channels; ++c) {
+@@ -257,9 +267,20 @@ std::vector<u8> ReadFile(const fs::path& path) {
+ // A stem's reader of the game's own, opened from memory, polled until it has read the headers.
+ std::unique_ptr<Stem> OpenStem(const fs::path& path) {
+     std::vector<u8> ogg = ReadFile(path);
+-    if (ogg.size() < 4 || std::memcmp(ogg.data(), "OggS", 4) != 0) {
+-        Log("mogg stems: %s is not an Ogg file", path.string().c_str());
+-        return nullptr;
++    const bool is_ogg = ogg.size() >= 4 && std::memcmp(ogg.data(), "OggS", 4) == 0;
++    const bool is_opus = is_ogg && ogg.size() >= 36 && std::memcmp(&ogg[28], "OpusHead", 8) == 0;
++    if (!is_ogg || is_opus) {
++        auto stem = std::make_unique<Stem>();
++        stem->decoder = is_opus ? OpenOpus(std::move(ogg)) : OpenMp3(std::move(ogg));
++        if (!stem->decoder) {
++            Log("mogg stems: %s is no Ogg Vorbis, Ogg Opus or MP3 file", path.string().c_str());
++            return nullptr;
++        }
++        stem->channels = stem->decoder->channels;
++        stem->rate = stem->decoder->rate;
++        stem->frames = stem->decoder->frames;
++        stem->queued.assign(stem->channels, {});
++        return stem;
+     }
+     auto stem = std::make_unique<Stem>();
+     stem->frames = OggFrames(ogg);
+@@ -274,7 +295,7 @@ std::unique_ptr<Stem> OpenStem(const fs::path& path) {
+         g_poll(stem->reader);
+     }
+     if (!opened || stem->channels == 0) {
+-        Log("mogg stems: %s: the game's Vorbis reader did not read it (Vorbis only, not Opus)",
++        Log("mogg stems: %s: the game's Vorbis reader did not read it",
+             path.string().c_str());
+         g_destroy(stem->reader);
+         _aligned_free(stem->reader);
+@@ -283,8 +304,18 @@ std::unique_ptr<Stem> OpenStem(const fs::path& path) {
+     return stem;
+ }
+ 
++void Stem::Decode() {
++    if (decoder) {
++        Compact();
++        decoder->Read(queued, kChunk * 4);
++    } else {
++        g_poll(reader);
++    }
++}
++
+ void CloseSong(Song& song) {
+     for (auto& stem : song.stems) {
++        if (!stem->reader) continue;
+         g_destroy(stem->reader);
+         _aligned_free(stem->reader);
+     }
+@@ -365,7 +396,11 @@ void PollSong(void* reader, Song& song) {
+         for (auto& stem : song.stems) {
+             for (auto& channel : stem->queued) channel.clear();
+             stem->start = 0;
+-            reinterpret_cast<SeekFn>(g_base + 0xD20E0)(stem->reader, seek);
++            if (stem->decoder) {
++                stem->decoder->Seek(seek);
++            } else {
++                reinterpret_cast<SeekFn>(g_base + 0xD20E0)(stem->reader, seek);
++            }
+         }
+         song.position = seek;
+         Field<s32>(reader, 0x3FC) = -1;
+@@ -383,7 +418,7 @@ void PollSong(void* reader, Song& song) {
+         bool all_done = true;
+         for (auto& stem : song.stems) {
+             for (int i = 0; i < 8 && stem->Available() < kChunk && !stem->Done(); ++i) {
+-                g_poll(stem->reader);
++                stem->Decode();
+             }
+             if (!stem->Done() || stem->Available() > 0) all_done = false;
+             if (!stem->Done()) frames = std::min(frames, stem->Available());
+diff --git a/src/rb4native/host/stem_decoders.cpp b/src/rb4native/host/stem_decoders.cpp
+new file mode 100644
+index 00000000..8b6d42c2
+--- /dev/null
++++ b/src/rb4native/host/stem_decoders.cpp
+@@ -0,0 +1,212 @@
++// SPDX-FileCopyrightText: Copyright 2026 RB4Recomp
++// SPDX-License-Identifier: GPL-2.0-or-later
++
++#include <algorithm>
++#include <cstring>
++
++#include <minimp3_ex.h> // declarations only: trophy_ui.cpp has the implementation (16-bit samples)
++#include <opus_multistream.h>
++
++#include "rb4native/host/stem_decoders.h"
++
++namespace rb4 {
++namespace {
++
++// --- Ogg Opus ---
++
++class OpusStem : public StemDecoder {
++public:
++    ~OpusStem() override {
++        if (decoder_) opus_multistream_decoder_destroy(decoder_);
++    }
++
++    bool Open(std::vector<u8> data) {
++        data_ = std::move(data);
++        if (!Split() || packets_.size() < 3) return false;
++        const auto& head = packets_[0].bytes;
++        if (head.size() < 19 || std::memcmp(head.data(), "OpusHead", 8) != 0) return false;
++        channels = head[9];
++        preskip_ = head[10] | (head[11] << 8);
++        const int family = head[18];
++        int streams = 1, coupled = channels == 2 ? 1 : 0;
++        unsigned char mapping[255] = {0, 1};
++        if (family != 0) {
++            if (head.size() < size_t(21 + channels)) return false;
++            streams = head[19];
++            coupled = head[20];
++            std::memcpy(mapping, &head[21], channels);
++        } else if (channels > 2) {
++            return false;
++        }
++        int error = 0;
++        decoder_ = opus_multistream_decoder_create(48000, channels, streams, coupled, mapping,
++                                                    &error);
++        if (!decoder_ || error != OPUS_OK || channels == 0) return false;
++        rate = 48000;
++        s64 last = 0;
++        for (s64 granule : page_granule_) last = std::max(last, granule);
++        frames = std::max<s64>(0, last - preskip_);
++        pcm_.resize(size_t(kMaxFrame) * channels);
++        Seek(0);
++        return true;
++    }
++
++    s32 Read(std::vector<std::vector<float>>& out, s32 count) override {
++        s32 given = 0;
++        while (given < count) {
++            if (pcm_at_ < pcm_count_) {
++                // Frames before the one asked for (pre-skip, or the page before a seek) are dropped.
++                for (; pcm_at_ < pcm_count_ && given < count; ++pcm_at_, ++position_) {
++                    if (position_ < want_) continue;
++                    if (position_ >= frames) {
++                        ended = true;
++                        return given;
++                    }
++                    for (s32 c = 0; c < channels; ++c) out[c].push_back(pcm_[pcm_at_ * channels + c]);
++                    ++given;
++                }
++                continue;
++            }
++            if (next_ >= packets_.size()) {
++                ended = true;
++                break;
++            }
++            const auto& packet = packets_[next_++].bytes;
++            const int decoded = opus_multistream_decode_float(
++                decoder_, packet.data(), static_cast<opus_int32>(packet.size()), pcm_.data(),
++                kMaxFrame, 0);
++            pcm_at_ = 0;
++            pcm_count_ = decoded > 0 ? decoded : 0;
++        }
++        return given;
++    }
++
++    void Seek(s64 frame) override {
++        want_ = std::max<s64>(0, frame);
++        // The last page that ends at least 80 ms (Opus's pre-roll) before the frame.
++        const s64 target = want_ + preskip_ - 3840;
++        s64 page = -1;
++        for (size_t p = 0; p < page_granule_.size(); ++p) {
++            if (page_granule_[p] >= 0 && page_granule_[p] <= target) page = s64(p);
++            if (page_granule_[p] > target) break;
++        }
++        next_ = 2;
++        while (next_ < packets_.size() && s64(packets_[next_].page) <= page) ++next_;
++        position_ = (page < 0 ? 0 : page_granule_[page]) - preskip_;
++        pcm_at_ = pcm_count_ = 0;
++        ended = false;
++        opus_multistream_decoder_ctl(decoder_, OPUS_RESET_STATE);
++    }
++
++private:
++    static constexpr int kMaxFrame = 5760; // 120 ms at 48 kHz, Opus's longest packet
++
++    struct Packet {
++        std::vector<u8> bytes;
++        size_t page; // the page it ends on
++    };
++
++    // The Ogg pages' packets (the first logical stream's), and each page's granule position.
++    bool Split() {
++        std::vector<u8> partial;
++        u32 serial = 0;
++        for (size_t pos = 0; pos + 27 <= data_.size();) {
++            if (std::memcmp(&data_[pos], "OggS", 4) != 0) return !packets_.empty();
++            const int segments = data_[pos + 26];
++            if (pos + 27 + segments > data_.size()) break;
++            u32 page_serial;
++            std::memcpy(&page_serial, &data_[pos + 14], 4);
++            if (page_granule_.empty()) serial = page_serial;
++            size_t at = pos + 27 + segments;
++            const bool ours = page_serial == serial;
++            s64 granule;
++            std::memcpy(&granule, &data_[pos + 6], 8);
++            if (ours) page_granule_.push_back(granule);
++            for (int i = 0; i < segments; ++i) {
++                const size_t length = data_[pos + 27 + i];
++                if (at + length > data_.size()) return !packets_.empty();
++                if (ours) {
++                    partial.insert(partial.end(), data_.begin() + at, data_.begin() + at + length);
++                    if (length < 255) {
++                        packets_.push_back({std::move(partial), page_granule_.size() - 1});
++                        partial.clear();
++                    }
++                }
++                at += length;
++            }
++            pos = at;
++        }
++        return !packets_.empty();
++    }
++
++    std::vector<u8> data_;
++    std::vector<Packet> packets_;
++    std::vector<s64> page_granule_;
++    OpusMSDecoder* decoder_ = nullptr;
++    int preskip_ = 0;
++    size_t next_ = 2;
++    s64 position_ = 0, want_ = 0;
++    std::vector<float> pcm_;
++    s32 pcm_at_ = 0, pcm_count_ = 0;
++};
++
++// --- MP3 ---
++
++class Mp3Stem : public StemDecoder {
++public:
++    ~Mp3Stem() override {
++        if (open_) mp3dec_ex_close(&decoder_);
++    }
++
++    bool Open(std::vector<u8> data) {
++        data_ = std::move(data);
++        if (mp3dec_ex_open_buf(&decoder_, data_.data(), data_.size(), MP3D_SEEK_TO_SAMPLE) != 0) {
++            return false;
++        }
++        open_ = true;
++        channels = decoder_.info.channels;
++        rate = decoder_.info.hz;
++        if (channels <= 0 || rate <= 0 || decoder_.samples == 0) return false;
++        frames = s64(decoder_.samples / channels);
++        return true;
++    }
++
++    s32 Read(std::vector<std::vector<float>>& out, s32 count) override {
++        samples_.resize(size_t(count) * channels);
++        const size_t got = mp3dec_ex_read(&decoder_, samples_.data(), samples_.size()) / channels;
++        for (size_t i = 0; i < got; ++i) {
++            for (s32 c = 0; c < channels; ++c) {
++                out[c].push_back(samples_[i * channels + c] * (1.0f / 32768.0f));
++            }
++        }
++        if (got < size_t(count)) ended = true;
++        return static_cast<s32>(got);
++    }
++
++    void Seek(s64 frame) override {
++        mp3dec_ex_seek(&decoder_, u64(std::max<s64>(0, frame)) * channels);
++        ended = false;
++    }
++
++private:
++    std::vector<u8> data_; // the decoder reads it in place
++    mp3dec_ex_t decoder_{};
++    bool open_ = false;
++    std::vector<mp3d_sample_t> samples_;
++};
++
++} // namespace
++
++std::unique_ptr<StemDecoder> OpenOpus(std::vector<u8> data) {
++    auto stem = std::make_unique<OpusStem>();
++    if (!stem->Open(std::move(data))) return nullptr;
++    return stem;
++}
++
++std::unique_ptr<StemDecoder> OpenMp3(std::vector<u8> data) {
++    auto stem = std::make_unique<Mp3Stem>();
++    if (!stem->Open(std::move(data))) return nullptr;
++    return stem;
++}
++
++} // namespace rb4
+diff --git a/src/rb4native/host/stem_decoders.h b/src/rb4native/host/stem_decoders.h
+new file mode 100644
+index 00000000..c1ce81ce
+--- /dev/null
++++ b/src/rb4native/host/stem_decoders.h
+@@ -0,0 +1,31 @@
++// SPDX-FileCopyrightText: Copyright 2026 RB4Recomp
++// SPDX-License-Identifier: GPL-2.0-or-later
++
++#pragma once
++
++#include <memory>
++#include <vector>
++
++#include "common/types.h"
++
++namespace rb4 {
++
++// A song stem the game's own Vorbis reader cannot read, decoded here (mogg_stems.cpp): Ogg Opus
++// (libopus) or MP3 (minimp3, which RB4Native.exe already has for the trophy sound).
++class StemDecoder {
++public:
++    virtual ~StemDecoder() = default;
++    // Appends up to `count` frames to `out` (one vector per channel); fewer only at the end.
++    virtual s32 Read(std::vector<std::vector<float>>& out, s32 count) = 0;
++    // The next Read starts at this frame (Opus: from the page before it, decoded and dropped).
++    virtual void Seek(s64 frame) = 0;
++
++    s32 channels = 0, rate = 0;
++    s64 frames = 0;
++    bool ended = false;
++};
++
++std::unique_ptr<StemDecoder> OpenOpus(std::vector<u8> data); // null when it is no Ogg Opus
++std::unique_ptr<StemDecoder> OpenMp3(std::vector<u8> data);  // null when it is no MP3
++
++} // namespace rb4
+-- 
+2.43.0
+

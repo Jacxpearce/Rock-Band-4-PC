@@ -488,6 +488,11 @@ void App::WaitForTasks() {
   wait(mod_packs_scan_, "the Mods folder's reading");
   wait(mod_pack_adding_, "a mod pack's addition");
   wait(convert_scan_, "the Convert tab's search");
+  wait(clone_hero_scan_, "the Clone Hero library's reading");
+  if (clone_hero_conversion_.Get().state == Conversion::State::kRunning) {
+    Log("closing: the Clone Hero library's making stopped");
+    clone_hero_conversion_.Cancel();
+  }
   wait(characters_read_, "the characters' reading");
   // A conversion stops (its song's Onyx with it); the package it was making is not written.
   if (conversion_.Get().state == Conversion::State::kRunning) {
@@ -599,6 +604,7 @@ void App::FrameContents(ImVec2 size) {
   PollDlc();
   PollModPacks();
   PollConvert();
+  PollCloneHero();
   PollCharacters();
   ImGuiViewport* viewport = ImGui::GetMainViewport();
   ImGui::SetNextWindowPos(viewport->Pos);

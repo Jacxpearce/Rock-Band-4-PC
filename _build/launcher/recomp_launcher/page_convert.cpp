@@ -9,6 +9,7 @@
 #include <array>
 #include <chrono>
 #include <cstdio>
+#include <future>
 #include <string>
 #include <vector>
 
@@ -190,6 +191,106 @@ void App::PollConvert() {
     }
     convert_state_seen_ = state;
   }
+}
+
+void App::BrowseCloneHero() {
+  // As BrowseDlc: the dialog answers on a thread of its own, PollCloneHero takes the folder.
+  auto* holder = new std::shared_ptr<DialogResult>(clone_hero_dialog_);
+  SDL_ShowOpenFolderDialog(
+      [](void* userdata, const char* const* folders, int) {
+        auto* result = static_cast<std::shared_ptr<DialogResult>*>(userdata);
+        if (folders && folders[0]) {
+          std::lock_guard lock((*result)->mutex);
+          (*result)->path = folders[0];
+        }
+        delete result;
+      },
+      holder, window_, nullptr, false);
+}
+
+void App::StartCloneHeroScan() {
+#ifdef GAME_PS4_TITLE_ID
+  if (clone_hero_scan_.valid() || clone_hero_conversion_.Get().state == Conversion::State::kRunning) {
+    clone_hero_rescan_ = true;
+    return;
+  }
+  clone_hero_folder_ = CloneHeroFolder(exe_dir_);
+  if (clone_hero_folder_.empty()) return;
+  clone_hero_note_ = t_.clone_hero_reading;
+  clone_hero_scan_ = std::async(std::launch::async, [dir = exe_dir_] { return ScanCloneHero(dir); });
+#endif
+}
+
+void App::PollCloneHero() {
+#ifdef GAME_PS4_TITLE_ID
+  if (!clone_hero_started_) {
+    clone_hero_started_ = true;
+    StartCloneHeroScan();
+  }
+  {
+    std::optional<std::string> chosen;
+    {
+      std::lock_guard lock(clone_hero_dialog_->mutex);
+      chosen.swap(clone_hero_dialog_->path);
+    }
+    if (chosen) {
+      SaveCloneHeroFolder(exe_dir_, PathOf(*chosen));
+      Log("clone hero: the folder is now %s", chosen->c_str());
+      StartCloneHeroScan();
+    }
+  }
+  if (clone_hero_scan_.valid() && clone_hero_scan_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+    CloneHeroScan scan = clone_hero_scan_.get();
+    clone_hero_known_ = scan.known;
+    char text[256];
+    std::snprintf(text, sizeof(text), t_.clone_hero_ready, scan.known);
+    clone_hero_note_ = scan.available ? text : t_.clone_hero_missing;
+    if (scan.removed) ListDlc();
+    if (!scan.to_make.empty()) {
+      const std::filesystem::path forgetool = OnyxProgram(exe_dir_);
+      if (forgetool.empty()) {
+        clone_hero_note_ = t_.convert_no_onyx;
+      } else {
+        // Their source, for ForgeTool's game_origin and the game's song list.
+        SaveSourceName(exe_dir_, "clone_hero", "Clone Hero");
+        clone_hero_conversion_.SetOrigin("clone_hero");
+        clone_hero_conversion_.SetStems(CloneHeroData(exe_dir_) / "stems");
+        if (clone_hero_conversion_.Start(forgetool, CloneHeroData(exe_dir_) / "work", DlcFolder(exe_dir_),
+                                         std::move(scan.to_make))) {
+          clone_hero_seen_ = Conversion::State::kRunning;
+        }
+      }
+    } else if (clone_hero_rescan_) {
+      clone_hero_rescan_ = false;
+      StartCloneHeroScan();
+    }
+  }
+  const Conversion::State state = clone_hero_conversion_.Get().state;
+  if (clone_hero_seen_ == Conversion::State::kRunning && state != Conversion::State::kRunning) {
+    const Conversion::Progress progress = clone_hero_conversion_.Get();
+    SaveCloneHeroIndex(exe_dir_, progress);
+    int made = 0, failed = 0;
+    for (const Conversion::Song& song : progress.songs) {
+      made += song.state == Conversion::SongState::kDone;
+      failed += song.state == Conversion::SongState::kFailed;
+    }
+    char text[256];
+    std::snprintf(text, sizeof(text), t_.clone_hero_ready, clone_hero_known_ + made);
+    clone_hero_note_ = text;
+    if (failed) {
+      std::snprintf(text, sizeof(text), t_.clone_hero_failed, failed);
+      clone_hero_note_ += text;
+    }
+    clone_hero_conversion_.Reset();
+    ListDlc();
+    if (clone_hero_rescan_) {
+      clone_hero_rescan_ = false;
+      clone_hero_seen_ = Conversion::State::kIdle;
+      StartCloneHeroScan();
+    }
+  }
+  clone_hero_seen_ = clone_hero_conversion_.Get().state;
+#endif
 }
 
 void App::StartConversion() {
@@ -518,8 +619,165 @@ void App::ConvertPage(const ImRect& rect) {
 // A PlayStation 4 game's DLC tab (launcher next): its left column, adding songs. Install packages (.pkg, the DLC
 // page's search), then the Convert tab's songs (Clone Hero songs, Rock Band 3 packages): their source, the two ways to
 // add some, the songs a row each (removable before, their state during and after), Convert or Stop, what happened.
+// The DLC tab's left column (launcher next, option B): three cards, Packages (Install .pkg and the songs folder), Clone
+// Hero Songs (the library's folder and what it is doing) and Convert songs (Open shows its list at the right, in place
+// of the add-ons: ConvertPanel); under them, that Clone Hero songs need no converting.
 void App::ConvertColumn(const ImRect& area, bool dlc_busy) {
-  constexpr Type kHeading{Font::kDisplayMedium, 22, 0.015f};
+  constexpr Type kSmall{Font::kRegular, 13};
+  constexpr Type kPath{Font::kSemiBold, 14};
+  constexpr Type kCard{Font::kSemiBold, 17};
+  const Conversion::Progress progress = conversion_.Get();
+  const bool running = progress.state == Conversion::State::kRunning;
+  std::vector<std::array<ImGuiID, 2>> ids;
+  ImGuiID first = 0;
+  convert_focus_kind_ = 0;
+
+  BeginScroll("##dlc_add", ImRect(area.Min, ImVec2(area.Max.x + Px(16.0f), area.Max.y)));
+  const ImVec2 origin = ImGui::GetCursorScreenPos();
+  ImDrawList* draw = ImGui::GetWindowDrawList();
+  const float card_x = origin.x;
+  const float card_w = area.GetWidth();
+  const float x = card_x + Px(16.0f);
+  const float width = card_w - Px(32.0f);
+  float y = origin.y;
+  ButtonSpec small{ButtonKind::kGhost, Type{Font::kSemiBold, 13}, 30, 12, 8, Icon::kNone};
+  // A card: its title and a control at its right, its lines (drawn on the draw list's top channel), its background
+  // drawn under them once their height is known.
+  auto card = [&](const char* title, auto&& header_control, auto&& body) {
+    const float top = y;
+    draw->ChannelsSplit(2);
+    draw->ChannelsSetCurrent(1);
+    y += Px(14.0f);
+    DrawLabel(kCard, ImVec2(x, y + Px(4.0f)), col::kText, title);
+    header_control(top + Px(10.0f));
+    y += Px(34.0f);
+    body();
+    y += Px(10.0f);
+    draw->ChannelsSetCurrent(0);
+    FillRect(ImRect(ImVec2(card_x, top), ImVec2(card_x + card_w, y)), Fade(col::kFocus, 0.04f), 14.0f);
+    draw->ChannelsMerge();
+    y += Px(12.0f);
+  };
+  auto path_line = [&](const char* label, const std::filesystem::path& path, const char* id, bool has, auto&& choose) {
+    DrawLabel(kSmall, ImVec2(x, y), col::kTextDim, label);
+    y += LineHeight(kSmall) + Px(2.0f);
+    const char* change = has ? t_.dlc_change_folder : t_.dlc_choose_folder;
+    const float link_w = MeasureText(Type{Font::kSemiBold, 14.0f}, change).x;
+    const std::string text = has ? Utf8Of(path) : std::string("\xE2\x80\x94");
+    DrawLabel(kPath, ImVec2(x, y), has ? col::kText : col::kTextDim, FitPath(kPath, text, width - link_w - Px(16.0f)));
+    if (Link(id, ImVec2(x + width - link_w, y + Px(1.0f)), change, 14.0f)) choose();
+    ids.push_back({ImGui::GetItemID(), ImGui::GetItemID()});
+    y += LineHeight(kPath) + Px(6.0f);
+  };
+  auto note_line = [&](const std::string& note) {
+    if (!note.empty()) y += DrawParagraph(kSmall, ImVec2(x, y), width, 1.4f, col::kTextMuted, note) + Px(4.0f);
+  };
+
+  // Packages: Install .pkg, what the install is doing or did, and the songs folder read where it is.
+  card(
+      t_.dlc_card_packages,
+      [&](float top) {
+        const float bw = ButtonWidth(small, t_.dlc_install_pkg);
+        if (Button("##dlc_install_pkg", ImVec2(x + width - bw, top), small, t_.dlc_install_pkg, !dlc_busy)) {
+          BrowseDlcPackages();
+        }
+        first = ImGui::GetItemID();
+        ids.push_back({first, first});
+      },
+      [&] {
+        const DlcInstall::Progress install = dlc_install_.Get();
+        std::string state;
+        if (install.state == DlcInstall::State::kRunning) {
+          const int percent = install.total ? int(install.done * 100 / install.total) : 0;
+          char text[512];
+          std::snprintf(text, sizeof(text), t_.dlc_pkg_installing, int(install.index + 1), int(install.count),
+                        install.current.c_str(), percent);
+          state = text;
+        } else if (dlc_search_.valid()) {
+          state = t_.dlc_pkg_reading;
+        } else {
+          state = dlc_install_note_;
+        }
+        note_line(state);
+        if (install.state == DlcInstall::State::kRunning && install.total) {
+          Progress(ImRect(ImVec2(x, y), ImVec2(x + width, y + Px(6.0f))),
+                   float(double(install.done) / double(install.total)), col::kChip, col::kAccent);
+          y += Px(14.0f);
+        }
+        const bool has = dlc_library_ && !dlc_library_->folder.empty();
+        path_line(t_.dlc_library_title, has ? dlc_library_->folder : std::filesystem::path(), "##dlc_choose", has,
+                  [&] { BrowseDlc(); });
+      });
+
+  // Clone Hero Songs: the library's folder, and what its reading or making is doing.
+  card(
+      t_.clone_hero_title, [](float) {},
+      [&] {
+        const bool has = !clone_hero_folder_.empty();
+        path_line(t_.clone_hero_folder, clone_hero_folder_, "##clone_hero_choose", has, [&] { BrowseCloneHero(); });
+        const Conversion::Progress making = clone_hero_conversion_.Get();
+        std::string note = has ? clone_hero_note_ : std::string(t_.clone_hero_none);
+        if (making.state == Conversion::State::kRunning) {
+          size_t at = 0;
+          while (at < making.songs.size() && making.songs[at].state != Conversion::SongState::kWaiting &&
+                 making.songs[at].state != Conversion::SongState::kBuilding) {
+            ++at;
+          }
+          const std::string name = at < making.songs.size() ? making.songs[at].source.Label() : std::string();
+          char text[512];
+          std::snprintf(text, sizeof(text), t_.clone_hero_making, int(std::min(at + 1, making.songs.size())),
+                        int(making.songs.size()), name.c_str());
+          note = text;
+        }
+        note_line(note);
+      });
+
+  // Convert songs: Open (or Close) its list at the right; a line of what it holds or is doing.
+  card(
+      t_.dlc_card_convert,
+      [&](float top) {
+        const char* label = dlc_convert_open_ ? t_.convert_close : t_.convert_open;
+        const float bw = ButtonWidth(small, label);
+        if (Button("##convert_open", ImVec2(x + width - bw, top), small, label)) {
+          dlc_convert_open_ = !dlc_convert_open_;
+          if (dlc_convert_open_ && convert_panel_first_) RequestFocus(convert_panel_first_);
+        }
+        ids.push_back({ImGui::GetItemID(), ImGui::GetItemID()});
+        convert_card_id_ = ImGui::GetItemID();
+      },
+      [&] {
+        std::string line = t_.convert_card_line;
+        if (running) {
+          line = Format(t_.convert_card_running, int(progress.songs.size()));
+        } else if (!convert_list_.empty()) {
+          line = Format(t_.convert_card_count, int(convert_list_.size()));
+        }
+        note_line(line);
+      });
+
+  // Under the cards: Clone Hero songs need no converting.
+  y += Px(4.0f);
+  y += DrawParagraph(kSmall, ImVec2(card_x, y), card_w, 1.45f, col::kTextDim, t_.dlc_clone_hero_note) + Px(8.0f);
+
+  ImGui::SetCursorScreenPos(origin);
+  ImGui::Dummy(ImVec2(card_w, y - origin.y + Px(8.0f)));
+  ColumnNav(ids);
+  // Right from the column: the convert list while it is open, else the add-ons (ImGui would not reach their rows).
+  ImGuiContext& g = *GImGui;
+  const ImGuiID right_target = dlc_convert_open_ ? convert_panel_first_ : dlc_list_entry_;
+  if (right_target && g.NavMoveSubmitted && g.NavMoveDir == ImGuiDir_Right &&
+      std::any_of(ids.begin(), ids.end(), [&](const auto& id) { return id[0] == g.NavId || id[1] == g.NavId; })) {
+    RequestFocus(right_target);
+    ImGui::NavMoveRequestCancel();
+  }
+  EndScroll();
+  page_focus_ = first;
+}
+
+// The Convert songs card's list, at the right of the DLC tab while it is open: the source, the two ways to add songs,
+// the songs and their states, Convert (or Stop), what happened, Clear; Back to your add-ons closes it.
+void App::ConvertPanel(const ImRect& area) {
+  constexpr Type kHeading{Font::kDisplayMedium, 26, 0.015f};
   constexpr Type kSmall{Font::kRegular, 13};
   constexpr Type kPath{Font::kSemiBold, 15};
   constexpr Type kName{Font::kSemiBold, 15};
@@ -529,62 +787,22 @@ void App::ConvertColumn(const ImRect& area, bool dlc_busy) {
   const bool scanning = convert_scan_.valid();
   const std::filesystem::path onyx = OnyxProgram(exe_dir_);
   std::vector<std::array<ImGuiID, 2>> ids;
-  ImGuiID first = 0;
-  convert_focus_kind_ = 0;
 
-  BeginScroll("##dlc_add", ImRect(area.Min, ImVec2(area.Max.x + Px(16.0f), area.Max.y)));
-  const ImVec2 origin = ImGui::GetCursorScreenPos();
-  const float x = origin.x;
+  const float x = area.Min.x;
   const float width = area.GetWidth();
+  DrawLabel(kHeading, ImVec2(x, area.Min.y), col::kText, t_.dlc_card_convert);
+  const float back_w = MeasureText(Type{Font::kSemiBold, 14.0f}, t_.dlc_back_to_list).x;
+  if (Link("##convert_back", ImVec2(area.Max.x - back_w, area.Min.y + Px(8.0f)), t_.dlc_back_to_list, 14.0f)) {
+    dlc_convert_open_ = false;
+    if (convert_card_id_) RequestFocus(convert_card_id_);
+  }
+  const ImGuiID back_id = ImGui::GetItemID();
+  const float top = area.Min.y + LineHeight(kHeading) + Px(18.0f);
+  FillRect(ImRect(ImVec2(x, top), ImVec2(area.Max.x, top + Snap(Px(1.0f)))), col::kHairline);
+
+  BeginScroll("##convert_panel", ImRect(ImVec2(x, top + Px(14.0f)), ImVec2(area.Max.x + Px(16.0f), area.Max.y)));
+  const ImVec2 origin = ImGui::GetCursorScreenPos();
   float y = origin.y;
-  DrawLabel(kHeading, ImVec2(x, y), col::kText, t_.dlc_add_title);
-  y += LineHeight(kHeading) + Px(12.0f);
-
-  // Packages: Install .pkg (the files chosen, installed into the add-ons folder), and what the install is doing or did.
-  ButtonSpec pkg_spec{ButtonKind::kPrimary, Type{Font::kSemiBold, 15}, 42, 18, 10, Icon::kPlus, 16, 2.2f};
-  if (Button("##dlc_install_pkg", ImVec2(x, y), pkg_spec, t_.dlc_install_pkg, !dlc_busy)) BrowseDlcPackages();
-  first = ImGui::GetItemID();
-  ids.push_back({first, first});
-  y += Px(42.0f) + Px(8.0f);
-  {
-    const DlcInstall::Progress install = dlc_install_.Get();
-    std::string state;
-    if (install.state == DlcInstall::State::kRunning) {
-      const int percent = install.total ? int(install.done * 100 / install.total) : 0;
-      char text[512];
-      std::snprintf(text, sizeof(text), t_.dlc_pkg_installing, int(install.index + 1), int(install.count),
-                    install.current.c_str(), percent);
-      state = text;
-    } else if (dlc_search_.valid()) {
-      state = t_.dlc_pkg_reading;
-    } else {
-      state = dlc_install_note_;
-    }
-    if (!state.empty()) y += DrawParagraph(kSmall, ImVec2(x, y), width, 1.4f, col::kTextMuted, state) + Px(6.0f);
-    if (install.state == DlcInstall::State::kRunning && install.total) {
-      Progress(ImRect(ImVec2(x, y), ImVec2(x + width, y + Px(6.0f))), float(double(install.done) / double(install.total)),
-               col::kChip, col::kAccent);
-      y += Px(14.0f);
-    }
-  }
-  // The songs folder read where it is (a PS4's dump elsewhere): its path, and Choose or Change.
-  {
-    const bool has_folder = dlc_library_ && !dlc_library_->folder.empty();
-    DrawLabel(kSmall, ImVec2(x, y), col::kTextDim, t_.dlc_library_title);
-    y += LineHeight(kSmall) + Px(2.0f);
-    const char* change = has_folder ? t_.dlc_change_folder : t_.dlc_choose_folder;
-    const float link_w = MeasureText(Type{Font::kSemiBold, 14.0f}, change).x;
-    const std::string path = has_folder ? Utf8Of(dlc_library_->folder) : std::string("\xE2\x80\x94");
-    DrawLabel(kPath, ImVec2(x, y), has_folder ? col::kText : col::kTextDim,
-              FitPath(kPath, path, width - link_w - Px(16.0f)));
-    if (Link("##dlc_choose", ImVec2(x + width - link_w, y + Px(1.0f)), change, 14.0f)) BrowseDlc();
-    ids.push_back({ImGui::GetItemID(), ImGui::GetItemID()});
-    y += LineHeight(kPath) + Px(4.0f);
-  }
-  y += Px(10.0f);
-  FillRect(ImRect(ImVec2(x, y), ImVec2(x + width, y + Snap(Px(1.0f)))), col::kHairline);
-  y += Px(14.0f);
-
   // Songs to convert: the source, the two ways to add some.
   if (onyx.empty()) {
     y += DrawParagraph(kSmall, ImVec2(x, y), width, 1.45f, col::kTextSoft, t_.convert_no_onyx) + Px(10.0f);
@@ -703,29 +921,22 @@ void App::ConvertColumn(const ImRect& area, bool dlc_busy) {
     ids.push_back({ImGui::GetItemID(), ImGui::GetItemID()});
     y += LineHeight(Type{Font::kSemiBold, 15.0f}) + Px(10.0f);
   }
-  if (Link("##dlc_open", ImVec2(x, y), t_.dlc_open_folder, 15.0f)) {
-    std::filesystem::path folder = DlcFolder(exe_dir_);
-    std::error_code ec;
-    std::filesystem::create_directories(folder, ec);
-    OpenFolder(folder);
-  }
-  ids.push_back({ImGui::GetItemID(), ImGui::GetItemID()});
-  y += LineHeight(Type{Font::kSemiBold, 15.0f}) + Px(10.0f);
   ImGui::SetCursorScreenPos(origin);
   ImGui::Dummy(ImVec2(width, y - origin.y + Px(8.0f)));
+  convert_panel_first_ = ids.empty() ? back_id : ids.front()[0];
   ColumnNav(ids);
-  // Right from the column enters the list (ImGui would not reach its rows, in their own scroll).
+  // Left from the list: back to the card's Close; up from its first control: Back to your add-ons.
   ImGuiContext& g = *GImGui;
-  if (dlc_list_entry_ && g.NavMoveSubmitted && g.NavMoveDir == ImGuiDir_Right &&
+  if (g.NavMoveSubmitted && g.NavMoveDir == ImGuiDir_Left &&
       std::any_of(ids.begin(), ids.end(), [&](const auto& id) { return id[0] == g.NavId || id[1] == g.NavId; })) {
-    RequestFocus(dlc_list_entry_);
+    if (convert_card_id_) RequestFocus(convert_card_id_);
     ImGui::NavMoveRequestCancel();
   }
+  back_focus_ = convert_card_id_;
   EndScroll();
   if (removed != SIZE_MAX && removed < convert_list_.size()) {
     convert_list_.erase(convert_list_.begin() + ptrdiff_t(removed));
   }
-  page_focus_ = first;
 }
 
 }  // namespace launcher

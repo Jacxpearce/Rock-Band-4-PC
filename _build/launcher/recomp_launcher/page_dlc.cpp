@@ -500,7 +500,12 @@ void App::DlcFolderPage(const ImRect& rect) {
 
   // The game's DLC, grouped by the game each package was made for (the extracted copies apart): each group a row that
   // folds open or shut (A), with how many are on and a switch for all of it (X); under an open one, each package a row
-  // with its switch (A).
+  // with its switch (A). The Convert songs card's list takes its place while open.
+#ifdef GAME_PS4_TITLE_ID
+  if (dlc_convert_open_) {
+    ConvertPanel(ImRect(ImVec2(page_left + Px(472.0f), columns_top), ImVec2(rect.Max.x - Px(56.0f), foot)));
+  } else
+#endif
   {
     const float x = page_left + Px(472.0f);
     const float right = rect.Max.x - Px(56.0f);
