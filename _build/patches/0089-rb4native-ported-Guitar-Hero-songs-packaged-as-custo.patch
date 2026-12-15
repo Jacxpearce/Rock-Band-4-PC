@@ -1,0 +1,35 @@
+From 3eee4896e411cbb4585e5d30201b0c7bb758e620 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 15 Dec 2026 07:27:55 -0500
+Subject: [PATCH] rb4native: ported Guitar Hero songs packaged as customs get
+ their game's source
+
+A song whose game_origin is "ugc_plus" (as the Guitar Hero packs now
+installed are) takes its source from its short name's end, as one whose
+origin is no code does: forwhomthebelltolls_ghm is Guitar Hero Metallica,
+not Customs. A name with no ported game's end stays Customs.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Jnri5zWEn2N7sPHcLwG3Bc
+---
+ src/rb4native/host/song_sources.cpp | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/src/rb4native/host/song_sources.cpp b/src/rb4native/host/song_sources.cpp
+index c36b89dd..9fa232fa 100644
+--- a/src/rb4native/host/song_sources.cpp
++++ b/src/rb4native/host/song_sources.cpp
+@@ -234,7 +234,9 @@ SYSV u32 SongSourceNumber(const char* origin) {
+     if (!origin || !*origin) return 0;
+     if (const int known = KnownNumber(origin); known >= 0) return u32(known);
+     std::string fixed;
+-    if (!IsCode(origin)) {
++    // A ported Guitar Hero song packaged as a custom ("ugc_plus") gets its source from its short
++    // name too, as one whose origin is no code.
++    if (!IsCode(origin) || std::strcmp(origin, "ugc_plus") == 0) {
+         fixed = OriginOfBadCode(origin);
+         origin = fixed.c_str();
+     }
+-- 
+2.43.0
+
