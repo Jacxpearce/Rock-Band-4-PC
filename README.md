@@ -11,7 +11,7 @@
   <a href="https://github.com/Jacxpearce/Rock-Band-4-PC/issues"><img src="https://img.shields.io/github/issues/Jacxpearce/Rock-Band-4-PC?label=issues" alt="Issues"></a>
 </p>
 
-**Latest version: 0.4.0**
+**Latest version: 0.4.3**
 
 > [!IMPORTANT]
 > **The game is not included.** This project and its releases contain no game code, data, art or keys. You need your
@@ -152,7 +152,7 @@ for Windows** component), CMake, Ninja and Git. Then run `_build\build_all.bat`.
 1. clones [mothership-q/shadPS4-rb4](https://github.com/mothership-q/shadPS4-rb4) (branch `rb4dx`, commit `39e61201`)
    into `_build\src` and applies `_build\patches\` in order;
 2. builds `RB4Native.exe` and the launcher;
-3. writes the package to `RB4Recomp\` and the release to `Releases\RB4PC-<version>.zip`.
+3. writes the release to `Releases\RB4PC-<version>` and `Releases\RB4PC-<version>.zip`.
 
 Every build is the next version: the build updates `_build\launcher\res\version.h` and the "Latest version" line at
 the top of this file. To publish, attach the zip to a GitHub release tagged with that version (for example `v0.3.7`);

@@ -16,3 +16,6 @@ Things found and put off, newest first. Each one: what happens, what is known, w
 - **Custom characters: about ten at once**, one costume each; adding new costumes instead of replacing would lift it.
 - **Venue port** (Guitar Hero World Tour: Definitive Edition's "Backyard Bash"): on hold.
 - **Settings: Reset per card.** The one-page Settings has no Reset (X) for a category.
+
+## Auto venue, band animation and lip-sync for converted Clone Hero songs (back burner)
+ForgeTool CloneHeroConverter: generate [idle]/[play]/[intense]/[mellow]/[play_solo] events per part (ExtractPlayerIntensities reads them), a VENUE track of camera cuts and lighting (ExtractVenueAnims), and visemes from the vocal notes in place of EmptyLipsync. Charts with their own keep theirs.

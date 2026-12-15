@@ -3,7 +3,7 @@
 #   2. the source: the fork at its release commit, then this project's patches (patches\*.patch)
 #   3. RB4Native.exe, compiled (its output is also in build.log)
 #   4. the launcher, compiled (also in launcher\launcher_build.log)
-#   5. the package folder ..\RB4Recomp
+#   5. the package, staged in build\package (not kept anywhere else)
 #   6. the release: ..\Releases\RB4PC-<version> and RB4PC-<version>.zip
 # Every build is a new version, one more than the last: 0.1.5 -> 0.1.6, 0.1.9 -> 0.2.0, 0.9.9 -> 1.0.0. It is written
 # to launcher\res\version.h and README.md's "Latest version" line before compiling, and put back if the build fails.
@@ -200,7 +200,7 @@ Say 'launcher built' 'Green'
 Set-Location -LiteralPath $Root
 
 # --- 5. The package ---
-Step 5 'Writing the package folder ..\RB4Recomp'
+Step 5 'Staging the package'
 function Folder([string]$Path) { if (-not (Test-Path -LiteralPath $Path)) { New-Item -ItemType Directory -Path $Path | Out-Null }; $Path }
 function CopyFiles([string]$From, [string]$Filter, [string]$To) {
     Folder $To | Out-Null
@@ -210,9 +210,10 @@ function CopyTree([string]$From, [string]$To) {
     Folder $To | Out-Null
     Copy-Item -Path (Join-Path $From '*') -Destination $To -Recurse -Force
 }
-$Out = [IO.Path]::GetFullPath((Join-Path $Root '..\RB4Recomp'))
+# Staged in the build tree, then copied into the release: no package folder is left next to Releases.
+$Out = Join-Path $Root 'build\package'
+if (Test-Path -LiteralPath $Out) { Remove-Item -LiteralPath $Out -Recurse -Force }
 Folder $Out | Out-Null
-Folder (Join-Path $Out 'user') | Out-Null  # the emulator keeps its data there
 Copy-Item -LiteralPath $native -Destination $Out -Force
 # RB4Recomp.exe is now only a stand-in that starts RB4Native.exe (for launchers up to 0.1.3, whose updater wants a
 # file of that name), and RB4Game.dll is no longer used: an earlier build's is removed.
@@ -248,7 +249,7 @@ if (Test-Path -LiteralPath (Join-Path $ForgeTool 'ForgeTool.exe')) {
 } else {
     Say "WARNING: ForgeTool is not built in ${ForgeTool}: no Convert tab converter" 'DarkYellow'
 }
-Say "package written to $Out" 'Green'
+Say "package staged in $Out" 'Green'
 
 # --- 6. The release ---
 Step 6 'Writing the release folder and its zip'
@@ -280,4 +281,4 @@ Add-Type -AssemblyName System.IO.Compression.FileSystem
 [IO.Compression.ZipFile]::CreateFromDirectory($dist, $zip)
 Say "release written to $dist (and $name.zip)" 'Green'
 
-Finish 0 "Rock Band 4 PC $version is built: ..\RB4Recomp to play, ..\Releases\$name.zip to share"
+Finish 0 "Rock Band 4 PC $version is built: ..\Releases\$name to play, ..\Releases\$name.zip to share"
