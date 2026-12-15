@@ -662,7 +662,8 @@ void App::ConvertColumn(const ImRect& area, bool dlc_busy) {
     DrawLabel(kSmall, ImVec2(x, y), col::kTextDim, label);
     y += LineHeight(kSmall) + Px(2.0f);
     const char* change = has ? t_.dlc_change_folder : t_.dlc_choose_folder;
-    const float link_w = MeasureText(Type{Font::kSemiBold, 14.0f}, change).x;
+    // Its words and its arrow (ui.cpp's Link), so it ends where the card's buttons do.
+    const float link_w = MeasureText(Type{Font::kSemiBold, 14.0f}, change).x + Px(4.0f) + Px(14.0f * 0.95f);
     const std::string text = has ? Utf8Of(path) : std::string("\xE2\x80\x94");
     DrawLabel(kPath, ImVec2(x, y), has ? col::kText : col::kTextDim, FitPath(kPath, text, width - link_w - Px(16.0f)));
     if (Link(id, ImVec2(x + width - link_w, y + Px(1.0f)), change, 14.0f)) choose();
