@@ -1,0 +1,45 @@
+From 4e82bf1c88f2736310bd652aeaf05caaa0df9a2c Mon Sep 17 00:00:00 2001
+From: RB4Recomp <rb4@local>
+Date: Tue, 15 Dec 2026 16:49:43 -0500
+Subject: [PATCH] rb4native: the source filter's sort gives Localize its table
+ (crash fix)
+
+---
+ src/rb4native/host/song_sources.cpp | 7 ++++---
+ 1 file changed, 4 insertions(+), 3 deletions(-)
+
+diff --git a/src/rb4native/host/song_sources.cpp b/src/rb4native/host/song_sources.cpp
+index bdef4443..33859868 100644
+--- a/src/rb4native/host/song_sources.cpp
++++ b/src/rb4native/host/song_sources.cpp
+@@ -63,7 +63,8 @@ constexpr u64 kMakeSymbol = 0x256FD0;     // Symbol::Symbol(Symbol* out, const c
+ constexpr u32 kFirstCustom = 9;
+ constexpr u64 kFilterAdd = 0xC7E690;      // SongLibraryFilters: a song's source option (this, record)
+ constexpr u64 kOptionNumber = 0xEB40;     // a value's int (value, 0): an option's number at +8
+-constexpr u64 kLocalize = 0x35E9B0;       // Localize(symbol, 0, 0): the text the game shows for it
++constexpr u64 kLocalize = 0x35E9B0;       // Localize(symbol, 0, 0, table): the text the game shows for it
++constexpr u64 kLocaleTable = 0x19FDE08;   // the table the filter's own Localize call passes (c7ea31)
+ 
+ std::mutex g_mutex;
+ std::map<std::string, std::string> g_names;   // code -> name, from rb4_sources.txt
+@@ -316,7 +317,7 @@ int KnownNumber(const char* origin) {
+ 
+ using FilterAddFn = SYSV void (*)(void*, void*);
+ using OptionNumberFn = SYSV s32 (*)(void*, s32);
+-using LocalizeFn = SYSV const char* (*)(u64, s32, s32);
++using LocalizeFn = SYSV const char* (*)(u64, s32, s32, u64);
+ FilterAddFn g_filter_add = nullptr;
+ 
+ }  // namespace
+@@ -338,7 +339,7 @@ SYSV void FilterAddHook(void* filters, void* record) {
+     const auto localize = reinterpret_cast<LocalizeFn>(base + kLocalize);
+     auto name_of = [&](void* option) {
+         const s32 number = number_of(static_cast<u8*>(option) + 8, 0);
+-        const char* text = localize(SongSourceToken(u32(number)), 0, 0);
++        const char* text = localize(SongSourceToken(u32(number)), 0, 0, base + kLocaleTable);
+         std::string name = text ? text : "";
+         for (char& c : name) c = char(std::tolower(static_cast<unsigned char>(c)));
+         return name;
+-- 
+2.43.0
+
