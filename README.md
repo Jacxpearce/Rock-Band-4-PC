@@ -132,7 +132,7 @@ from that session. They're all in `logs\` next to the game: `RB4Native.log` (the
 - Online play is off: the game runs as if PlayStation Network were unavailable.
 - The first songs after an update can stutter while shaders compile again.
 - Instruments have mostly been tested with a CRKD guitar; drums and other guitars may need remapping.
-- Custom characters don't blink or lip-sync, and their hair doesn't swing.
+- Custom characters' hair doesn't swing.
 - Character mods that use Guitar Hero's own skeleton (no `.ske.xen` in the mod) can't be added.
 - Moving between some song previews in the song list can crash the game (seen from *Beetlebum* to *Lithium*): the
   game sometimes keeps the previous song's channel list for the next preview.
