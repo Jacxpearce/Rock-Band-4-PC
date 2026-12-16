@@ -11,7 +11,7 @@
   <a href="https://github.com/Jacxpearce/Rock-Band-4-PC/issues"><img src="https://img.shields.io/github/issues/Jacxpearce/Rock-Band-4-PC?label=issues" alt="Issues"></a>
 </p>
 
-**Latest version: 0.5.9**
+**Latest version: 0.6.0**
 
 > [!IMPORTANT]
 > **The game is not included.** This project and its releases contain no game code, data, art or keys. You need your
@@ -118,7 +118,7 @@ from that session. They're all in `logs\` next to the game: `RB4Native.log` (the
 - Online play is off: the game runs as if PlayStation Network were unavailable.
 - The first songs after an update can stutter while shaders compile again.
 - Instruments have mostly been tested with a CRKD guitar; drums and other guitars may need remapping.
-- Custom characters don't blink or lip-sync, and their hair doesn't swing.
+- Custom characters' hair doesn't swing.
 - Character mods that use Guitar Hero's own skeleton (no `.ske.xen` in the mod) can't be added.
 - A community song whose audio file has fewer channels than its `.mogg.dta` lists can crash the game when you scroll
   past it: fix the song's `.mogg.dta`.
