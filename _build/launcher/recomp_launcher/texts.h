@@ -363,6 +363,12 @@ struct Texts {
   const char* clone_hero_sources;        // the card's button, and the panel's title
   const char* clone_hero_sources_intro;
   const char* clone_hero_sources_empty;
+  const char* dlc_change_sources;         // the button and the dialog's title
+  const char* dlc_change_sources_text;
+  const char* dlc_change_sources_hint;
+  const char* dlc_change_sources_apply;
+  const char* dlc_change_sources_done;    // %d add-ons, %s the source
+  const char* dlc_change_sources_failed;  // %d add-ons, %s the source, %d not changed
   const char* clone_hero_none;
   const char* clone_hero_reading;
   const char* clone_hero_making;    // %d of %d, the song's name

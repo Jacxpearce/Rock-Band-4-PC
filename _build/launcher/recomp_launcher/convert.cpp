@@ -3,13 +3,16 @@
 #include "convert.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
 #include <map>
+#include <mutex>
 #include <sstream>
+#include <thread>
 
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -230,7 +233,9 @@ std::string PackageName(const ConvertSource& source, const fs::path& folder) {
 // song.yml with a Rock Band 3 target added (its YAML as Onyx writes it: two-space indents, "targets:" at the top
 // level). Magma (Harmonix's tool, inside Onyx; on Linux through Wine) checks the chart and makes its venue when it
 // can; without it Onyx makes the package all the same ("try").
-bool AddRb3Target(const fs::path& yaml, std::string& error) {
+// magma: Onyx's use of Magma (Harmonix's song compiler) to check the song as it builds: "try" for the Xbox 360 games;
+// "false" for a PlayStation 4 game's (its package only a step to ForgeTool, built faster without it).
+bool AddRb3Target(const fs::path& yaml, std::string& error, const char* magma = "try") {
   std::ifstream in(yaml, std::ios::binary);
   if (!in) {
     error = "the project has no song.yml";
@@ -242,7 +247,7 @@ bool AddRb3Target(const fs::path& yaml, std::string& error) {
     lines.push_back(line);
   }
   in.close();
-  const std::vector<std::string> target = {"  rb3:", "    game: rb3", "    magma: try"};
+  const std::vector<std::string> target = {"  rb3:", "    game: rb3", std::string("    magma: ") + magma};
   bool done = false;
   for (size_t i = 0; i < lines.size() && !done; ++i) {
     const std::string& line = lines[i];
@@ -749,6 +754,28 @@ fs::path SourceFolderName(const std::string& name) {
 
 }  // namespace
 
+int SetAddOnOrigin(const fs::path& addon, const std::string& origin) {
+  if (origin.empty() || origin.size() > 17) return -1;
+  std::error_code ec;
+  // Its song data's game_origin (.songdta_ps4: 18 bytes at 10, zero-padded), as ForgeTool's --origin writes it.
+  int written = 0;
+  for (fs::directory_iterator song(addon / "songs", ec), end; !ec && song != end; song.increment(ec)) {
+    std::error_code inner;
+    for (fs::directory_iterator file(song->path(), inner), fend; !inner && file != fend; file.increment(inner)) {
+      if (Lower(Utf8Of(file->path().extension())) != ".songdta_ps4") continue;
+      std::error_code size_ec;
+      if (fs::file_size(file->path(), size_ec) < 28 || size_ec) return -1;
+      std::fstream data(file->path(), std::ios::in | std::ios::out | std::ios::binary);
+      char field[18] = {};
+      std::memcpy(field, origin.data(), origin.size());
+      data.seekp(10);
+      if (!data.write(field, sizeof(field))) return -1;
+      ++written;
+    }
+  }
+  return written;
+}
+
 bool ChangeSongOrigin(const fs::path& exe_dir, const std::string& folder, const std::string& origin) {
   if (folder.empty() || origin.size() > 17) return false;
   const fs::path name = PathOf(folder);
@@ -770,23 +797,7 @@ bool ChangeSongOrigin(const fs::path& exe_dir, const std::string& folder, const 
     }
   }
   if (at.empty()) return false;
-  // Its song data's game_origin (.songdta_ps4: 18 bytes at 10, zero-padded), as ForgeTool's --origin writes it.
-  int written = 0;
-  for (fs::directory_iterator song(at / "songs", ec), end; !ec && song != end; song.increment(ec)) {
-    std::error_code inner;
-    for (fs::directory_iterator file(song->path(), inner), fend; !inner && file != fend; file.increment(inner)) {
-      if (Lower(Utf8Of(file->path().extension())) != ".songdta_ps4") continue;
-      std::error_code size_ec;
-      if (fs::file_size(file->path(), size_ec) < 28 || size_ec) return false;
-      std::fstream data(file->path(), std::ios::in | std::ios::out | std::ios::binary);
-      char field[18] = {};
-      std::memcpy(field, origin.data(), origin.size());
-      data.seekp(10);
-      if (!data.write(field, sizeof(field))) return false;
-      ++written;
-    }
-  }
-  if (written == 0) return false;
+  if (SetAddOnOrigin(at, origin) <= 0) return false;
   // Into the new source's folder (addcont\CUSA02084\<source>\<folder>), the old source's folder going when empty.
   const fs::path group = top_of / SourceFolderName(SourceName(exe_dir, origin));
   const fs::path target = group / name;
@@ -846,8 +857,13 @@ void Conversion::RunForgeTool(fs::path forgetool, fs::path work, fs::path output
     count = progress_.songs.size();
   }
   Log("convert: %d songs with %s, into %s", int(count), Utf8Of(forgetool).c_str(), Utf8Of(output).c_str());
-  int made = 0;
-  for (size_t i = 0; i < count; ++i) {
+  // Songs converted side by side (each Onyx and ForgeTool its own process, its own work folder): a few at once, as the
+  // CPU allows; each song's install into the add-ons folder one at a time.
+  std::atomic<int> made{0};
+  std::atomic<size_t> next{0};
+  std::mutex install_mutex;
+  auto convert_one = [&](size_t i) {
+    std::error_code ec;
     ConvertSource source;
     {
       std::lock_guard lock(mutex_);
@@ -855,7 +871,7 @@ void Conversion::RunForgeTool(fs::path forgetool, fs::path work, fs::path output
     }
     if (cancel_) {
       SetSong(i, SongState::kSkipped);
-      continue;
+      return;
     }
     const auto song_start = std::chrono::steady_clock::now();
     const fs::path folder = work / std::to_string(i);
@@ -892,7 +908,7 @@ void Conversion::RunForgeTool(fs::path forgetool, fs::path work, fs::path output
           code = 1;
           error = "Onyx made no project of it";
         }
-        if (code == 0 && !AddRb3Target(project / "song.yml", error)) code = 1;
+        if (code == 0 && !AddRb3Target(project / "song.yml", error, "false")) code = 1;
       }
       package = folder / "song_rb3con";
       if (code == 0 && !cancel_) {
@@ -909,7 +925,7 @@ void Conversion::RunForgeTool(fs::path forgetool, fs::path work, fs::path output
         Log("convert: %s: Onyx failed (%d): %s (its output: %s)", source.Label().c_str(), code, error.c_str(),
             Utf8Of(onyx_log).c_str());
         SetSong(i, SongState::kFailed, {}, error);
-        continue;
+        return;
       }
       std::lock_guard lock(mutex_);
       progress_.log = log;
@@ -937,15 +953,16 @@ void Conversion::RunForgeTool(fs::path forgetool, fs::path work, fs::path output
       Log("convert: %s: stopped", source.Label().c_str());
       SetSong(i, SongState::kSkipped);
       fs::remove_all(folder, ec);
-      continue;
+      return;
     }
     if (code != 0) {
       if (error.empty()) error = ErrorFromLog(log);
       Log("convert: %s: failed (%d): %s (ForgeTool's output: %s)", source.Label().c_str(), code, error.c_str(),
           Utf8Of(log).c_str());
       SetSong(i, SongState::kFailed, {}, error);
-      continue;
+      return;
     }
+    std::lock_guard install(install_mutex);  // one song at a time into the add-ons folder
     // Copied as <name>.part first, so that the DLC page never reads a song half written; a song converted again
     // replaces its earlier folder, wherever it was. Each song goes in its source's folder (addcont\CUSA02084\Hazbin
     // Hotel\ROBHAZBS2BAD3660), named as the game names the source; the game reads add-ons one folder down.
@@ -981,18 +998,28 @@ void Conversion::RunForgeTool(fs::path forgetool, fs::path work, fs::path output
       Log("convert: %s: the song could not be written to %s: %s", source.Label().c_str(), Utf8Of(target).c_str(),
           ec.message().c_str());
       SetSong(i, SongState::kFailed, {}, "it could not be written to the add-ons folder: " + ec.message());
-      continue;
+      return;
     }
     fs::remove_all(folder, ec);
     ++made;
     Log("convert: %s -> %s in %.1f s", source.Label().c_str(), name.c_str(),
         std::chrono::duration<double>(std::chrono::steady_clock::now() - song_start).count());
     SetSong(i, SongState::kDone, name);
+  };
+  const unsigned cores = std::max(1u, std::thread::hardware_concurrency());
+  const size_t workers = std::min<size_t>(count, std::clamp(cores / 2, 1u, 6u));
+  Log("convert: %d at once", int(workers));
+  std::vector<std::thread> threads;
+  for (size_t w = 0; w < workers; ++w) {
+    threads.emplace_back([&] {
+      for (size_t i; (i = next++) < count;) convert_one(i);
+    });
   }
+  for (std::thread& thread : threads) thread.join();
   std::lock_guard lock(mutex_);
   progress_.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
   progress_.state = cancel_ ? State::kCancelled : State::kDone;
-  Log("convert: %d of %d made in %.1f s%s", made, int(count), progress_.seconds, cancel_ ? " (stopped)" : "");
+  Log("convert: %d of %d made in %.1f s%s", made.load(), int(count), progress_.seconds, cancel_ ? " (stopped)" : "");
 }
 
 // Onyx's conversion (below) is the Xbox 360 games'; kept compiled for them.

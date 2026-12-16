@@ -581,10 +581,50 @@ void App::DlcFolderPage(const ImRect& rect) {
     DrawLabel(kHeading, ImVec2(x, y), col::kText, t_.dlc_list_title);
     char count[64];
     std::snprintf(count, sizeof(count), total == 1 ? t_.dlc_count_one : t_.dlc_count, int(total));
+    float count_right = right;
+#ifdef GAME_PS4_TITLE_ID
+    // Change Song Sources: at the heading's right, the count left of it.
+    {
+      ButtonSpec spec{ButtonKind::kGhost, Type{Font::kSemiBold, 14}, 34, 16, 10};
+      const float bw = ButtonWidth(spec, t_.dlc_change_sources);
+      const bool can = !groups.empty() && !source_applying_.valid();
+      if (Button("##dlc_change_sources", ImVec2(right - bw, y - Px(2.0f)), spec, t_.dlc_change_sources, can)) {
+        source_choices_.clear();
+        source_choice_text_.clear();
+        if (dlc_installed_) {
+          for (const InstalledDlc& d : *dlc_installed_) {
+            const std::filesystem::path relative(std::u8string(d.folder.begin(), d.folder.end()));
+            source_choices_.push_back({d.display_name,
+                                       (d.on ? DlcFolder(exe_dir_) : DisabledDlcFolder(exe_dir_)) / relative,
+                                       Utf8(relative.filename().wstring())});
+          }
+        }
+        if (dlc_library_) {
+          for (const LibraryDlc& d : dlc_library_->packages) source_choices_.push_back({d.display_name, d.path, {}});
+        }
+        std::sort(source_choices_.begin(), source_choices_.end(),
+                  [](const SourceChoice& a, const SourceChoice& b) { return a.name < b.name; });
+        dlc_sources_dialog_ = true;
+      }
+      count_right = right - bw - Px(16.0f);
+    }
+#endif
     // Baselines together (Oswald's ascent 1.193 em, Source Sans 3's 1.024 em, ui.cpp).
-    DrawLabel(kSmall, ImVec2(right - MeasureText(kSmall, count).x, y + Px(26.0f) * 1.193f - Px(14.0f) * 1.024f),
+    DrawLabel(kSmall, ImVec2(count_right - MeasureText(kSmall, count).x, y + Px(26.0f) * 1.193f - Px(14.0f) * 1.024f),
               col::kTextDim, count);
     y += LineHeight(kHeading) + Px(2.0f);
+#ifdef GAME_PS4_TITLE_ID
+    // What Change Song Sources did, once it is done (the list read again).
+    if (source_applying_.valid() &&
+        source_applying_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+      source_applied_note_ = source_applying_.get();
+      ListDlc();
+    }
+    if (!source_applied_note_.empty()) {
+      DrawLabel(kSmall, ImVec2(x, y), col::kSuccess, Ellipsize(kSmall, source_applied_note_, width));
+      y += LineHeight(kSmall);
+    }
+#endif
     // Where the game shows the songs: a line under the title.
     if (const char* where = game::GameTextsFor(language_).dlc_where) {
       DrawLabel(kSmall, ImVec2(x, y), col::kTextDim, Ellipsize(kSmall, where, width));
@@ -811,7 +851,147 @@ void App::DlcFolderPage(const ImRect& rect) {
   if (dlc_free_confirm_) {
     DlcFreeDialog();
   }
+#ifdef GAME_PS4_TITLE_ID
+  if (dlc_sources_dialog_) {
+    DlcSourcesDialog();
+  }
+#endif
 }
+
+#ifdef GAME_PS4_TITLE_ID
+void App::DlcSourcesDialog() {
+  constexpr const char* kPopup = "##dlc_sources";
+  if (!dlc_sources_opened_) {
+    ImGui::OpenPopup(kPopup);
+  }
+  ImGuiViewport* viewport = ImGui::GetMainViewport();
+  ImVec2 origin = viewport->Pos;
+  ImVec2 size = viewport->Size;
+  ImGui::SetNextWindowPos(origin);
+  ImGui::SetNextWindowSize(size);
+  ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
+  ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
+  ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
+  ImGui::PushStyleColor(ImGuiCol_ModalWindowDimBg, IM_COL32(0, 0, 0, 0));
+  if (ImGui::BeginPopupModal(kPopup, nullptr,
+                             ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
+                                 ImGuiWindowFlags_NoBackground)) {
+    const float footer_height = Snap(Px(52.0f));
+    ImGui::GetWindowDrawList()->AddRectFilled(origin, ImVec2(origin.x + size.x, origin.y + size.y - footer_height),
+                                              Hex(0x000000, 158));
+    // The card: the title, what it does, the source's field, the add-ons with a box each; Cancel (B) and Change.
+    constexpr Type kTitle{Font::kDisplayMedium, 28, 0.015f};
+    constexpr Type kText{Font::kRegular, 15};
+    constexpr Type kName{Font::kSemiBold, 15};
+    constexpr float kWidth = 640.0f;
+    constexpr float kPadding = 28.0f;
+    const float inner_width = Px(kWidth - kPadding * 2.0f);
+    const float space = size.y - footer_height;
+    const float width = Px(kWidth);
+    const float height = std::min(space - Px(48.0f), Px(720.0f));
+    ImRect card(Snap(ImVec2(origin.x + (size.x - width) * 0.5f, origin.y + (space - height) * 0.5f)),
+                Snap(ImVec2(origin.x + (size.x + width) * 0.5f, origin.y + (space + height) * 0.5f)));
+    FillRect(card, col::kCard, 18.0f);
+    StrokeRect(card, col::kHairline, 18.0f);
+    float x = card.Min.x + Px(kPadding);
+    float y = card.Min.y + Px(kPadding);
+    y += DrawParagraph(kTitle, ImVec2(x, y), inner_width, 1.15f, col::kText, t_.dlc_change_sources) + Px(10.0f);
+    y += DrawParagraph(kText, ImVec2(x, y), inner_width, 1.5f, col::kTextMuted, t_.dlc_change_sources_text) + Px(14.0f);
+    if (!dlc_sources_opened_) ImGui::SetKeyboardFocusHere();
+    TextField("##dlc_sources_name", ImRect(ImVec2(x, y), ImVec2(x + inner_width, y + Px(44.0f))), &source_choice_text_, 40,
+              t_.dlc_change_sources_hint);
+    y += Px(44.0f) + Px(14.0f);
+    // The add-ons, a box each (A, or a click, ticks it).
+    KeyButtonSpec cancel_spec{KeyLook::kGhost, 'B', Type{Font::kSemiBold, 16}, 48, 22, 12, 22, 10};
+    KeyButtonSpec apply_spec{KeyLook::kPrimary, 0, Type{Font::kSemiBold, 16}, 48, 22, 12, 22, 10};
+    const float buttons_y = card.Max.y - Px(kPadding) - Px(48.0f);
+    BeginScroll("##dlc_sources_list", ImRect(ImVec2(x, y), ImVec2(x + inner_width + Px(16.0f), buttons_y - Px(16.0f))));
+    const ImVec2 list = ImGui::GetCursorScreenPos();
+    float row_y = list.y;
+    size_t ticked = 0;
+    for (size_t i = 0; i < source_choices_.size(); ++i) {
+      SourceChoice& choice = source_choices_[i];
+      ImGui::PushID(int(i));
+      const ImRect row(ImVec2(list.x, row_y), ImVec2(list.x + inner_width, row_y + Px(40.0f)));
+      ItemState item = Item("##choice", row);
+      if (item.pressed) choice.ticked = !choice.ticked;
+      if (item.focused) FocusRow(row, 8.0f);
+      if (item.hovered) FillRect(row, Hex(0xFFFFFF, 10), 8.0f);
+      const ImRect box(ImVec2(row.Min.x + Px(8.0f), row.GetCenter().y - Px(10.0f)),
+                       ImVec2(row.Min.x + Px(28.0f), row.GetCenter().y + Px(10.0f)));
+      if (choice.ticked) {
+        FillRect(box, col::kAccent, 5.0f);
+        DrawIcon(Icon::kCheck, ImVec2(box.Min.x + Px(2.0f), box.Min.y + Px(2.0f)), 16.0f, col::kText, 2.2f);
+      } else {
+        StrokeRect(box, col::kTextDim, 5.0f, 1.5f);
+      }
+      DrawLabel(kName, ImVec2(box.Max.x + Px(12.0f), row.GetCenter().y - LineHeight(kName) * 0.5f), col::kText,
+                Ellipsize(kName, choice.name, row.Max.x - box.Max.x - Px(20.0f)));
+      ticked += choice.ticked ? 1 : 0;
+      ImGui::PopID();
+      row_y = row.Max.y;
+    }
+    ImGui::SetCursorScreenPos(list);
+    ImGui::Dummy(ImVec2(inner_width, row_y - list.y + Px(4.0f)));
+    EndScroll();
+    const float right = card.Max.x - Px(kPadding);
+    const float apply_width = KeyButtonWidth(apply_spec, t_.dlc_change_sources_apply);
+    const float cancel_width = KeyButtonWidth(cancel_spec, t_.cancel);
+    bool cancel = KeyButton("##dlc_sources_cancel", ImVec2(right - apply_width - Px(12.0f) - cancel_width, buttons_y),
+                            cancel_spec, t_.cancel)
+                      .pressed;
+    const auto [code, shown] = CloneHeroSourceOf(source_choice_text_);
+    const bool can_apply = ticked > 0 && source_choice_text_.find_first_not_of(" ") != std::string::npos;
+    bool apply = KeyButton("##dlc_sources_apply", ImVec2(right - apply_width, buttons_y), apply_spec,
+                           t_.dlc_change_sources_apply, can_apply)
+                     .pressed && can_apply;
+    if (ImGui::IsKeyPressed(ImGuiKey_Escape, false) || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false)) {
+      cancel = true;
+    }
+    dlc_sources_opened_ = true;
+    {
+      std::vector<Hint> hints = {{HintKey::kA, t_.hint_select}, {HintKey::kB, t_.cancel}};
+      Footer(ImRect(ImVec2(origin.x, origin.y + size.y - footer_height), ImVec2(origin.x + size.x, origin.y + size.y)), hints);
+    }
+    if (apply) {
+      std::vector<SourceChoice> chosen;
+      for (const SourceChoice& choice : source_choices_) {
+        if (choice.ticked) chosen.push_back(choice);
+      }
+      Log("DLC: %d add-ons to the source %s (%s)", int(chosen.size()), code.c_str(), shown.c_str());
+      source_applied_note_.clear();
+      source_applying_ = std::async(std::launch::async, [exe_dir = exe_dir_, chosen, code = code, shown = shown,
+                                                         done = std::string(t_.dlc_change_sources_done),
+                                                         failed = std::string(t_.dlc_change_sources_failed)] {
+        SaveSourceName(exe_dir, code, shown);
+        int changed = 0, not_changed = 0;
+        for (const SourceChoice& choice : chosen) {
+          // An installed add-on moves into the source's folder too; one of the player's own folder stays where it is.
+          const bool ok = choice.installed.empty() ? SetAddOnOrigin(choice.path, code) > 0
+                                                   : ChangeSongOrigin(exe_dir, choice.installed, code);
+          (ok ? changed : not_changed) += 1;
+          if (!ok) Log("DLC: %s: its source could not be changed", Utf8(choice.path.wstring()).c_str());
+        }
+        char note[512];
+        if (not_changed == 0) {
+          std::snprintf(note, sizeof(note), done.c_str(), changed, shown.c_str());
+        } else {
+          std::snprintf(note, sizeof(note), failed.c_str(), changed, shown.c_str(), not_changed);
+        }
+        return std::string(note);
+      });
+    }
+    if (apply || cancel) {
+      dlc_sources_dialog_ = false;
+      dlc_sources_opened_ = false;
+      ImGui::CloseCurrentPopup();
+    }
+    ImGui::EndPopup();
+  }
+  ImGui::PopStyleColor();
+  ImGui::PopStyleVar(3);
+}
+#endif
 
 void App::DlcFreeDialog() {
   constexpr const char* kPopup = "##dlc_free";

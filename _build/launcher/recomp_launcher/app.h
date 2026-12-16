@@ -584,6 +584,21 @@ class App {
   void ReadDlcLibrary();
   // "Remove copies": the extracted copies of the folder's packages, deleted once the player confirms (its dialog).
   void DlcFreeDialog();
+  // "Change Song Sources": the add-ons (installed, and of the player's own folder) with a box each; the source typed
+  // is written into the songs of those ticked (SetAddOnOrigin; an installed one moves into the source's folder).
+  void DlcSourcesDialog();
+  struct SourceChoice {
+    std::string name;            // as the list shows it, UTF-8
+    std::filesystem::path path;  // the add-on's folder
+    std::string installed;       // an installed add-on's folder name (ChangeSongOrigin); empty: the player's folder's
+    bool ticked = false;
+  };
+  bool dlc_sources_dialog_ = false;  // shown
+  bool dlc_sources_opened_ = false;
+  std::vector<SourceChoice> source_choices_;
+  std::string source_choice_text_;
+  std::future<std::string> source_applying_;  // what it did, for the notice
+  std::string source_applied_note_;
   std::shared_ptr<DialogResult> dlc_dialog_ = std::make_shared<DialogResult>();
   std::shared_ptr<DialogResult> highway_dialog_ = std::make_shared<DialogResult>();  // the Highway section's folder
   std::future<DlcLibrary> dlc_scan_;

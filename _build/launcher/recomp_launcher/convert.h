@@ -58,6 +58,9 @@ void SaveSourceName(const std::filesystem::path& exe_dir, const std::string& cod
 // A made song's source changed without making it again: its add-on folder (as named in the DLC folder, UTF-8) gets the
 // new code in its song data and moves to that source's folder. False when the add-on or its song data is not found.
 bool ChangeSongOrigin(const std::filesystem::path& exe_dir, const std::string& folder, const std::string& origin);
+// The same for any add-on folder, where it is (one of the player's own folder too): its songs' game_origin written
+// (at most 17 characters); how many songs, -1 when one could not be.
+int SetAddOnOrigin(const std::filesystem::path& addon, const std::string& origin);
 
 // Where the packages go: <DLC folder>\RB3-Blitz Conversions.
 inline std::filesystem::path ConversionsFolder(const std::filesystem::path& dlc_folder) {
