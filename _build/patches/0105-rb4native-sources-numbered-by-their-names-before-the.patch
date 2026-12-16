@@ -1,0 +1,284 @@
+From 39d85cf93645212d672d4827a23139b0a6956340 Mon Sep 17 00:00:00 2001
+From: RB4Recomp <rb4@local>
+Date: Wed, 16 Dec 2026 11:25:08 -0500
+Subject: [PATCH] rb4native: sources numbered by their names before the game
+ lists them; one header a name; Rock Band 1-3, LEGO, Green Day and RBN sorted
+ with them
+
+---
+ src/rb4native/host/song_sources.cpp | 164 +++++++++++++++++++++-------
+ 1 file changed, 125 insertions(+), 39 deletions(-)
+
+diff --git a/src/rb4native/host/song_sources.cpp b/src/rb4native/host/song_sources.cpp
+index fc9464df..a4d29928 100644
+--- a/src/rb4native/host/song_sources.cpp
++++ b/src/rb4native/host/song_sources.cpp
+@@ -25,15 +25,18 @@
+ // A token the game has no text for is shown as it is (its Localize, 35e9b0, returns the symbol's
+ // own string), so a symbol made of the name is the name on screen.
+ 
++#include <algorithm>
+ #include <cctype>
+ #include <cstdio>
+ #include <cstring>
+ #include <deque>
+ #include <filesystem>
+ #include <fstream>
++#include <future>
+ #include <iterator>
+ #include <map>
+ #include <mutex>
++#include <set>
+ #include <string>
+ #include <string_view>
+ #include <vector>
+@@ -69,7 +72,10 @@ constexpr u64 kLocaleTable = 0x19FDE08;   // the table the filter's own Localize
+ std::mutex g_mutex;
+ std::map<std::string, std::string> g_names;   // code -> name, from rb4_sources.txt
+ std::map<std::string, u32> g_numbers;         // code -> number (9 and up), as songs come
+-std::vector<u64> g_tokens;                    // number - 9 -> the symbol of its name
++std::vector<u64> g_tokens;                    // number - 9 -> the symbol of its name (0: not made yet)
++std::vector<std::string> g_number_names;      // number - 9 -> its name
++std::map<std::string, u32> g_name_numbers;    // a name, in lower case -> its number (one header a name)
++std::shared_future<void> g_prescan;           // the sources numbered in their names' order (Prescan)
+ std::deque<std::string> g_strings;            // the names the symbols were made of
+ std::map<std::string, std::string> g_packages; // a song's short name -> its package's source code
+ 
+@@ -125,6 +131,13 @@ const std::map<std::string, std::string>& PortedSources() {
+         {"ghwt", "Guitar Hero World Tour"},
+         {"ghwtdlc", "Guitar Hero World Tour DLC"},
+         {"rbvr", "Rock Band VR"},
++        {"rb1", "Rock Band"},
++        {"rb2", "Rock Band 2"},
++        {"rb3", "Rock Band 3"},
++        {"lego", "LEGO Rock Band"},
++        {"greenday", "Green Day: Rock Band"},
++        {"legacy_rbn", "Rock Band Network"},
++        {"rbn", "Rock Band Network"},
+         {"rb1_dlc", "Rock Band 1 & 2 DLC"},
+         {"rb3_dlc", "Rock Band 3 DLC"},
+         {"rb4_dlc", "Rock Band 4 DLC"},
+@@ -140,10 +153,7 @@ constexpr size_t kShortNameFromOrigin = 0x3AD - 0x6;
+ // A game_origin that is no code (letters, digits, underscores): a package made from a songs.dta
+ // whose (game_origin ...) held a preprocessor line, as "#ifdef". The song's source then comes from
+ // its short name's end, as ported Guitar Hero songs are named ("1979_wtdlc"); else Customs.
+-std::string OriginOfBadCode(const char* origin) {
+-    char shortname[65] = {};
+-    std::memcpy(shortname, origin + kShortNameFromOrigin, 64);
+-    const std::string name = shortname;
++std::string OriginOfShortName(const std::string& name) {
+     static const std::pair<const char*, const char*> kSuffixes[] = {
+         {"_2dlc", "gh2dlc"},   {"_3dlc", "gh3dlc"},       {"_5dlc", "gh5dlc"},
+         {"_wtdlc", "ghwtdlc"}, {"_wordlc", "ghwordlc"},   {"_dmdlc", "ghmdlc"},
+@@ -165,6 +175,12 @@ std::string OriginOfBadCode(const char* origin) {
+     return "ugc_plus";
+ }
+ 
++std::string OriginOfBadCode(const char* origin) {
++    char shortname[65] = {};
++    std::memcpy(shortname, origin + kShortNameFromOrigin, 64);
++    return OriginOfShortName(shortname);
++}
++
+ bool IsCode(const char* origin) {
+     for (const char* c = origin; *c; ++c) {
+         if (!((*c >= 'a' && *c <= 'z') || (*c >= '0' && *c <= '9') || *c == '_')) return false;
+@@ -247,11 +263,36 @@ std::string SfoTitle(const std::filesystem::path& sfo) {
+ // the launcher puts them, and those of the launcher's songs folder): their songs' short names and the package's title as a source, for the
+ // songs whose origin says only "custom" (OriginOfBadCode). A package of one song (a converted
+ // custom) keeps Customs.
+-void LoadPackages() {
++// The game's add-on folders (a param.sfo each): addcont\\CUSA02084's, at the top or in a source's folder as the
++// launcher puts them, and those of the launcher's songs folder, read where they are (rb4_addons.txt).
++std::vector<std::filesystem::path> AddonFolders() {
+     namespace fs = std::filesystem;
+     wchar_t exe[MAX_PATH] = {};
+     GetModuleFileNameW(nullptr, exe, MAX_PATH);
+     const fs::path root = fs::path(exe).parent_path() / "addcont" / "CUSA02084";
++    std::vector<fs::path> folders;
++    std::error_code ec;
++    for (fs::directory_iterator it(root, ec), end; !ec && it != end; it.increment(ec)) {
++        std::error_code inner;
++        if (!it->is_directory(inner)) continue;
++        if (fs::exists(it->path() / "sce_sys" / "param.sfo", inner)) {
++            folders.push_back(it->path());
++            continue;
++        }
++        for (fs::directory_iterator sub(it->path(), inner), send; !inner && sub != send; sub.increment(inner)) {
++            std::error_code deeper;
++            if (fs::exists(sub->path() / "sce_sys" / "param.sfo", deeper)) folders.push_back(sub->path());
++        }
++    }
++    for (const fs::path& addon : Rb4::LauncherAddons()) {
++        std::error_code inner;
++        if (fs::exists(addon / "sce_sys" / "param.sfo", inner)) folders.push_back(addon);
++    }
++    return folders;
++}
++
++void LoadPackages(const std::vector<std::filesystem::path>& addons) {
++    namespace fs = std::filesystem;
+     auto add = [](const fs::path& package) {
+         std::error_code ec;
+         std::vector<std::string> songs;
+@@ -279,24 +320,7 @@ void LoadPackages() {
+         g_names.emplace(code, title);  // rb4_sources.txt's name, if it has one, stays
+         for (const std::string& song : songs) g_packages.emplace(song, code);
+     };
+-    std::error_code ec;
+-    for (fs::directory_iterator it(root, ec), end; !ec && it != end; it.increment(ec)) {
+-        std::error_code inner;
+-        if (!it->is_directory(inner)) continue;
+-        if (fs::exists(it->path() / "sce_sys" / "param.sfo", inner)) {
+-            add(it->path());
+-            continue;
+-        }
+-        for (fs::directory_iterator sub(it->path(), inner), send; !inner && sub != send; sub.increment(inner)) {
+-            std::error_code deeper;
+-            if (fs::exists(sub->path() / "sce_sys" / "param.sfo", deeper)) add(sub->path());
+-        }
+-    }
+-    // And those of the launcher's songs folder, read where they are (the player's own folder, rb4_addons.txt).
+-    for (const fs::path& addon : Rb4::LauncherAddons()) {
+-        std::error_code inner;
+-        if (fs::exists(addon / "sce_sys" / "param.sfo", inner)) add(addon);
+-    }
++    for (const fs::path& addon : addons) add(addon);
+     if (!g_packages.empty()) Log("song sources: %zu songs of packs get their pack's name", g_packages.size());
+ }
+ 
+@@ -315,8 +339,9 @@ u64 EmptySymbol() {
+ // The game's numbers for the origins it knows (its loader's strcmps, in the same order).
+ int KnownNumber(const char* origin) {
+     static const std::pair<const char*, int> kKnown[] = {
+-        {"rb4", 2},  {"rb4_rivals", 1}, {"rb1", 5},     {"rb2", 4},     {"rb3", 3},
+-        {"lego", 6}, {"greenday", 7},   {"legacy_rbn", 8}, {"rbn", 8}};
++        {"rb4", 2},  {"rb4_rivals", 1}};
++    // rb1, rb2, rb3, lego, greenday and legacy_rbn (the game's 3 to 8) are sources of their own too, so that every
++    // source but Rock Band 4's sorts by its name (PortedSources).
+     // rb1_dlc, rb3_dlc and rb4_dlc, the game's "Other Downloaded Songs" (0), are sources of their
+     // own (PortedSources).
+     for (const auto& [code, number] : kKnown) {
+@@ -389,10 +414,76 @@ SYSV void FilterAddHook(void* filters, void* record) {
+ 
+ }  // namespace
+ 
++namespace {
++
++// A source's number (g_mutex held): its own, or that of a source of the same name (one header for "Rock Band 3 DLC"
++// however it is written), else the next.
++u32 NumberOfSourceLocked(const std::string& source) {
++    if (auto it = g_numbers.find(source); it != g_numbers.end()) return it->second;
++    const auto named = g_names.find(source);
++    const std::string name = named != g_names.end() ? named->second : NameOfCode(source);
++    std::string key;
++    for (char c : name) key += char(std::tolower(static_cast<unsigned char>(c)));
++    if (auto it = g_name_numbers.find(key); it != g_name_numbers.end()) {
++        g_numbers[source] = it->second;
++        return it->second;
++    }
++    const u32 number = kFirstCustom + u32(g_number_names.size());
++    g_number_names.push_back(name);
++    g_tokens.push_back(0);
++    g_numbers[source] = number;
++    g_name_numbers[key] = number;
++    Log("song sources: \"%s\" is source %u, \"%s\"", source.c_str(), number, name.c_str());
++    return number;
++}
++
++// The song list sorts its sources by their numbers: those of every song of the add-ons, read before the game lists
++// them (each .songdta_ps4's game_origin, 18 bytes at 10), numbered in their names' order. A source found later goes
++// after them.
++void Prescan(std::vector<std::filesystem::path> addons) {
++    namespace fs = std::filesystem;
++    std::set<std::string> sources;
++    for (const fs::path& addon : addons) {
++        std::error_code ec;
++        for (fs::directory_iterator song(addon / "songs", ec), end; !ec && song != end; song.increment(ec)) {
++            std::error_code inner;
++            for (fs::directory_iterator file(song->path(), inner), fend; !inner && file != fend; file.increment(inner)) {
++                if (file->path().extension() != ".songdta_ps4") continue;
++                char data[28] = {};
++                std::ifstream in(file->path(), std::ios::binary);
++                if (!in.read(data, sizeof(data))) continue;
++                const std::string origin(data + 10, strnlen(data + 10, 18));
++                if (origin.empty() || KnownNumber(origin.c_str()) >= 0) continue;
++                const std::u8string folder = song->path().filename().u8string();
++                const std::string code = IsCode(origin.c_str()) && origin != "ugc_plus"
++                                             ? origin
++                                             : OriginOfShortName(std::string(folder.begin(), folder.end()));
++                sources.insert(SourceOfCode(code));
++            }
++        }
++    }
++    std::vector<std::pair<std::string, std::string>> named;  // lower-case name, source
++    for (const std::string& source : sources) {
++        const auto it = g_names.find(source);
++        std::string key;
++        for (char c : it != g_names.end() ? it->second : NameOfCode(source)) {
++            key += char(std::tolower(static_cast<unsigned char>(c)));
++        }
++        named.push_back({key, source});
++    }
++    std::sort(named.begin(), named.end());
++    std::lock_guard lock(g_mutex);
++    for (const auto& [key, source] : named) NumberOfSourceLocked(source);
++    Log("song sources: %zu sources in the add-ons, numbered by their names", named.size());
++}
++
++}  // namespace
++
+ // The song library's loader: an origin's number (c6fa0a).
+ SYSV u32 SongSourceNumber(const char* origin) {
+     if (!origin || !*origin) return 0;
+     if (const int known = KnownNumber(origin); known >= 0) return u32(known);
++    if (g_prescan.valid()) g_prescan.wait();
+     std::string fixed;
+     // A ported Guitar Hero song packaged as a custom ("ugc_plus") gets its source from its short
+     // name too, as one whose origin is no code.
+@@ -402,18 +493,8 @@ SYSV u32 SongSourceNumber(const char* origin) {
+     }
+     std::lock_guard lock(g_mutex);
+     if (auto it = g_numbers.find(origin); it != g_numbers.end()) return it->second;
+-    const std::string source = SourceOfCode(origin);
+-    if (auto it = g_numbers.find(source); it != g_numbers.end()) {
+-        g_numbers[origin] = it->second;
+-        return it->second;
+-    }
+-    const u32 number = kFirstCustom + u32(g_tokens.size());
+-    const auto named = g_names.find(source);
+-    const std::string name = named != g_names.end() ? named->second : NameOfCode(source);
+-    g_numbers[source] = number;
++    const u32 number = NumberOfSourceLocked(SourceOfCode(origin));
+     g_numbers[origin] = number;
+-    g_tokens.push_back(MakeSymbol(name));
+-    Log("song sources: \"%s\" is source %u, \"%s\"", origin, number, name.c_str());
+     return number;
+ }
+ 
+@@ -426,7 +507,10 @@ SYSV u64 SongSourceToken(u32 number) {
+     }
+     std::lock_guard lock(g_mutex);
+     const size_t index = number - kFirstCustom;
+-    return index < g_tokens.size() ? g_tokens[index] : EmptySymbol();
++    if (index >= g_tokens.size()) return EmptySymbol();
++    // Made the first time the game asks (the game's symbols are not there yet while Prescan numbers the sources).
++    if (!g_tokens[index]) g_tokens[index] = MakeSymbol(g_number_names[index]);
++    return g_tokens[index];
+ }
+ 
+ // Patched into the game before it starts (runtime.cpp, with GrowGpuHeap). Each place is checked
+@@ -454,7 +538,9 @@ void PatchSongSources() {
+         }
+     }
+     LoadNames();
+-    LoadPackages();
++    const std::vector<std::filesystem::path> addons = AddonFolders();
++    LoadPackages(addons);
++    g_prescan = std::async(std::launch::async, Prescan, addons).share();
+     const u64 number_fn = reinterpret_cast<u64>(&SongSourceNumber);
+     const u64 token_fn = reinterpret_cast<u64>(&SongSourceToken);
+ 
+-- 
+2.43.0
+
