@@ -1,0 +1,1058 @@
+From 3b4b7ba8115f6a17de15b4ce8d0c9e96c2f75727 Mon Sep 17 00:00:00 2001
+From: RB4Recomp <rb4@local>
+Date: Tue, 15 Dec 2026 22:13:35 -0500
+Subject: [PATCH] rb4native: stem moggs removed (Clone Hero audio without
+ encoding, its diagnostics and the preview channel check)
+
+---
+ CMakeLists.txt                       |  11 -
+ src/rb4native/host/lib_files.cpp     |  12 -
+ src/rb4native/host/mogg_stems.cpp    | 637 ---------------------------
+ src/rb4native/host/runtime.cpp       |   4 -
+ src/rb4native/host/song_sources.cpp  |  25 +-
+ src/rb4native/host/stem_decoders.cpp | 212 ---------
+ src/rb4native/host/stem_decoders.h   |  31 --
+ 7 files changed, 23 insertions(+), 909 deletions(-)
+ delete mode 100644 src/rb4native/host/mogg_stems.cpp
+ delete mode 100644 src/rb4native/host/stem_decoders.cpp
+ delete mode 100644 src/rb4native/host/stem_decoders.h
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 7a5c15b1..b334b84d 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -1410,8 +1410,6 @@ set(RB4NATIVE_SOURCES
+     src/rb4native/host/imports.h
+     src/rb4native/host/lib_audio.cpp
+     src/rb4native/host/lib_files.cpp
+-    src/rb4native/host/mogg_stems.cpp
+-    src/rb4native/host/stem_decoders.cpp
+     src/rb4native/host/lib_kernel.cpp
+     src/rb4native/host/lib_pad.cpp
+     src/rb4native/host/lib_pthread.cpp
+@@ -1432,15 +1430,6 @@ set(RB4NATIVE_SOURCES
+ )
+ add_executable(RB4Native src/main.cpp ${RB4NATIVE_SOURCES} $<TARGET_OBJECTS:shadps4_objs>)
+ target_compile_definitions(RB4Native PRIVATE RB4_NATIVE=1 RB4NATIVE_WITH_SHADPS4=1)
+-# libopus (BSD-3-Clause), for songs' Ogg Opus stems (src/rb4native/host/stem_decoders.cpp).
+-set(OPUS_BUILD_PROGRAMS OFF CACHE BOOL "" FORCE)
+-set(OPUS_BUILD_TESTING OFF CACHE BOOL "" FORCE)
+-set(OPUS_INSTALL_PKG_CONFIG_MODULE OFF CACHE BOOL "" FORCE)
+-set(OPUS_INSTALL_CMAKE_CONFIG_MODULE OFF CACHE BOOL "" FORCE)
+-FetchContent_Declare(opus GIT_REPOSITORY https://github.com/xiph/opus.git GIT_TAG v1.5.2 GIT_SHALLOW TRUE
+-                     EXCLUDE_FROM_ALL)
+-FetchContent_MakeAvailable(opus)
+-target_link_libraries(RB4Native PRIVATE Opus::opus)
+ foreach(target shadps4_objs RB4Native)
+     foreach(property INCLUDE_DIRECTORIES COMPILE_DEFINITIONS COMPILE_OPTIONS)
+         get_target_property(value shadps4 ${property})
+diff --git a/src/rb4native/host/lib_files.cpp b/src/rb4native/host/lib_files.cpp
+index a20efb1e..a565e369 100644
+--- a/src/rb4native/host/lib_files.cpp
++++ b/src/rb4native/host/lib_files.cpp
+@@ -26,7 +26,6 @@ namespace fs = std::filesystem;
+ namespace rb4 {
+ 
+ void DiscordNoteFile(const std::filesystem::path& host);  // discord_presence.cpp: a song about to play
+-void NoteMoggOpened(const std::filesystem::path& host);  // mogg_stems.cpp: where a .mogg is
+ 
+ // Set by main: the folder /app0 is (the installed game), and where the writable ones live.
+ fs::path g_app0;
+@@ -201,12 +200,6 @@ s32 Open(const char* guest_path, s32 flags, s32 mode) {
+         file->append = flags & O_APPEND;
+         if (access == 0) {  // read only
+             DiscordNoteFile(host);
+-            if (host.extension() == ".mogg") NoteMoggOpened(host);
+-            // diagnostics: a song's audio description, read before its .mogg plays
+-            if (const std::u8string name = host.filename().u8string();
+-                name.ends_with(u8".mogg.dta") || name.ends_with(u8".moggsong")) {
+-                Log("file: %s read", host.string().c_str());
+-            }
+         }
+     }
+     std::lock_guard lock(g_mutex);
+@@ -480,11 +473,6 @@ SYSV s32 fcntl(s32 fd, s32 command, s64 argument) {
+ 
+ }  // namespace
+ 
+-// mogg_stems.cpp: the host path of a guest path, empty when the runtime does not know it.
+-fs::path GuestHostPath(const std::string& guest) {
+-    return HostPath(guest);
+-}
+-
+ void RegisterFiles() {
+     RB4_REGISTER(libkernel, "1G3lF1Gg1k8", sceKernelOpen);
+     RB4_REGISTER(libkernel, "UK2Tl2DWUns", sceKernelClose);
+diff --git a/src/rb4native/host/mogg_stems.cpp b/src/rb4native/host/mogg_stems.cpp
+deleted file mode 100644
+index d58bc106..00000000
+--- a/src/rb4native/host/mogg_stems.cpp
++++ /dev/null
+@@ -1,637 +0,0 @@
+-// SPDX-FileCopyrightText: Copyright 2026 RB4Recomp
+-// SPDX-License-Identifier: GPL-2.0-or-later
+-
+-// A song's audio from separate Ogg Vorbis files (Clone Hero's stems), with no .mogg encoded first.
+-//
+-// A "stem mogg" is a small text file in a .mogg's place (stems: Ogg Vorbis, Ogg Opus or MP3, a path
+-// relative to its folder or absolute, or "silence N" for N silent channels):
+-//     STEMMOGG
+-//     song.ogg
+-//     guitar.ogg
+-// one stem per line, relative to its folder. The song's channels are the stems' channels in that
+-// order (its .mogg.dta's tracks, pans and vols count them so).
+-//
+-// The game's path from a .mogg to the mixer (eboot 2.21; _research\native_clone_hero_audio.md):
+-//   0xD1220  VorbisReader::Open(reader, const char* path, stream, bool, bool) -> bool
+-//   0xD13A0  VorbisReader::Open(reader, data, size, stream, bool, bool): a mogg in memory
+-//   0xD15D0  VorbisReader::Poll(reader): reads, decodes and hands the stream what it takes
+-//   0xD20E0  VorbisReader::Seek(reader, s32 sample): +0x3FC = sample, +0x49 = 0
+-//   0xD1460  VorbisReader::~VorbisReader (0xD15B0, the deleting one, calls it)
+-//   stream->vtable[0x200]  InitInfo(stream, channels, rate, 5, samples), once headers are read
+-//   0xCD420  StandardStream::ConsumeData(stream, float** pcm, frames, start sample, channels)
+-//            -> frames taken (fewer when its buffer is full; the reader keeps the rest)
+-// Reader fields: +0x48 paused, +0x49 done, +0x50 stream, +0x3FC pending seek (-1: none), +0x482
+-// failed.
+-//
+-// When the game opens a stem mogg, each Vorbis stem gets a reader of the game's own (its Vorbis
+-// decoder) opened from memory: the stem's Ogg data behind a mogg header made here, with
+-// the seek table the game needs to start anywhere (the preview). Those readers hand their samples to
+-// a stand-in stream (ConsumeData sees its vtable), and the song's own reader, whose Poll is
+-// replaced, passes them on to the real stream, channel after channel, at the song's position.
+-// Opus and MP3 stems, which the game has no decoder for, are decoded here (stem_decoders.cpp). All
+-// of a song's stems have one sample rate (Opus: 48 kHz).
+-
+-#include <algorithm>
+-#include <cctype>
+-#include <cstdlib>
+-#include <cstring>
+-#include <filesystem>
+-#include <fstream>
+-#include <map>
+-#include <memory>
+-#include <mutex>
+-#include <string>
+-#include <vector>
+-
+-#include <malloc.h>
+-#include <windows.h>
+-
+-#include "common/types.h"
+-#include "rb4/hooks.h"
+-#include "rb4native/host/log.h"
+-#include "rb4native/host/stem_decoders.h"
+-#include "rb4native/host/sysv.h"
+-
+-namespace fs = std::filesystem;
+-
+-namespace rb4 {
+-
+-fs::path GuestHostPath(const std::string& guest);  // lib_files.cpp
+-
+-// --- The seek table: byte for byte the one of a released mogg (For Whom the Bell Tolls, GHM) ---
+-
+-constexpr s64 kMoggBufferSize = 20000; // samples between seek table entries
+-constexpr s64 kMoggBlockSize = 32768;  // bytes: each entry is on a block boundary
+-
+-// Each 32 KB block of the Ogg data with the first sample decoded when reading starts there (block
+-// 0: sample 0). Vorbis with two modes, as libvorbis writes it: an audio packet's first byte has its
+-// mode in bit 1, and a packet adds a quarter of the previous packet's block size and of its own.
+-std::vector<std::pair<s64, s64>> MoggBlockPoints(const std::vector<u8>& ogg) {
+-    std::vector<std::pair<s64, s64>> first_sample; // page offset, end sample of its first packet
+-    int block_short = 0, block_long = 0, packet_index = 0, previous = 0, first_byte = -1;
+-    s64 granule = 0, packet_page = -1, pos = 0;
+-    bool in_packet = false;
+-    const s64 n = static_cast<s64>(ogg.size());
+-    while (pos + 27 <= n && std::memcmp(&ogg[pos], "OggS", 4) == 0) {
+-        const int segments = ogg[pos + 26];
+-        s64 at = pos + 27 + segments;
+-        for (int i = 0; i < segments && pos + 27 + i < n; ++i) {
+-            const int length = ogg[pos + 27 + i];
+-            if (!in_packet) {
+-                in_packet = true;
+-                packet_page = pos;
+-                first_byte = length > 0 && at < n ? ogg[at] : -1;
+-                if (packet_index == 0 && at + 29 <= n) {
+-                    block_short = 1 << (ogg[at + 28] & 15);
+-                    block_long = 1 << (ogg[at + 28] >> 4);
+-                }
+-            }
+-            at += length;
+-            if (length < 255) {
+-                if (packet_index >= 3 && first_byte >= 0 && (first_byte & 1) == 0) {
+-                    const int size = ((first_byte >> 1) & 1) ? block_long : block_short;
+-                    if (previous != 0) granule += previous / 4 + size / 4;
+-                    previous = size;
+-                    if (first_sample.empty() || first_sample.back().first != packet_page) {
+-                        first_sample.push_back({packet_page, granule});
+-                    }
+-                }
+-                ++packet_index;
+-                in_packet = false;
+-            }
+-        }
+-        pos = at;
+-    }
+-    std::vector<std::pair<s64, s64>> points{{0, 0}};
+-    size_t j = 0;
+-    for (s64 block = kMoggBlockSize; block < n; block += kMoggBlockSize) {
+-        while (j < first_sample.size() && first_sample[j].first < block) ++j;
+-        if (j >= first_sample.size()) break;
+-        points.push_back({block, first_sample[j].second});
+-    }
+-    return points;
+-}
+-
+-// The stream's length in samples: the last page's granule position.
+-s64 OggFrames(const std::vector<u8>& ogg) {
+-    s64 frames = 0;
+-    for (s64 pos = 0; pos + 27 <= static_cast<s64>(ogg.size()) &&
+-                      std::memcmp(&ogg[pos], "OggS", 4) == 0;) {
+-        s64 granule;
+-        std::memcpy(&granule, &ogg[pos + 6], 8);
+-        if (granule > frames) frames = granule;
+-        const int segments = ogg[pos + 26];
+-        s64 size = 27 + segments;
+-        for (int i = 0; i < segments; ++i) size += ogg[pos + 27 + i];
+-        pos += size;
+-    }
+-    return frames;
+-}
+-
+-// An unencrypted (version 10) mogg of the Ogg data: header, seek table, then the data.
+-std::vector<u8> MakeMogg(const std::vector<u8>& ogg, s64 frames) {
+-    const auto points = MoggBlockPoints(ogg);
+-    std::vector<std::pair<s64, s64>> table;
+-    size_t k = 0;
+-    for (s64 cur = 0; cur < frames; cur += kMoggBufferSize) {
+-        while (k + 1 < points.size() && points[k + 1].second < cur) ++k;
+-        table.push_back(points[k]);
+-    }
+-    if (table.empty()) table.push_back(points[0]);
+-    std::vector<u32> header{10, static_cast<u32>(20 + 8 * table.size()), 0x10,
+-                            static_cast<u32>(kMoggBufferSize), static_cast<u32>(table.size())};
+-    for (const auto& [offset, sample] : table) {
+-        header.push_back(static_cast<u32>(offset));
+-        header.push_back(static_cast<u32>(sample));
+-    }
+-    std::vector<u8> mogg(header.size() * 4 + ogg.size());
+-    std::memcpy(mogg.data(), header.data(), header.size() * 4);
+-    std::memcpy(mogg.data() + header.size() * 4, ogg.data(), ogg.size());
+-    return mogg;
+-}
+-
+-namespace {
+-
+-using OpenFile = SYSV bool (*)(void*, const char*, void*, bool, bool);
+-using OpenMemory = SYSV bool (*)(void*, const void*, u64, void*, bool, bool);
+-using ReaderFn = SYSV void (*)(void*);
+-using SeekFn = SYSV void (*)(void*, s32);
+-using InitInfoFn = SYSV void (*)(void*, s32, s32, s32, s32);
+-using ConsumeFn = SYSV s32 (*)(void*, float**, s32, s32, s32);
+-
+-u64 g_base;
+-OpenFile g_open_file;
+-ReaderFn g_poll, g_destroy;
+-ConsumeFn g_consume;
+-
+-template <typename T>
+-T& Field(void* object, size_t offset) {
+-    return *reinterpret_cast<T*>(static_cast<u8*>(object) + offset);
+-}
+-
+-constexpr size_t kReaderSize = 0x4A0;
+-constexpr s32 kChunk = 1024;        // frames handed to the stream at a time
+-constexpr size_t kBuffered = 16384; // frames a stem keeps ahead
+-
+-// A stem's reader and the samples it has decoded, not yet passed on.
+-struct Stem;
+-
+-// What a stem's reader takes for its stream: InitInfo (its vtable at +0x200) and ConsumeData,
+-// which knows it by its vtable.
+-struct StandIn {
+-    void** vtable;
+-    Stem* stem;
+-};
+-
+-struct Stem {
+-    std::vector<u8> mogg; // the reader reads it in place
+-    void* reader = nullptr;               // a Vorbis stem: the game's reader
+-    std::unique_ptr<StemDecoder> decoder; // an Opus or MP3 stem: decoded here
+-    StandIn stand_in{};
+-    s32 channels = 0, rate = 0;
+-    s64 frames = 0;
+-    std::vector<std::vector<float>> queued; // per channel
+-    size_t start = 0;                       // frames of `queued` already passed on
+-    s64 decoded = 0;                        // frames the game's reader has handed over (Queue)
+-
+-    size_t Available() const {
+-        return queued.empty() ? 0 : queued[0].size() - start;
+-    }
+-    bool Done() const {
+-        if (decoder) return decoder->ended;
+-        // all of the file's frames handed over: ended, whether or not the reader says so yet
+-        return Field<u8>(reader, 0x49) != 0 || Field<u8>(reader, 0x482) != 0 || (frames > 0 && decoded >= frames);
+-    }
+-    // Drops the frames already passed on.
+-    void Compact() {
+-        if (start == 0) return;
+-        for (auto& channel : queued) channel.erase(channel.begin(), channel.begin() + start);
+-        start = 0;
+-    }
+-    // Decodes more (the game's reader hands it to Queue through its stand-in stream).
+-    void Decode();
+-};
+-
+-struct Song {
+-    std::mutex mutex;
+-    std::vector<std::unique_ptr<Stem>> stems;
+-    s32 channels = 0, rate = 0;
+-    s64 frames = 0, position = 0;
+-    bool info_sent = false;
+-    int stalled = 0; // polls in a row with a stem not ended and nothing from it (logged at 500)
+-    std::vector<std::vector<float>> out; // per channel, kChunk frames
+-};
+-
+-std::mutex g_mutex;
+-std::map<void*, std::shared_ptr<Song>> g_songs; // by the game's reader
+-std::map<std::string, fs::path> g_opened;       // .mogg host paths by lowercase file name
+-
+-SYSV void StandInInfo(void* self, s32 channels, s32 rate, s32, s32) {
+-    Stem* stem = static_cast<StandIn*>(self)->stem;
+-    stem->channels = channels;
+-    stem->rate = rate;
+-    stem->queued.assign(channels, {});
+-}
+-
+-SYSV void StandInOther(void*) {
+-    Log("mogg stems: a stem's reader called a stream function this file does not have");
+-}
+-
+-void** StandInVtable() {
+-    static void* vtable[0x200 / 8 + 1];
+-    static std::once_flag once;
+-    std::call_once(once, [] {
+-        for (auto& slot : vtable) slot = reinterpret_cast<void*>(&StandInOther);
+-        vtable[0x200 / 8] = reinterpret_cast<void*>(&StandInInfo);
+-    });
+-    return vtable;
+-}
+-
+-// Frames a stem's reader decoded: kept, as many as fit.
+-s32 Queue(Stem& stem, float** pcm, s32 frames) {
+-    stem.Compact();
+-    const size_t have = stem.Available();
+-    const s32 taken = std::min<s32>(frames, static_cast<s32>(kBuffered > have ? kBuffered - have : 0));
+-    for (s32 c = 0; c < stem.channels; ++c) {
+-        stem.queued[c].insert(stem.queued[c].end(), pcm[c], pcm[c] + taken);
+-    }
+-    stem.decoded += taken;
+-    return taken;
+-}
+-
+-SYSV s32 ConsumeHook(void* stream, float** pcm, s32 frames, s32 start, s32 channels) {
+-    if (stream && *static_cast<void***>(stream) == StandInVtable()) {
+-        return Queue(*static_cast<StandIn*>(stream)->stem, pcm, frames);
+-    }
+-    return g_consume(stream, pcm, frames, start, channels);
+-}
+-
+-std::vector<u8> ReadFile(const fs::path& path) {
+-    std::ifstream in(path, std::ios::binary);
+-    return {std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+-}
+-
+-// A stem's reader of the game's own, opened from memory, polled until it has read the headers.
+-std::unique_ptr<Stem> OpenStem(const fs::path& path) {
+-    std::vector<u8> ogg = ReadFile(path);
+-    const bool is_ogg = ogg.size() >= 4 && std::memcmp(ogg.data(), "OggS", 4) == 0;
+-    const bool is_opus = is_ogg && ogg.size() >= 36 && std::memcmp(&ogg[28], "OpusHead", 8) == 0;
+-    if (!is_ogg || is_opus) {
+-        auto stem = std::make_unique<Stem>();
+-        stem->decoder = is_opus ? OpenOpus(std::move(ogg)) : OpenMp3(std::move(ogg));
+-        if (!stem->decoder) {
+-            Log("mogg stems: %s is no Ogg Vorbis, Ogg Opus or MP3 file", path.string().c_str());
+-            return nullptr;
+-        }
+-        stem->channels = stem->decoder->channels;
+-        stem->rate = stem->decoder->rate;
+-        stem->frames = stem->decoder->frames;
+-        stem->queued.assign(stem->channels, {});
+-        return stem;
+-    }
+-    auto stem = std::make_unique<Stem>();
+-    stem->frames = OggFrames(ogg);
+-    stem->mogg = MakeMogg(ogg, stem->frames);
+-    stem->stand_in = {StandInVtable(), stem.get()};
+-    stem->reader = _aligned_malloc(kReaderSize, 16);
+-    std::memset(stem->reader, 0, kReaderSize);
+-    reinterpret_cast<ReaderFn>(g_base + 0xD1030)(stem->reader); // VorbisReader::VorbisReader
+-    const bool opened = reinterpret_cast<OpenMemory>(g_base + 0xD13A0)(
+-        stem->reader, stem->mogg.data(), stem->mogg.size(), &stem->stand_in, true, false);
+-    for (int i = 0; opened && stem->channels == 0 && !stem->Done() && i < 64; ++i) {
+-        g_poll(stem->reader);
+-    }
+-    if (!opened || stem->channels == 0) {
+-        Log("mogg stems: %s: the game's Vorbis reader did not read it",
+-            path.string().c_str());
+-        g_destroy(stem->reader);
+-        _aligned_free(stem->reader);
+-        return nullptr;
+-    }
+-    return stem;
+-}
+-
+-// "silence N": N channels of silence, for a charted part with no audio of its own (Rock Band 4
+-// crashes when the playing part has no channels).
+-std::unique_ptr<Stem> SilentStem(int channels) {
+-    struct Silence : StemDecoder {
+-        s32 Read(std::vector<std::vector<float>>&, s32) override { return 0; }
+-        void Seek(s64) override {}
+-    };
+-    if (channels < 1 || channels > 8) return nullptr;
+-    auto stem = std::make_unique<Stem>();
+-    stem->decoder = std::make_unique<Silence>();
+-    stem->decoder->ended = true; // a stem that has ended gives silence (PollSong)
+-    stem->channels = channels;
+-    stem->queued.assign(channels, {});
+-    return stem;
+-}
+-
+-void Stem::Decode() {
+-    if (decoder) {
+-        Compact();
+-        decoder->Read(queued, kChunk * 4);
+-    } else {
+-        g_poll(reader);
+-    }
+-}
+-
+-void CloseSong(Song& song) {
+-    for (auto& stem : song.stems) {
+-        if (!stem->reader) continue;
+-        g_destroy(stem->reader);
+-        _aligned_free(stem->reader);
+-    }
+-    song.stems.clear();
+-}
+-
+-std::string Lower(std::string text) {
+-    for (char& c : text) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+-    return text;
+-}
+-
+-// The host file of the game's path of a .mogg ("addcont107:/songs/x/x.mogg" is the guest path
+-// "/addcont107/songs/x/x.mogg"); else the last .mogg of that name opened (lib_files.cpp), as the
+-// game may read the file only after Open has returned.
+-fs::path MoggHostPath(const std::string& game_path) {
+-    std::string guest = game_path;
+-    if (const size_t colon = guest.find(":/"); colon != std::string::npos && guest[0] != '/') {
+-        guest = "/" + guest.substr(0, colon) + guest.substr(colon + 1);
+-    }
+-    std::error_code ec;
+-    if (fs::path host = GuestHostPath(guest); !host.empty() && fs::is_regular_file(host, ec)) return host;
+-    const std::string name = Lower(game_path.substr(game_path.find_last_of("/\\:") + 1));
+-    std::lock_guard lock(g_mutex);
+-    if (auto it = g_opened.find(name); it != g_opened.end()) return it->second;
+-    return {};
+-}
+-
+-// The song of a stem mogg the game just opened, or null when the .mogg is a real one.
+-std::shared_ptr<Song> OpenSong(const char* game_path, bool* stem_mogg) {
+-    const fs::path host = MoggHostPath(game_path ? game_path : "");
+-    if (host.empty()) {
+-        Log("mogg stems: %s: no file found for it", game_path ? game_path : "(null)");
+-        return nullptr;
+-    }
+-    std::ifstream in(host, std::ios::binary);
+-    char magic[8] = {};
+-    if (!in.read(magic, sizeof(magic)) || std::memcmp(magic, "STEMMOGG", 8) != 0) return nullptr;
+-    *stem_mogg = true;
+-    std::string line;
+-    std::getline(in, line); // the rest of the first line
+-    auto song = std::make_shared<Song>();
+-    while (std::getline(in, line)) {
+-        while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.pop_back();
+-        if (line.empty()) continue;
+-        const fs::path path = host.parent_path() / fs::path(std::u8string(line.begin(), line.end()));
+-        auto stem = line.rfind("silence ", 0) == 0 ? SilentStem(std::atoi(line.c_str() + 8))
+-                                                   : OpenStem(path);
+-        if (!stem) {
+-            CloseSong(*song);
+-            return nullptr;
+-        }
+-        if (song->rate == 0) song->rate = stem->rate;
+-        if (stem->rate != 0 && stem->rate != song->rate) {
+-            Log("mogg stems: %s is %d Hz, the song's first stem %d Hz", path.string().c_str(),
+-                stem->rate, song->rate);
+-            song->stems.push_back(std::move(stem));
+-            CloseSong(*song);
+-            return nullptr;
+-        }
+-        song->channels += stem->channels;
+-        song->frames = std::max(song->frames, stem->frames);
+-        song->stems.push_back(std::move(stem));
+-    }
+-    if (song->stems.empty()) return nullptr;
+-    song->out.assign(song->channels, std::vector<float>(kChunk));
+-    Log("mogg stems: %s: %zu stems, %d channels, %d Hz, %lld samples", host.string().c_str(),
+-        song->stems.size(), song->channels, song->rate, static_cast<long long>(song->frames));
+-    return song;
+-}
+-
+-// Diagnostics: the game's own .mogg readers, logged once their headers are read (a song's channels
+-// against its .mogg.dta's when the mixer fails).
+-std::map<void*, std::string> g_watched;
+-
+-SYSV bool OpenFileHook(void* reader, const char* path, void* stream, bool a, bool b) {
+-    const bool ok = g_open_file(reader, path, stream, a, b);
+-    Log("mogg: %s opened%s", path ? path : "(null)", ok ? "" : " (failed)");
+-    if (!ok) return ok;
+-    bool stem_mogg = false;
+-    if (auto song = OpenSong(path, &stem_mogg)) {
+-        std::lock_guard lock(g_mutex);
+-        g_songs[reader] = song;
+-    } else if (stem_mogg) {
+-        // the game's own reader would read the text as Ogg: the song has no audio instead
+-        Log("mogg stems: %s: its stems could not be opened; no audio", path);
+-        return false;
+-    } else {
+-        std::lock_guard lock(g_mutex);
+-        g_watched[reader] = path ? path : "";
+-    }
+-    return ok;
+-}
+-
+-std::shared_ptr<Song> Find(void* reader) {
+-    std::lock_guard lock(g_mutex);
+-    const auto it = g_songs.find(reader);
+-    return it == g_songs.end() ? nullptr : it->second;
+-}
+-
+-// The song's Poll: its stems' readers decode, and the stream gets their channels side by side.
+-void PollSong(void* reader, Song& song) {
+-    std::lock_guard lock(song.mutex);
+-    if (Field<u8>(reader, 0x482) || Field<u8>(reader, 0x48)) return;
+-    void* stream = Field<void*>(reader, 0x50);
+-    if (const s32 seek = Field<s32>(reader, 0x3FC); seek >= 0) {
+-        for (auto& stem : song.stems) {
+-            for (auto& channel : stem->queued) channel.clear();
+-            stem->start = 0;
+-            stem->decoded = seek;
+-            if (stem->decoder) {
+-                stem->decoder->Seek(seek);
+-            } else {
+-                reinterpret_cast<SeekFn>(g_base + 0xD20E0)(stem->reader, seek);
+-            }
+-        }
+-        song.position = seek;
+-        Field<s32>(reader, 0x3FC) = -1;
+-    }
+-    if (Field<u8>(reader, 0x49)) return;
+-    if (!song.info_sent) {
+-        auto info = reinterpret_cast<InitInfoFn>((*static_cast<void***>(stream))[0x200 / 8]);
+-        info(stream, song.channels, song.rate, 5, static_cast<s32>(song.frames));
+-        song.info_sent = true;
+-        Field<u8>(reader, 0x8) = 1;
+-    }
+-    for (int round = 0; round < 64; ++round) {
+-        // Every stem with fewer than a chunk queued decodes more; one that has ended gives silence.
+-        size_t frames = kChunk;
+-        bool all_done = true;
+-        for (auto& stem : song.stems) {
+-            for (int i = 0; i < 8 && stem->Available() < kChunk && !stem->Done(); ++i) {
+-                stem->Decode();
+-            }
+-            if (!stem->Done() || stem->Available() > 0) all_done = false;
+-            if (!stem->Done()) frames = std::min(frames, stem->Available());
+-        }
+-        if (all_done) {
+-            Log("mogg stems: the song ended at %lld of %lld samples", static_cast<long long>(song.position),
+-                static_cast<long long>(song.frames));
+-            Field<u8>(reader, 0x49) = 1;
+-            return;
+-        }
+-        if (frames == 0) { // a stem is still reading
+-            if (++song.stalled == 500) {
+-                for (size_t i = 0; i < song.stems.size(); ++i) {
+-                    Log("mogg stems: stalled at %lld of %lld samples: stem %zu %s, %zu queued",
+-                        static_cast<long long>(song.position), static_cast<long long>(song.frames), i,
+-                        song.stems[i]->Done() ? "ended" : "reading", song.stems[i]->Available());
+-                }
+-            }
+-            return;
+-        }
+-        song.stalled = 0;
+-        size_t c = 0;
+-        for (auto& stem : song.stems) {
+-            const size_t have = std::min(frames, stem->Available());
+-            for (s32 k = 0; k < stem->channels; ++k, ++c) {
+-                float* out = song.out[c].data();
+-                std::copy_n(stem->queued[k].data() + stem->start, have, out);
+-                std::fill(out + have, out + frames, 0.0f);
+-            }
+-        }
+-        std::vector<float*> pcm(song.channels);
+-        for (s32 k = 0; k < song.channels; ++k) pcm[k] = song.out[k].data();
+-        const s32 taken = g_consume(stream, pcm.data(), static_cast<s32>(frames),
+-                                    static_cast<s32>(song.position), song.channels);
+-        for (auto& stem : song.stems) stem->start += std::min<size_t>(taken, stem->Available());
+-        song.position += taken;
+-        if (taken < static_cast<s32>(frames)) return; // the stream is full
+-    }
+-}
+-
+-SYSV void PollHook(void* reader) {
+-    if (auto song = Find(reader)) {
+-        PollSong(reader, *song);
+-        return;
+-    }
+-    g_poll(reader);
+-    if (Field<s32>(reader, 0x2C) > 0 || Field<u8>(reader, 0x482)) {
+-        std::lock_guard lock(g_mutex);
+-        if (auto it = g_watched.find(reader); it != g_watched.end()) {
+-            Log("mogg: %s: %d channels, %d Hz%s", it->second.c_str(), Field<s32>(reader, 0x2C),
+-                Field<s32>(reader, 0x30), Field<u8>(reader, 0x482) ? " (failed)" : "");
+-            g_watched.erase(it);
+-        }
+-    }
+-}
+-
+-SYSV void DestroyHook(void* reader) {
+-    std::shared_ptr<Song> song;
+-    {
+-        std::lock_guard lock(g_mutex);
+-        if (auto it = g_songs.find(reader); it != g_songs.end()) {
+-            song = it->second;
+-            g_songs.erase(it);
+-        }
+-    }
+-    if (song) {
+-        std::lock_guard lock(song->mutex);
+-        CloseSong(*song);
+-    }
+-    {
+-        std::lock_guard lock(g_mutex);
+-        g_watched.erase(reader);
+-    }
+-    g_destroy(reader);
+-}
+-
+-// The preview mixer's fades (cf550: this, out): each of its channel map's entries (+0x1E4, +0x1E0 of
+-// them) indexes its stream's (+0xC0) channels (+0x58..+0x60). A map made for a song of more channels
+-// than the stream has (seen: Beetlebum's 12 on Lithium's 10) read past them and crashed (d00bf); such
+-// an entry now points at the stream's last channel instead.
+-using FaderFn = SYSV void (*)(void*, void*);
+-FaderFn g_fader;
+-
+-SYSV void FaderHook(void* self, void* out) {
+-    void* stream = Field<void*>(self, 0xC0);
+-    const s32 count = Field<s32>(self, 0x1E0);
+-    if (stream && count > 0 && count <= 32) {
+-        const s64 channels = (Field<u8*>(stream, 0x60) - Field<u8*>(stream, 0x58)) / 8;
+-        auto* map = static_cast<s8*>(self) + 0x1E4;
+-        for (s32 i = 0; channels > 0 && i < count; ++i) {
+-            if (map[i] >= 0 && map[i] < channels) continue;
+-            Log("mogg: the preview's channel %d is %d of a stream of %lld: now %lld", i, map[i],
+-                static_cast<long long>(channels), static_cast<long long>(channels - 1));
+-            map[i] = static_cast<s8>(channels - 1);
+-        }
+-    }
+-    g_fader(self, out);
+-}
+-
+-// Stubs and trampolines: executable memory within reach of a rel32 jump from the game.
+-u8* AllocateNear(size_t size, uintptr_t near_address) {
+-    static u8* block = nullptr;
+-    static size_t used = 0;
+-    constexpr size_t kBlock = 0x10000;
+-    size = (size + 15) & ~size_t(15);
+-    if (!block || used + size > kBlock) {
+-        block = nullptr;
+-        for (uintptr_t hint = (near_address & ~uintptr_t(0xFFFF)) + 0x4000000;
+-             !block && hint < near_address + 0x70000000; hint += 0x100000) {
+-            block = static_cast<u8*>(VirtualAlloc(reinterpret_cast<void*>(hint), kBlock,
+-                                                  MEM_RESERVE | MEM_COMMIT,
+-                                                  PAGE_EXECUTE_READWRITE));
+-        }
+-        if (!block) return nullptr;
+-        used = 0;
+-    }
+-    u8* piece = block + used;
+-    used += size;
+-    return piece;
+-}
+-
+-template <typename T>
+-bool Hook(u64 address, const char* name, T replacement, T* original) {
+-    // The game's code is still writable here (PrepareImage protects it later).
+-    const auto result = Rb4::Hooks::Install(reinterpret_cast<u8*>(g_base + address),
+-                                            reinterpret_cast<void*>(replacement),
+-                                            reinterpret_cast<void**>(original), AllocateNear);
+-    if (!result.ok) {
+-        Log("mogg stems: %s at %#llx not hooked: %s", name, static_cast<unsigned long long>(address),
+-            result.error.c_str());
+-    }
+-    return result.ok;
+-}
+-
+-} // namespace
+-
+-// Other hooks' stubs and trampolines (song_sources.cpp), from the same blocks.
+-u8* AllocateNearGame(size_t size, uintptr_t near_address) {
+-    return AllocateNear(size, near_address);
+-}
+-
+-// lib_files.cpp: a .mogg the game opened, by its host path.
+-void NoteMoggOpened(const fs::path& host) {
+-    const std::u8string name = host.filename().u8string();
+-    std::lock_guard lock(g_mutex);
+-    g_opened[Lower(std::string(name.begin(), name.end()))] = host;
+-}
+-
+-void InstallMoggStems(u64 base) {
+-    if (const char* v = std::getenv("RB4NATIVE_MOGG_STEMS"); v && std::strcmp(v, "0") == 0) return;
+-    g_base = base;
+-    // Open last: no song is made unless the others are in.
+-    const bool ok = Hook(0xCD420, "StandardStream::ConsumeData", &ConsumeHook, &g_consume) &&
+-                    Hook(0xD1460, "VorbisReader::~VorbisReader", &DestroyHook, &g_destroy) &&
+-                    Hook(0xD15D0, "VorbisReader::Poll", &PollHook, &g_poll) &&
+-                    Hook(0xD1220, "VorbisReader::Open", &OpenFileHook, &g_open_file);
+-    if (!Hook(0xCF550, "the preview's fades", &FaderHook, &g_fader)) {
+-        Log("mogg: the preview's channel check is not in");
+-    }
+-    Log("mogg stems: %s", ok ? "on (songs can play Ogg stems listed in a STEMMOGG .mogg)"
+-                             : "not all hooks are in: stem moggs will not play");
+-}
+-
+-} // namespace rb4
+diff --git a/src/rb4native/host/runtime.cpp b/src/rb4native/host/runtime.cpp
+index dc3b61d4..e6cb661d 100644
+--- a/src/rb4native/host/runtime.cpp
++++ b/src/rb4native/host/runtime.cpp
+@@ -30,9 +30,6 @@ namespace fs = std::filesystem;
+ 
+ namespace rb4 {
+ 
+-// mogg_stems.cpp: songs whose audio is separate Ogg stems listed in a STEMMOGG .mogg.
+-void InstallMoggStems(u64 base);
+-
+ void RegisterKernel();
+ void RegisterPthread();
+ void RegisterTime();
+@@ -316,7 +313,6 @@ void PrepareImage(const fs::path& game_folder) {
+     }
+     std::memcpy(memory, g_image.memory.data(), g_image.memory.size());
+     GrowGpuHeap();
+-    InstallMoggStems(g_image.base);
+     PatchSongSources();
+     // The launcher's "Rock Shop: everything unlocked": the game's own Rock Shop cheat (its flag,
+     // toggled by a developer key on the real game: 0x1b33ba8, read by 0xe5c120), so any piece,
+diff --git a/src/rb4native/host/song_sources.cpp b/src/rb4native/host/song_sources.cpp
+index 10135ce3..95792744 100644
+--- a/src/rb4native/host/song_sources.cpp
++++ b/src/rb4native/host/song_sources.cpp
+@@ -47,7 +47,6 @@
+ namespace rb4 {
+ 
+ extern u64 GameImageBase();  // runtime.cpp
+-u8* AllocateNearGame(size_t size, uintptr_t near_address);  // mogg_stems.cpp
+ 
+ namespace {
+ 
+@@ -320,6 +319,28 @@ int KnownNumber(const char* origin) {
+     return -1;
+ }
+ 
++// The hook's trampoline: executable memory within reach of a rel32 jump from the game.
++u8* AllocateNear(size_t size, uintptr_t near_address) {
++    static u8* block = nullptr;
++    static size_t used = 0;
++    constexpr size_t kBlock = 0x10000;
++    size = (size + 15) & ~size_t(15);
++    if (!block || used + size > kBlock) {
++        block = nullptr;
++        for (uintptr_t hint = (near_address & ~uintptr_t(0xFFFF)) + 0x4000000;
++             !block && hint < near_address + 0x70000000; hint += 0x100000) {
++            block = static_cast<u8*>(VirtualAlloc(reinterpret_cast<void*>(hint), kBlock,
++                                                  MEM_RESERVE | MEM_COMMIT,
++                                                  PAGE_EXECUTE_READWRITE));
++        }
++        if (!block) return nullptr;
++        used = 0;
++    }
++    u8* piece = block + used;
++    used += size;
++    return piece;
++}
++
+ using FilterAddFn = SYSV void (*)(void*, void*);
+ using OptionNumberFn = SYSV s32 (*)(void*, s32);
+ using LocalizeFn = SYSV const char* (*)(u64, s32, s32, u64);
+@@ -480,7 +501,7 @@ void PatchSongSources() {
+     }
+     // The filter's options, sorted (the game's code is still writable here).
+     const auto hooked = Rb4::Hooks::Install(at(kFilterAdd), reinterpret_cast<void*>(&FilterAddHook),
+-                                            reinterpret_cast<void**>(&g_filter_add), AllocateNearGame);
++                                            reinterpret_cast<void**>(&g_filter_add), AllocateNear);
+     if (!hooked.ok) Log("song sources: the filter's options stay unsorted: %s", hooked.error.c_str());
+     Log("song sources: the player's own sources on (song library, source filter, headers)");
+ }
+diff --git a/src/rb4native/host/stem_decoders.cpp b/src/rb4native/host/stem_decoders.cpp
+deleted file mode 100644
+index 8b6d42c2..00000000
+--- a/src/rb4native/host/stem_decoders.cpp
++++ /dev/null
+@@ -1,212 +0,0 @@
+-// SPDX-FileCopyrightText: Copyright 2026 RB4Recomp
+-// SPDX-License-Identifier: GPL-2.0-or-later
+-
+-#include <algorithm>
+-#include <cstring>
+-
+-#include <minimp3_ex.h> // declarations only: trophy_ui.cpp has the implementation (16-bit samples)
+-#include <opus_multistream.h>
+-
+-#include "rb4native/host/stem_decoders.h"
+-
+-namespace rb4 {
+-namespace {
+-
+-// --- Ogg Opus ---
+-
+-class OpusStem : public StemDecoder {
+-public:
+-    ~OpusStem() override {
+-        if (decoder_) opus_multistream_decoder_destroy(decoder_);
+-    }
+-
+-    bool Open(std::vector<u8> data) {
+-        data_ = std::move(data);
+-        if (!Split() || packets_.size() < 3) return false;
+-        const auto& head = packets_[0].bytes;
+-        if (head.size() < 19 || std::memcmp(head.data(), "OpusHead", 8) != 0) return false;
+-        channels = head[9];
+-        preskip_ = head[10] | (head[11] << 8);
+-        const int family = head[18];
+-        int streams = 1, coupled = channels == 2 ? 1 : 0;
+-        unsigned char mapping[255] = {0, 1};
+-        if (family != 0) {
+-            if (head.size() < size_t(21 + channels)) return false;
+-            streams = head[19];
+-            coupled = head[20];
+-            std::memcpy(mapping, &head[21], channels);
+-        } else if (channels > 2) {
+-            return false;
+-        }
+-        int error = 0;
+-        decoder_ = opus_multistream_decoder_create(48000, channels, streams, coupled, mapping,
+-                                                    &error);
+-        if (!decoder_ || error != OPUS_OK || channels == 0) return false;
+-        rate = 48000;
+-        s64 last = 0;
+-        for (s64 granule : page_granule_) last = std::max(last, granule);
+-        frames = std::max<s64>(0, last - preskip_);
+-        pcm_.resize(size_t(kMaxFrame) * channels);
+-        Seek(0);
+-        return true;
+-    }
+-
+-    s32 Read(std::vector<std::vector<float>>& out, s32 count) override {
+-        s32 given = 0;
+-        while (given < count) {
+-            if (pcm_at_ < pcm_count_) {
+-                // Frames before the one asked for (pre-skip, or the page before a seek) are dropped.
+-                for (; pcm_at_ < pcm_count_ && given < count; ++pcm_at_, ++position_) {
+-                    if (position_ < want_) continue;
+-                    if (position_ >= frames) {
+-                        ended = true;
+-                        return given;
+-                    }
+-                    for (s32 c = 0; c < channels; ++c) out[c].push_back(pcm_[pcm_at_ * channels + c]);
+-                    ++given;
+-                }
+-                continue;
+-            }
+-            if (next_ >= packets_.size()) {
+-                ended = true;
+-                break;
+-            }
+-            const auto& packet = packets_[next_++].bytes;
+-            const int decoded = opus_multistream_decode_float(
+-                decoder_, packet.data(), static_cast<opus_int32>(packet.size()), pcm_.data(),
+-                kMaxFrame, 0);
+-            pcm_at_ = 0;
+-            pcm_count_ = decoded > 0 ? decoded : 0;
+-        }
+-        return given;
+-    }
+-
+-    void Seek(s64 frame) override {
+-        want_ = std::max<s64>(0, frame);
+-        // The last page that ends at least 80 ms (Opus's pre-roll) before the frame.
+-        const s64 target = want_ + preskip_ - 3840;
+-        s64 page = -1;
+-        for (size_t p = 0; p < page_granule_.size(); ++p) {
+-            if (page_granule_[p] >= 0 && page_granule_[p] <= target) page = s64(p);
+-            if (page_granule_[p] > target) break;
+-        }
+-        next_ = 2;
+-        while (next_ < packets_.size() && s64(packets_[next_].page) <= page) ++next_;
+-        position_ = (page < 0 ? 0 : page_granule_[page]) - preskip_;
+-        pcm_at_ = pcm_count_ = 0;
+-        ended = false;
+-        opus_multistream_decoder_ctl(decoder_, OPUS_RESET_STATE);
+-    }
+-
+-private:
+-    static constexpr int kMaxFrame = 5760; // 120 ms at 48 kHz, Opus's longest packet
+-
+-    struct Packet {
+-        std::vector<u8> bytes;
+-        size_t page; // the page it ends on
+-    };
+-
+-    // The Ogg pages' packets (the first logical stream's), and each page's granule position.
+-    bool Split() {
+-        std::vector<u8> partial;
+-        u32 serial = 0;
+-        for (size_t pos = 0; pos + 27 <= data_.size();) {
+-            if (std::memcmp(&data_[pos], "OggS", 4) != 0) return !packets_.empty();
+-            const int segments = data_[pos + 26];
+-            if (pos + 27 + segments > data_.size()) break;
+-            u32 page_serial;
+-            std::memcpy(&page_serial, &data_[pos + 14], 4);
+-            if (page_granule_.empty()) serial = page_serial;
+-            size_t at = pos + 27 + segments;
+-            const bool ours = page_serial == serial;
+-            s64 granule;
+-            std::memcpy(&granule, &data_[pos + 6], 8);
+-            if (ours) page_granule_.push_back(granule);
+-            for (int i = 0; i < segments; ++i) {
+-                const size_t length = data_[pos + 27 + i];
+-                if (at + length > data_.size()) return !packets_.empty();
+-                if (ours) {
+-                    partial.insert(partial.end(), data_.begin() + at, data_.begin() + at + length);
+-                    if (length < 255) {
+-                        packets_.push_back({std::move(partial), page_granule_.size() - 1});
+-                        partial.clear();
+-                    }
+-                }
+-                at += length;
+-            }
+-            pos = at;
+-        }
+-        return !packets_.empty();
+-    }
+-
+-    std::vector<u8> data_;
+-    std::vector<Packet> packets_;
+-    std::vector<s64> page_granule_;
+-    OpusMSDecoder* decoder_ = nullptr;
+-    int preskip_ = 0;
+-    size_t next_ = 2;
+-    s64 position_ = 0, want_ = 0;
+-    std::vector<float> pcm_;
+-    s32 pcm_at_ = 0, pcm_count_ = 0;
+-};
+-
+-// --- MP3 ---
+-
+-class Mp3Stem : public StemDecoder {
+-public:
+-    ~Mp3Stem() override {
+-        if (open_) mp3dec_ex_close(&decoder_);
+-    }
+-
+-    bool Open(std::vector<u8> data) {
+-        data_ = std::move(data);
+-        if (mp3dec_ex_open_buf(&decoder_, data_.data(), data_.size(), MP3D_SEEK_TO_SAMPLE) != 0) {
+-            return false;
+-        }
+-        open_ = true;
+-        channels = decoder_.info.channels;
+-        rate = decoder_.info.hz;
+-        if (channels <= 0 || rate <= 0 || decoder_.samples == 0) return false;
+-        frames = s64(decoder_.samples / channels);
+-        return true;
+-    }
+-
+-    s32 Read(std::vector<std::vector<float>>& out, s32 count) override {
+-        samples_.resize(size_t(count) * channels);
+-        const size_t got = mp3dec_ex_read(&decoder_, samples_.data(), samples_.size()) / channels;
+-        for (size_t i = 0; i < got; ++i) {
+-            for (s32 c = 0; c < channels; ++c) {
+-                out[c].push_back(samples_[i * channels + c] * (1.0f / 32768.0f));
+-            }
+-        }
+-        if (got < size_t(count)) ended = true;
+-        return static_cast<s32>(got);
+-    }
+-
+-    void Seek(s64 frame) override {
+-        mp3dec_ex_seek(&decoder_, u64(std::max<s64>(0, frame)) * channels);
+-        ended = false;
+-    }
+-
+-private:
+-    std::vector<u8> data_; // the decoder reads it in place
+-    mp3dec_ex_t decoder_{};
+-    bool open_ = false;
+-    std::vector<mp3d_sample_t> samples_;
+-};
+-
+-} // namespace
+-
+-std::unique_ptr<StemDecoder> OpenOpus(std::vector<u8> data) {
+-    auto stem = std::make_unique<OpusStem>();
+-    if (!stem->Open(std::move(data))) return nullptr;
+-    return stem;
+-}
+-
+-std::unique_ptr<StemDecoder> OpenMp3(std::vector<u8> data) {
+-    auto stem = std::make_unique<Mp3Stem>();
+-    if (!stem->Open(std::move(data))) return nullptr;
+-    return stem;
+-}
+-
+-} // namespace rb4
+diff --git a/src/rb4native/host/stem_decoders.h b/src/rb4native/host/stem_decoders.h
+deleted file mode 100644
+index c1ce81ce..00000000
+--- a/src/rb4native/host/stem_decoders.h
++++ /dev/null
+@@ -1,31 +0,0 @@
+-// SPDX-FileCopyrightText: Copyright 2026 RB4Recomp
+-// SPDX-License-Identifier: GPL-2.0-or-later
+-
+-#pragma once
+-
+-#include <memory>
+-#include <vector>
+-
+-#include "common/types.h"
+-
+-namespace rb4 {
+-
+-// A song stem the game's own Vorbis reader cannot read, decoded here (mogg_stems.cpp): Ogg Opus
+-// (libopus) or MP3 (minimp3, which RB4Native.exe already has for the trophy sound).
+-class StemDecoder {
+-public:
+-    virtual ~StemDecoder() = default;
+-    // Appends up to `count` frames to `out` (one vector per channel); fewer only at the end.
+-    virtual s32 Read(std::vector<std::vector<float>>& out, s32 count) = 0;
+-    // The next Read starts at this frame (Opus: from the page before it, decoded and dropped).
+-    virtual void Seek(s64 frame) = 0;
+-
+-    s32 channels = 0, rate = 0;
+-    s64 frames = 0;
+-    bool ended = false;
+-};
+-
+-std::unique_ptr<StemDecoder> OpenOpus(std::vector<u8> data); // null when it is no Ogg Opus
+-std::unique_ptr<StemDecoder> OpenMp3(std::vector<u8> data);  // null when it is no MP3
+-
+-} // namespace rb4
+-- 
+2.43.0
+

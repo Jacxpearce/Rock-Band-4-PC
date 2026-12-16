@@ -1,6 +1,6 @@
 // The Clone Hero library of a PlayStation 4 game (the DLC tab's "Clone Hero songs" folder): each of its songs made once
-// into an add-on of the game's by ForgeTool's ch2folder --stems (its chart, song data and a stem mogg: the audio stems
-// left where they are, played by RB4Native.exe), in addcont\<title ID>\Clone Hero, under the Clone Hero source. At the
+// into an add-on of the game's by ForgeTool's ch2folder (its chart, song data and encoded audio), in
+// addcont\<title ID>\<source>, under its folder's source (Clone Hero unless set). At the
 // launcher's start the folder is read again: songs new or changed since are made, the add-ons of songs no longer
 // there are deleted. Nothing is ever converted while the game plays.
 

@@ -26,7 +26,7 @@ fs::path PathOfUtf8(const std::string& text) { return fs::path(std::u8string(tex
 
 // What a song is now: a .sng's size and time; a folder's files' count, sizes and newest time (its chart, ini, audio),
 // and what ForgeTool makes of it (kMade): a song made by an older ForgeTool is made again once.
-constexpr const char* kMade = "anim1";  // songs with band animation, camera cuts and lip-sync
+constexpr const char* kMade = "enc1";  // audio encoded (stem moggs no longer play), with band animation
 std::string Stamp(const ConvertSource& source) {
   std::error_code ec;
   uint64_t count = 0, bytes = 0;

@@ -254,7 +254,6 @@ void App::PollCloneHero() {
         // Their source, for ForgeTool's game_origin and the game's song list.
         SaveSourceName(exe_dir_, "clone_hero", "Clone Hero");
         clone_hero_conversion_.SetOrigin("clone_hero");
-        clone_hero_conversion_.SetStems(CloneHeroData(exe_dir_) / "stems");
         if (clone_hero_conversion_.Start(forgetool, CloneHeroData(exe_dir_) / "work", DlcFolder(exe_dir_),
                                          std::move(scan.to_make))) {
           clone_hero_seen_ = Conversion::State::kRunning;

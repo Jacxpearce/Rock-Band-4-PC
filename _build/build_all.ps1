@@ -249,6 +249,29 @@ if (Test-Path -LiteralPath (Join-Path $ForgeTool 'ForgeTool.exe')) {
 } else {
     Say "WARNING: ForgeTool is not built in ${ForgeTool}: no Convert tab converter" 'DarkYellow'
 }
+# Onyx (GPL v3, github.com/mtolly/onyx), its command line: Clone Hero songs are made into Rock Band 3 packages by it,
+# then into add-ons by ForgeTool. Downloaded once into cache\ (its pinned release), copied into onyx\ next to the launcher.
+$OnyxTag = '20261016'
+$OnyxZip = Join-Path (Folder (Join-Path $Root 'cache')) "onyx-command-line-$OnyxTag-windows-x64.zip"
+if (-not (Test-Path -LiteralPath $OnyxZip)) {
+    try {
+        Say "downloading Onyx $OnyxTag"
+        [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+        Invoke-WebRequest -UseBasicParsing -Uri "https://github.com/mtolly/onyx/releases/download/$OnyxTag/onyx-command-line-$OnyxTag-windows-x64.zip" -OutFile "$OnyxZip.part"
+        Move-Item -LiteralPath "$OnyxZip.part" -Destination $OnyxZip -Force
+    } catch {
+        Remove-Item -LiteralPath "$OnyxZip.part" -Force -ErrorAction SilentlyContinue
+        Say "WARNING: Onyx could not be downloaded ($_): Clone Hero songs will not convert" 'DarkYellow'
+    }
+}
+if (Test-Path -LiteralPath $OnyxZip) {
+    $onyxOut = Join-Path $Out 'onyx'
+    if (Test-Path -LiteralPath $onyxOut) { Remove-Item -LiteralPath $onyxOut -Recurse -Force }
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    [IO.Compression.ZipFile]::ExtractToDirectory($OnyxZip, $onyxOut)
+    Set-Content -LiteralPath (Join-Path $onyxOut 'SOURCE.txt') -Value "Onyx $OnyxTag (GNU GPL v3): source at https://github.com/mtolly/onyx/tree/$OnyxTag"
+    Say "Onyx $OnyxTag copied into onyx\"
+}
 Say "package staged in $Out" 'Green'
 
 # --- 6. The release ---
@@ -269,6 +292,7 @@ if (Test-Path -LiteralPath (Join-Path $Out 'glyphs')) { CopyTree (Join-Path $Out
 CopyTree (Join-Path $Out 'fonts') (Join-Path $dist 'fonts')
 CopyFiles (Join-Path $Root 'patches') '*.patch' (Join-Path $dist 'source\emulator')
 CopyFiles $LauncherDir '*.patch' (Join-Path $dist 'source\launcher')
+if (Test-Path -LiteralPath (Join-Path $Out 'onyx')) { CopyTree (Join-Path $Out 'onyx') (Join-Path $dist 'onyx') }
 if (Test-Path -LiteralPath (Join-Path $Out 'forgetool\ForgeTool.exe')) {
     CopyTree (Join-Path $Out 'forgetool') (Join-Path $dist 'forgetool')
     Run $AllLog 'git' @('-C', $LibForge, 'archive', '--format=zip', '-o', (Join-Path $dist 'source\forgetool-src.zip'), 'HEAD') | Out-Null

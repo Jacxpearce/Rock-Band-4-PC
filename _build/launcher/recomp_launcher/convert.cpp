@@ -492,6 +492,26 @@ std::vector<ConvertSource> FindConvertSources(const fs::path& path) {
   return out;
 }
 
+#ifdef GAME_PS4_TITLE_ID
+// Onyx's command line, in onyx\ next to the launcher (build_all.ps1 puts its release there): its first program named
+// onyx*.exe, a folder down at most.
+fs::path OnyxCommandLine(const fs::path& exe_dir) {
+  std::error_code ec;
+  for (fs::recursive_directory_iterator it(exe_dir / "onyx", ec), end; !ec && it != end; it.increment(ec)) {
+    if (it.depth() > 1) {
+      it.disable_recursion_pending();
+      continue;
+    }
+    const std::string name = Lower(Utf8Of(it->path().filename()));
+    std::error_code file_ec;
+    if (name.rfind("onyx", 0) == 0 && name.size() > 4 && name.ends_with(".exe") && it->is_regular_file(file_ec)) {
+      return it->path();
+    }
+  }
+  return {};
+}
+#endif
+
 fs::path OnyxProgram(const fs::path& exe_dir) {
   std::error_code ec;
 #ifdef GAME_PS4_TITLE_ID
@@ -849,26 +869,65 @@ void Conversion::RunForgeTool(fs::path forgetool, fs::path work, fs::path output
       progress_.log = log;
     }
     std::string error;
+    int code = 0;
+    // A Clone Hero song: made into a Rock Band 3 package by Onyx first (its import, then its rb3 build: its audio
+    // encoded, its venue and lip-sync made by Onyx), and that package into the add-on as any rb3con.
+    fs::path package = source.path;
+    if (!source.con) {
+      const fs::path onyx = OnyxCommandLine(output.parent_path().parent_path());
+      const fs::path onyx_log = folder / "onyx.log";
+      const fs::path project = folder / "project";
+      {
+        std::lock_guard lock(mutex_);
+        progress_.log = onyx_log;
+      }
+      if (onyx.empty()) {
+        code = 1;
+        error = "Onyx is not next to the launcher (its onyx folder)";
+      }
+      if (code == 0) {
+        SetSong(i, SongState::kImporting);
+        code = RunOnyx(onyx, {source.path, project}, {"import", "@0", "--to", "@1"}, onyx_log, cancel_, error);
+        if (code == 0 && !fs::is_regular_file(project / "song.yml", ec)) {
+          code = 1;
+          error = "Onyx made no project of it";
+        }
+        if (code == 0 && !AddRb3Target(project / "song.yml", error)) code = 1;
+      }
+      package = folder / "song_rb3con";
+      if (code == 0 && !cancel_) {
+        SetSong(i, SongState::kBuilding);
+        code = RunOnyx(onyx, {project / "song.yml", package}, {"build", "@0", "--target", "rb3", "--to", "@1"},
+                       onyx_log, cancel_, error);
+        if (code == 0 && !fs::is_regular_file(package, ec)) {
+          code = 1;
+          error = "Onyx made no package";
+        }
+      }
+      if (code != 0 && !cancel_) {
+        if (error.empty()) error = ErrorFromLog(onyx_log);
+        Log("convert: %s: Onyx failed (%d): %s (its output: %s)", source.Label().c_str(), code, error.c_str(),
+            Utf8Of(onyx_log).c_str());
+        SetSong(i, SongState::kFailed, {}, error);
+        continue;
+      }
+      std::lock_guard lock(mutex_);
+      progress_.log = log;
+    }
     SetSong(i, SongState::kBuilding);
-    // A Clone Hero song with ch2folder, an rb3con with con2folder: the same folder either way, named
-    // by the 16 characters of its content ID's end (CHHOLLYWOODU0494, as official add-ons' folders
-    // are), not the whole content ID (UP8802-CUSA02084_00-CHHOLLYWOODU0494).
+    // con2folder: the folder named by the 16 characters of its content ID's end (CHHOLLYWOODU0494, as official
+    // add-ons' folders are), not the whole content ID (UP8802-CUSA02084_00-CHHOLLYWOODU0494).
     // The source chosen on the Convert tab, for every song (else each song's own).
-    std::vector<std::string> words = {source.con ? "con2folder" : "ch2folder", "--16-char-id"};
+    std::vector<std::string> words = {"con2folder", "--16-char-id"};
     const std::string& origin = source.origin.empty() ? origin_ : source.origin;
     if (!origin.empty()) {
       words.push_back("--origin");
       words.push_back(origin);
     }
-    std::vector<fs::path> paths = {source.path, made_in};
-    if (!stems_root_.empty()) {
-      words.push_back("--stems");
-      words.push_back("@2");
-      paths.push_back(stems_root_ / CloneHeroKey(source.path));
-    }
+    std::vector<fs::path> paths = {package, made_in};
     words.push_back("@0");
     words.push_back("@1");
-    int code = RunOnyx(forgetool, paths, words, log, cancel_, error);
+    if (code == 0 && !cancel_) code = RunOnyx(forgetool, paths, words, log, cancel_, error);
     const fs::path song = code == 0 ? MadeSongFolder(made_in) : fs::path();
     if (code == 0 && song.empty()) {
       code = 1;

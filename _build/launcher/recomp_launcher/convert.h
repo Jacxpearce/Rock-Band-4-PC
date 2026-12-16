@@ -103,9 +103,6 @@ class Conversion {
   // A PlayStation 4 game: the source the next conversion gives its songs (ForgeTool's --origin, a SourceCode);
   // empty: each song's own.
   void SetOrigin(std::string code) { origin_ = std::move(code); }
-  // A PlayStation 4 game: the audio stems kept as they are (ForgeTool's --stems), a .sng's written to
-  // <root>\<CloneHeroKey of the song>; empty: encoded.
-  void SetStems(std::filesystem::path root) { stems_root_ = std::move(root); }
 
  private:
   void Run(std::filesystem::path onyx, std::filesystem::path work, std::filesystem::path output);
@@ -120,7 +117,6 @@ class Conversion {
   std::thread thread_;
   std::atomic<bool> cancel_{false};
   std::string origin_;
-  std::filesystem::path stems_root_;
 };
 
 }  // namespace launcher

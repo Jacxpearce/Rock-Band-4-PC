@@ -15,6 +15,7 @@ eboot.bin
 
 # Build output and the shadPS4 checkout the build makes
 _build/build/
+_build/cache/
 _build/src/
 _build/launcher/launcher_build/
 _build/launcher/launcher_build_failed_old/
