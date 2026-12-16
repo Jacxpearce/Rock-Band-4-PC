@@ -1,0 +1,29 @@
+From ddf7faf2c9415bab6369890b5902ac3891684302 Mon Sep 17 00:00:00 2001
+From: RB4Recomp <rb4@local>
+Date: Tue, 15 Dec 2026 19:49:03 -0500
+Subject: [PATCH] rb4native: log the .mogg.dta and .moggsong reads (mixer crash
+ diagnostics)
+
+---
+ src/rb4native/host/lib_files.cpp | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+diff --git a/src/rb4native/host/lib_files.cpp b/src/rb4native/host/lib_files.cpp
+index d70cdbdd..a20efb1e 100644
+--- a/src/rb4native/host/lib_files.cpp
++++ b/src/rb4native/host/lib_files.cpp
+@@ -202,6 +202,11 @@ s32 Open(const char* guest_path, s32 flags, s32 mode) {
+         if (access == 0) {  // read only
+             DiscordNoteFile(host);
+             if (host.extension() == ".mogg") NoteMoggOpened(host);
++            // diagnostics: a song's audio description, read before its .mogg plays
++            if (const std::u8string name = host.filename().u8string();
++                name.ends_with(u8".mogg.dta") || name.ends_with(u8".moggsong")) {
++                Log("file: %s read", host.string().c_str());
++            }
+         }
+     }
+     std::lock_guard lock(g_mutex);
+-- 
+2.43.0
+

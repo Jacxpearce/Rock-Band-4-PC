@@ -1,0 +1,67 @@
+From 39da014902c64d7197478c6a3eef3a57ea0503d2 Mon Sep 17 00:00:00 2001
+From: RB4Recomp <rb4@local>
+Date: Tue, 15 Dec 2026 19:39:48 -0500
+Subject: [PATCH] rb4native: log the game's .mogg opens and their channels
+ (mixer crash diagnostics)
+
+---
+ src/rb4native/host/mogg_stems.cpp | 20 ++++++++++++++++++++
+ 1 file changed, 20 insertions(+)
+
+diff --git a/src/rb4native/host/mogg_stems.cpp b/src/rb4native/host/mogg_stems.cpp
+index c1284e75..1a399c58 100644
+--- a/src/rb4native/host/mogg_stems.cpp
++++ b/src/rb4native/host/mogg_stems.cpp
+@@ -405,8 +405,13 @@ std::shared_ptr<Song> OpenSong(const char* game_path, bool* stem_mogg) {
+     return song;
+ }
+ 
++// Diagnostics: the game's own .mogg readers, logged once their headers are read (a song's channels
++// against its .mogg.dta's when the mixer fails).
++std::map<void*, std::string> g_watched;
++
+ SYSV bool OpenFileHook(void* reader, const char* path, void* stream, bool a, bool b) {
+     const bool ok = g_open_file(reader, path, stream, a, b);
++    Log("mogg: %s opened%s", path ? path : "(null)", ok ? "" : " (failed)");
+     if (!ok) return ok;
+     bool stem_mogg = false;
+     if (auto song = OpenSong(path, &stem_mogg)) {
+@@ -416,6 +421,9 @@ SYSV bool OpenFileHook(void* reader, const char* path, void* stream, bool a, boo
+         // the game's own reader would read the text as Ogg: the song has no audio instead
+         Log("mogg stems: %s: its stems could not be opened; no audio", path);
+         return false;
++    } else {
++        std::lock_guard lock(g_mutex);
++        g_watched[reader] = path ? path : "";
+     }
+     return ok;
+ }
+@@ -492,6 +500,14 @@ SYSV void PollHook(void* reader) {
+         return;
+     }
+     g_poll(reader);
++    if (Field<s32>(reader, 0x2C) > 0 || Field<u8>(reader, 0x482)) {
++        std::lock_guard lock(g_mutex);
++        if (auto it = g_watched.find(reader); it != g_watched.end()) {
++            Log("mogg: %s: %d channels, %d Hz%s", it->second.c_str(), Field<s32>(reader, 0x2C),
++                Field<s32>(reader, 0x30), Field<u8>(reader, 0x482) ? " (failed)" : "");
++            g_watched.erase(it);
++        }
++    }
+ }
+ 
+ SYSV void DestroyHook(void* reader) {
+@@ -507,6 +523,10 @@ SYSV void DestroyHook(void* reader) {
+         std::lock_guard lock(song->mutex);
+         CloseSong(*song);
+     }
++    {
++        std::lock_guard lock(g_mutex);
++        g_watched.erase(reader);
++    }
+     g_destroy(reader);
+ }
+ 
+-- 
+2.43.0
+

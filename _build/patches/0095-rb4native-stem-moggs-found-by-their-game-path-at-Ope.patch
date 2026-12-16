@@ -1,0 +1,101 @@
+From aa50d2f2c09105b2c54a7f9e618858e16f1e6d32 Mon Sep 17 00:00:00 2001
+From: RB4Recomp <rb4@local>
+Date: Tue, 15 Dec 2026 19:15:18 -0500
+Subject: [PATCH] rb4native: stem moggs found by their game path at Open, not
+ only after the game read them
+
+---
+ src/rb4native/host/lib_files.cpp  |  5 ++++
+ src/rb4native/host/mogg_stems.cpp | 39 ++++++++++++++++++++++++-------
+ 2 files changed, 35 insertions(+), 9 deletions(-)
+
+diff --git a/src/rb4native/host/lib_files.cpp b/src/rb4native/host/lib_files.cpp
+index 149d0bde..d70cdbdd 100644
+--- a/src/rb4native/host/lib_files.cpp
++++ b/src/rb4native/host/lib_files.cpp
+@@ -475,6 +475,11 @@ SYSV s32 fcntl(s32 fd, s32 command, s64 argument) {
+ 
+ }  // namespace
+ 
++// mogg_stems.cpp: the host path of a guest path, empty when the runtime does not know it.
++fs::path GuestHostPath(const std::string& guest) {
++    return HostPath(guest);
++}
++
+ void RegisterFiles() {
+     RB4_REGISTER(libkernel, "1G3lF1Gg1k8", sceKernelOpen);
+     RB4_REGISTER(libkernel, "UK2Tl2DWUns", sceKernelClose);
+diff --git a/src/rb4native/host/mogg_stems.cpp b/src/rb4native/host/mogg_stems.cpp
+index f9eaa415..c1284e75 100644
+--- a/src/rb4native/host/mogg_stems.cpp
++++ b/src/rb4native/host/mogg_stems.cpp
+@@ -56,6 +56,8 @@ namespace fs = std::filesystem;
+ 
+ namespace rb4 {
+ 
++fs::path GuestHostPath(const std::string& guest);  // lib_files.cpp
++
+ // --- The seek table: byte for byte the one of a released mogg (For Whom the Bell Tolls, GHM) ---
+ 
+ constexpr s64 kMoggBufferSize = 20000; // samples between seek table entries
+@@ -344,19 +346,33 @@ std::string Lower(std::string text) {
+     return text;
+ }
+ 
++// The host file of the game's path of a .mogg ("addcont107:/songs/x/x.mogg" is the guest path
++// "/addcont107/songs/x/x.mogg"); else the last .mogg of that name opened (lib_files.cpp), as the
++// game may read the file only after Open has returned.
++fs::path MoggHostPath(const std::string& game_path) {
++    std::string guest = game_path;
++    if (const size_t colon = guest.find(":/"); colon != std::string::npos && guest[0] != '/') {
++        guest = "/" + guest.substr(0, colon) + guest.substr(colon + 1);
++    }
++    std::error_code ec;
++    if (fs::path host = GuestHostPath(guest); !host.empty() && fs::is_regular_file(host, ec)) return host;
++    const std::string name = Lower(game_path.substr(game_path.find_last_of("/\\:") + 1));
++    std::lock_guard lock(g_mutex);
++    if (auto it = g_opened.find(name); it != g_opened.end()) return it->second;
++    return {};
++}
++
+ // The song of a stem mogg the game just opened, or null when the .mogg is a real one.
+-std::shared_ptr<Song> OpenSong(const char* game_path) {
+-    std::string name = game_path ? game_path : "";
+-    name = Lower(name.substr(name.find_last_of("/\\:") + 1));
+-    fs::path host;
+-    {
+-        std::lock_guard lock(g_mutex);
+-        if (auto it = g_opened.find(name); it != g_opened.end()) host = it->second;
++std::shared_ptr<Song> OpenSong(const char* game_path, bool* stem_mogg) {
++    const fs::path host = MoggHostPath(game_path ? game_path : "");
++    if (host.empty()) {
++        Log("mogg stems: %s: no file found for it", game_path ? game_path : "(null)");
++        return nullptr;
+     }
+-    if (host.empty()) return nullptr;
+     std::ifstream in(host, std::ios::binary);
+     char magic[8] = {};
+     if (!in.read(magic, sizeof(magic)) || std::memcmp(magic, "STEMMOGG", 8) != 0) return nullptr;
++    *stem_mogg = true;
+     std::string line;
+     std::getline(in, line); // the rest of the first line
+     auto song = std::make_shared<Song>();
+@@ -392,9 +408,14 @@ std::shared_ptr<Song> OpenSong(const char* game_path) {
+ SYSV bool OpenFileHook(void* reader, const char* path, void* stream, bool a, bool b) {
+     const bool ok = g_open_file(reader, path, stream, a, b);
+     if (!ok) return ok;
+-    if (auto song = OpenSong(path)) {
++    bool stem_mogg = false;
++    if (auto song = OpenSong(path, &stem_mogg)) {
+         std::lock_guard lock(g_mutex);
+         g_songs[reader] = song;
++    } else if (stem_mogg) {
++        // the game's own reader would read the text as Ogg: the song has no audio instead
++        Log("mogg stems: %s: its stems could not be opened; no audio", path);
++        return false;
+     }
+     return ok;
+ }
+-- 
+2.43.0
+

@@ -1,0 +1,57 @@
+From ea29b76e3417bb3f90dae7c0376ff24874755aef Mon Sep 17 00:00:00 2001
+From: RB4Recomp <rb4@local>
+Date: Tue, 15 Dec 2026 20:00:50 -0500
+Subject: [PATCH] rb4native: the preview mixer's channel map kept within its
+ stream's channels (Lithium after Beetlebum crash)
+
+---
+ src/rb4native/host/mogg_stems.cpp | 26 ++++++++++++++++++++++++++
+ 1 file changed, 26 insertions(+)
+
+diff --git a/src/rb4native/host/mogg_stems.cpp b/src/rb4native/host/mogg_stems.cpp
+index 1a399c58..9bfd29d0 100644
+--- a/src/rb4native/host/mogg_stems.cpp
++++ b/src/rb4native/host/mogg_stems.cpp
+@@ -530,6 +530,29 @@ SYSV void DestroyHook(void* reader) {
+     g_destroy(reader);
+ }
+ 
++// The preview mixer's fades (cf550: this, out): each of its channel map's entries (+0x1E4, +0x1E0 of
++// them) indexes its stream's (+0xC0) channels (+0x58..+0x60). A map made for a song of more channels
++// than the stream has (seen: Beetlebum's 12 on Lithium's 10) read past them and crashed (d00bf); such
++// an entry now points at the stream's last channel instead.
++using FaderFn = SYSV void (*)(void*, void*);
++FaderFn g_fader;
++
++SYSV void FaderHook(void* self, void* out) {
++    void* stream = Field<void*>(self, 0xC0);
++    const s32 count = Field<s32>(self, 0x1E0);
++    if (stream && count > 0 && count <= 32) {
++        const s64 channels = (Field<u8*>(stream, 0x60) - Field<u8*>(stream, 0x58)) / 8;
++        auto* map = static_cast<s8*>(self) + 0x1E4;
++        for (s32 i = 0; channels > 0 && i < count; ++i) {
++            if (map[i] >= 0 && map[i] < channels) continue;
++            Log("mogg: the preview's channel %d is %d of a stream of %lld: now %lld", i, map[i],
++                static_cast<long long>(channels), static_cast<long long>(channels - 1));
++            map[i] = static_cast<s8>(channels - 1);
++        }
++    }
++    g_fader(self, out);
++}
++
+ // Stubs and trampolines: executable memory within reach of a rel32 jump from the game.
+ u8* AllocateNear(size_t size, uintptr_t near_address) {
+     static u8* block = nullptr;
+@@ -587,6 +610,9 @@ void InstallMoggStems(u64 base) {
+                     Hook(0xD1460, "VorbisReader::~VorbisReader", &DestroyHook, &g_destroy) &&
+                     Hook(0xD15D0, "VorbisReader::Poll", &PollHook, &g_poll) &&
+                     Hook(0xD1220, "VorbisReader::Open", &OpenFileHook, &g_open_file);
++    if (!Hook(0xCF550, "the preview's fades", &FaderHook, &g_fader)) {
++        Log("mogg: the preview's channel check is not in");
++    }
+     Log("mogg stems: %s", ok ? "on (songs can play Ogg stems listed in a STEMMOGG .mogg)"
+                              : "not all hooks are in: stem moggs will not play");
+ }
+-- 
+2.43.0
+

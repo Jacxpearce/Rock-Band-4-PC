@@ -331,6 +331,14 @@ std::string ErrorFromLog(const fs::path& log) {
       text += (text.empty() ? "" : " ") + lines[i];
     }
   }
+  // ForgeTool (.NET): "Unhandled Exception: System.SomeException: its message", then its stack ("   at ...").
+  for (size_t i = 0; text.empty() && i < lines.size(); ++i) {
+    if (lines[i].rfind("Unhandled Exception:", 0) != 0) continue;
+    text = Trim(lines[i].substr(std::strlen("Unhandled Exception:")));
+    if (const size_t colon = text.find(": "); colon != std::string::npos && text.rfind("System.", 0) == 0) {
+      text = text.substr(colon + 2);  // the message, without its type
+    }
+  }
   if (text.empty()) {
     text = lines.back();
   }
