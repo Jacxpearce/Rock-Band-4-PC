@@ -587,11 +587,19 @@ class App {
   // "Change Song Sources": the add-ons (installed, and of the player's own folder) with a box each; the source typed
   // is written into the songs of those ticked (SetAddOnOrigin; an installed one moves into the source's folder).
   void DlcSourcesDialog();
+  struct SongChoice {
+    std::string name;            // "Title - Artist", UTF-8
+    std::filesystem::path data;  // its .songdta_ps4
+    bool ticked = false;
+  };
   struct SourceChoice {
     std::string name;            // as the list shows it, UTF-8
     std::filesystem::path path;  // the add-on's folder
     std::string installed;       // an installed add-on's folder name (ChangeSongOrigin); empty: the player's folder's
-    bool ticked = false;
+    bool ticked = false;         // the whole folder
+    bool expanded = false;       // its songs shown, a box each
+    bool songs_read = false;
+    std::vector<SongChoice> songs;
   };
   bool dlc_sources_dialog_ = false;  // shown
   bool dlc_sources_opened_ = false;

@@ -1,0 +1,26 @@
+From 29951e06c431272992ef17754a980e926c5fe370 Mon Sep 17 00:00:00 2001
+From: RB4Recomp <rb4@local>
+Date: Wed, 16 Dec 2026 14:07:13 -0500
+Subject: [PATCH] rb4native: source bh2 (Band Hero 2)
+
+---
+ src/rb4native/host/song_sources.cpp | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/src/rb4native/host/song_sources.cpp b/src/rb4native/host/song_sources.cpp
+index cfd2994a..9c033a55 100644
+--- a/src/rb4native/host/song_sources.cpp
++++ b/src/rb4native/host/song_sources.cpp
+@@ -143,7 +143,8 @@ const std::map<std::string, std::string>& PortedSources() {
+         {"rb3_dlc", "Rock Band 3 DLC"},
+         {"rb4_dlc", "Rock Band 4 DLC"},
+         {"ugc_lost", "Lost Rock Band Releases"},
+-        {"bh", "Band Hero"}};
++        {"bh", "Band Hero"},
++        {"bh2", "Band Hero 2"}};
+     return kPorted;
+ }
+ 
+-- 
+2.43.0
+

@@ -4599,12 +4599,14 @@ Texts ForPs4(Texts t) {
   t.clone_hero_sources_empty = "Choose your Clone Hero folder first.";
   t.dlc_change_sources = "Change Song Sources";
   t.dlc_change_sources_text =
-      "Tick the add-ons whose songs should go under another source, and type it. A name the game knows (Guitar Hero "
-      "III, Rock Band 3 DLC...) is its own source. The game shows the change the next time it starts.";
+      "Tick a folder to change all of its songs, or open it (Songs) to tick its songs one by one, and type the source. "
+      "A name the game knows (Guitar Hero III, Rock Band 3 DLC...) is its own source. The game shows the change the next "
+      "time it starts.";
+  t.dlc_change_sources_songs = "Songs";
   t.dlc_change_sources_hint = "Source";
   t.dlc_change_sources_apply = "Change";
-  t.dlc_change_sources_done = "The songs of %d add-ons are now under %s.";
-  t.dlc_change_sources_failed = "The songs of %d add-ons are now under %s; %d could not be changed.";
+  t.dlc_change_sources_done = "%d folders and %d songs are now under %s.";
+  t.dlc_change_sources_failed = "%d folders and %d songs are now under %s; %d could not be changed.";
   t.dlc_clone_hero_note =
       "You no longer need to convert Clone Hero songs: choose your Clone Hero folder above and they are added to the "
       "game for you.";

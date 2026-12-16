@@ -367,8 +367,9 @@ struct Texts {
   const char* dlc_change_sources_text;
   const char* dlc_change_sources_hint;
   const char* dlc_change_sources_apply;
-  const char* dlc_change_sources_done;    // %d add-ons, %s the source
-  const char* dlc_change_sources_failed;  // %d add-ons, %s the source, %d not changed
+  const char* dlc_change_sources_songs;   // a folder's button that shows its songs
+  const char* dlc_change_sources_done;    // %d folders, %d songs, %s the source
+  const char* dlc_change_sources_failed;  // %d folders, %d songs, %s the source, %d not changed
   const char* clone_hero_none;
   const char* clone_hero_reading;
   const char* clone_hero_making;    // %d of %d, the song's name

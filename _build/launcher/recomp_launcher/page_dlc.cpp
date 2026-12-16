@@ -10,6 +10,8 @@
 #endif
 
 #include <algorithm>
+#include <cstring>
+#include <fstream>
 #include <cstdio>
 #include <cwchar>
 #include <map>
@@ -909,27 +911,80 @@ void App::DlcSourcesDialog() {
     const ImVec2 list = ImGui::GetCursorScreenPos();
     float row_y = list.y;
     size_t ticked = 0;
-    for (size_t i = 0; i < source_choices_.size(); ++i) {
-      SourceChoice& choice = source_choices_[i];
-      ImGui::PushID(int(i));
-      const ImRect row(ImVec2(list.x, row_y), ImVec2(list.x + inner_width, row_y + Px(40.0f)));
-      ItemState item = Item("##choice", row);
-      if (item.pressed) choice.ticked = !choice.ticked;
+    constexpr Type kSong{Font::kRegular, 14};
+    // A row with a box: its item (A, or a click, ticks it); true when pressed.
+    auto box_row = [&](const char* id, const ImRect& row, float indent, bool on, const Type& type,
+                       const std::string& name) {
+      ItemState item = Item(id, row);
       if (item.focused) FocusRow(row, 8.0f);
       if (item.hovered) FillRect(row, Hex(0xFFFFFF, 10), 8.0f);
-      const ImRect box(ImVec2(row.Min.x + Px(8.0f), row.GetCenter().y - Px(10.0f)),
-                       ImVec2(row.Min.x + Px(28.0f), row.GetCenter().y + Px(10.0f)));
-      if (choice.ticked) {
+      const ImRect box(ImVec2(row.Min.x + indent + Px(8.0f), row.GetCenter().y - Px(10.0f)),
+                       ImVec2(row.Min.x + indent + Px(28.0f), row.GetCenter().y + Px(10.0f)));
+      if (on) {
         FillRect(box, col::kAccent, 5.0f);
         DrawIcon(Icon::kCheck, ImVec2(box.Min.x + Px(2.0f), box.Min.y + Px(2.0f)), 16.0f, col::kText, 2.2f);
       } else {
         StrokeRect(box, col::kTextDim, 5.0f, 1.5f);
       }
-      DrawLabel(kName, ImVec2(box.Max.x + Px(12.0f), row.GetCenter().y - LineHeight(kName) * 0.5f), col::kText,
-                Ellipsize(kName, choice.name, row.Max.x - box.Max.x - Px(20.0f)));
+      DrawLabel(type, ImVec2(box.Max.x + Px(12.0f), row.GetCenter().y - LineHeight(type) * 0.5f), col::kText,
+                Ellipsize(type, name, row.Max.x - box.Max.x - Px(20.0f)));
+      return item.pressed;
+    };
+    ButtonSpec songs_spec{ButtonKind::kGhost, Type{Font::kSemiBold, 13}, 28, 12, 8};
+    const float songs_width = ButtonWidth(songs_spec, t_.dlc_change_sources_songs);
+    for (size_t i = 0; i < source_choices_.size(); ++i) {
+      SourceChoice& choice = source_choices_[i];
+      ImGui::PushID(int(i));
+      // The folder: its box (all of its songs), and Songs at its right (its songs, a box each).
+      const ImRect row(ImVec2(list.x, row_y), ImVec2(list.x + inner_width - songs_width - Px(8.0f), row_y + Px(40.0f)));
+      if (box_row("##choice", row, 0.0f, choice.ticked, kName, choice.name)) {
+        choice.ticked = !choice.ticked;
+        for (SongChoice& song : choice.songs) song.ticked = choice.ticked;
+      }
+      if (Button("##songs", ImVec2(row.Max.x + Px(8.0f), row.GetCenter().y - Px(14.0f)), songs_spec,
+                 t_.dlc_change_sources_songs)) {
+        choice.expanded = !choice.expanded;
+        if (choice.expanded && !choice.songs_read) {
+          // Each song's title and artist from its .songdta_ps4 (at 0x24 and 0x124, 256 bytes each).
+          std::error_code ec;
+          for (std::filesystem::directory_iterator dir(choice.path / "songs", ec), end; !ec && dir != end;
+               dir.increment(ec)) {
+            std::error_code inner;
+            for (std::filesystem::directory_iterator file(dir->path(), inner), fend; !inner && file != fend;
+                 file.increment(inner)) {
+              if (file->path().extension() != ".songdta_ps4") continue;
+              char data[0x224] = {};
+              std::ifstream in(file->path(), std::ios::binary);
+              in.read(data, sizeof(data));
+              std::string title(data + 0x24, strnlen(data + 0x24, 256));
+              const std::string artist(data + 0x124, strnlen(data + 0x124, 256));
+              if (title.empty()) title = Utf8(dir->path().filename().wstring());
+              choice.songs.push_back({artist.empty() ? title : title + " - " + artist, file->path(), choice.ticked});
+            }
+          }
+          std::sort(choice.songs.begin(), choice.songs.end(),
+                    [](const SongChoice& a, const SongChoice& b) { return a.name < b.name; });
+          choice.songs_read = true;
+        }
+      }
+      row_y = row.Max.y;
+      if (choice.expanded) {
+        for (size_t k = 0; k < choice.songs.size(); ++k) {
+          SongChoice& song = choice.songs[k];
+          ImGui::PushID(int(k));
+          const ImRect song_row(ImVec2(list.x, row_y), ImVec2(list.x + inner_width, row_y + Px(34.0f)));
+          if (box_row("##song", song_row, Px(32.0f), song.ticked, kSong, song.name)) {
+            song.ticked = !song.ticked;
+            choice.ticked = std::all_of(choice.songs.begin(), choice.songs.end(),
+                                        [](const SongChoice& s) { return s.ticked; });
+          }
+          ticked += !choice.ticked && song.ticked ? 1 : 0;
+          ImGui::PopID();
+          row_y = song_row.Max.y;
+        }
+      }
       ticked += choice.ticked ? 1 : 0;
       ImGui::PopID();
-      row_y = row.Max.y;
     }
     ImGui::SetCursorScreenPos(list);
     ImGui::Dummy(ImVec2(inner_width, row_y - list.y + Px(4.0f)));
@@ -954,17 +1009,28 @@ void App::DlcSourcesDialog() {
       Footer(ImRect(ImVec2(origin.x, origin.y + size.y - footer_height), ImVec2(origin.x + size.x, origin.y + size.y)), hints);
     }
     if (apply) {
+      // Whole folders, and the songs ticked one by one in the others.
       std::vector<SourceChoice> chosen;
+      std::vector<std::filesystem::path> songs;
       for (const SourceChoice& choice : source_choices_) {
         if (choice.ticked) chosen.push_back(choice);
+        for (const SongChoice& song : choice.songs) {
+          if (!choice.ticked && song.ticked) songs.push_back(song.data);
+        }
       }
-      Log("DLC: %d add-ons to the source %s (%s)", int(chosen.size()), code.c_str(), shown.c_str());
+      Log("DLC: %d add-ons and %d songs to the source %s (%s)", int(chosen.size()), int(songs.size()), code.c_str(),
+          shown.c_str());
       source_applied_note_.clear();
-      source_applying_ = std::async(std::launch::async, [exe_dir = exe_dir_, chosen, code = code, shown = shown,
+      source_applying_ = std::async(std::launch::async, [exe_dir = exe_dir_, chosen, songs, code = code, shown = shown,
                                                          done = std::string(t_.dlc_change_sources_done),
                                                          failed = std::string(t_.dlc_change_sources_failed)] {
         SaveSourceName(exe_dir, code, shown);
-        int changed = 0, not_changed = 0;
+        int changed = 0, songs_changed = 0, not_changed = 0;
+        for (const std::filesystem::path& data : songs) {
+          const bool ok = SetSongDataOrigin(data, code);
+          (ok ? songs_changed : not_changed) += 1;
+          if (!ok) Log("DLC: %s: its source could not be changed", Utf8(data.wstring()).c_str());
+        }
         for (const SourceChoice& choice : chosen) {
           // An installed add-on moves into the source's folder too; one of the player's own folder stays where it is.
           const bool ok = choice.installed.empty() ? SetAddOnOrigin(choice.path, code) > 0
@@ -974,9 +1040,9 @@ void App::DlcSourcesDialog() {
         }
         char note[512];
         if (not_changed == 0) {
-          std::snprintf(note, sizeof(note), done.c_str(), changed, shown.c_str());
+          std::snprintf(note, sizeof(note), done.c_str(), changed, songs_changed, shown.c_str());
         } else {
-          std::snprintf(note, sizeof(note), failed.c_str(), changed, shown.c_str(), not_changed);
+          std::snprintf(note, sizeof(note), failed.c_str(), changed, songs_changed, shown.c_str(), not_changed);
         }
         return std::string(note);
       });

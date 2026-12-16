@@ -61,6 +61,8 @@ bool ChangeSongOrigin(const std::filesystem::path& exe_dir, const std::string& f
 // The same for any add-on folder, where it is (one of the player's own folder too): its songs' game_origin written
 // (at most 17 characters); how many songs, -1 when one could not be.
 int SetAddOnOrigin(const std::filesystem::path& addon, const std::string& origin);
+// One song's: its .songdta_ps4's game_origin written; false when it could not be.
+bool SetSongDataOrigin(const std::filesystem::path& data, const std::string& origin);
 
 // Where the packages go: <DLC folder>\RB3-Blitz Conversions.
 inline std::filesystem::path ConversionsFolder(const std::filesystem::path& dlc_folder) {

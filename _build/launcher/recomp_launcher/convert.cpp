@@ -635,6 +635,7 @@ constexpr KnownSourceName kKnownSources[] = {
     {"rbvr", "Rock Band VR"},
     {"rbn", "Rock Band Network"},
     {"ugc_lost", "Lost Rock Band Releases"},
+    {"bh2", "Band Hero 2"},
     {"rb1_dlc", "Rock Band 1 & 2 DLC"},
     {"rb3_dlc", "Rock Band 3 DLC"},
     {"rb4_dlc", "Rock Band 4 DLC"},
@@ -643,6 +644,7 @@ constexpr KnownSourceName kKnownSources[] = {
     {"rb3", "Rock Band 3"},
     {"lego", "LEGO Rock Band"},
     {"greenday", "Green Day: Rock Band"},
+    {"bh2", "Band Hero 2"},
 };
 
 std::string LowerAscii(std::string text) {
@@ -775,6 +777,17 @@ fs::path SourceFolderName(const std::string& name) {
 
 }  // namespace
 
+bool SetSongDataOrigin(const fs::path& path, const std::string& origin) {
+  if (origin.empty() || origin.size() > 17) return false;
+  std::error_code ec;
+  if (fs::file_size(path, ec) < 28 || ec) return false;
+  std::fstream data(path, std::ios::in | std::ios::out | std::ios::binary);
+  char field[18] = {};
+  std::memcpy(field, origin.data(), origin.size());
+  data.seekp(10);
+  return bool(data.write(field, sizeof(field)));
+}
+
 int SetAddOnOrigin(const fs::path& addon, const std::string& origin) {
   if (origin.empty() || origin.size() > 17) return -1;
   std::error_code ec;
@@ -784,13 +797,7 @@ int SetAddOnOrigin(const fs::path& addon, const std::string& origin) {
     std::error_code inner;
     for (fs::directory_iterator file(song->path(), inner), fend; !inner && file != fend; file.increment(inner)) {
       if (Lower(Utf8Of(file->path().extension())) != ".songdta_ps4") continue;
-      std::error_code size_ec;
-      if (fs::file_size(file->path(), size_ec) < 28 || size_ec) return -1;
-      std::fstream data(file->path(), std::ios::in | std::ios::out | std::ios::binary);
-      char field[18] = {};
-      std::memcpy(field, origin.data(), origin.size());
-      data.seekp(10);
-      if (!data.write(field, sizeof(field))) return -1;
+      if (!SetSongDataOrigin(file->path(), origin)) return -1;
       ++written;
     }
   }
