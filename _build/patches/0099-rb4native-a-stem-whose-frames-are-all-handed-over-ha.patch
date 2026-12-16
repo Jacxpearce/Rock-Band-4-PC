@@ -1,0 +1,82 @@
+From d58af84d714c93abb3b28d892d3dffe3c4d369c1 Mon Sep 17 00:00:00 2001
+From: RB4Recomp <rb4@local>
+Date: Tue, 15 Dec 2026 21:11:19 -0500
+Subject: [PATCH] rb4native: a stem whose frames are all handed over has ended;
+ song end and stalls logged
+
+---
+ src/rb4native/host/mogg_stems.cpp | 21 +++++++++++++++++++--
+ 1 file changed, 19 insertions(+), 2 deletions(-)
+
+diff --git a/src/rb4native/host/mogg_stems.cpp b/src/rb4native/host/mogg_stems.cpp
+index 9bfd29d0..d58bc106 100644
+--- a/src/rb4native/host/mogg_stems.cpp
++++ b/src/rb4native/host/mogg_stems.cpp
+@@ -192,13 +192,15 @@ struct Stem {
+     s64 frames = 0;
+     std::vector<std::vector<float>> queued; // per channel
+     size_t start = 0;                       // frames of `queued` already passed on
++    s64 decoded = 0;                        // frames the game's reader has handed over (Queue)
+ 
+     size_t Available() const {
+         return queued.empty() ? 0 : queued[0].size() - start;
+     }
+     bool Done() const {
+         if (decoder) return decoder->ended;
+-        return Field<u8>(reader, 0x49) != 0 || Field<u8>(reader, 0x482) != 0;
++        // all of the file's frames handed over: ended, whether or not the reader says so yet
++        return Field<u8>(reader, 0x49) != 0 || Field<u8>(reader, 0x482) != 0 || (frames > 0 && decoded >= frames);
+     }
+     // Drops the frames already passed on.
+     void Compact() {
+@@ -216,6 +218,7 @@ struct Song {
+     s32 channels = 0, rate = 0;
+     s64 frames = 0, position = 0;
+     bool info_sent = false;
++    int stalled = 0; // polls in a row with a stem not ended and nothing from it (logged at 500)
+     std::vector<std::vector<float>> out; // per channel, kChunk frames
+ };
+ 
+@@ -252,6 +255,7 @@ s32 Queue(Stem& stem, float** pcm, s32 frames) {
+     for (s32 c = 0; c < stem.channels; ++c) {
+         stem.queued[c].insert(stem.queued[c].end(), pcm[c], pcm[c] + taken);
+     }
++    stem.decoded += taken;
+     return taken;
+ }
+ 
+@@ -443,6 +447,7 @@ void PollSong(void* reader, Song& song) {
+         for (auto& stem : song.stems) {
+             for (auto& channel : stem->queued) channel.clear();
+             stem->start = 0;
++            stem->decoded = seek;
+             if (stem->decoder) {
+                 stem->decoder->Seek(seek);
+             } else {
+@@ -471,10 +476,22 @@ void PollSong(void* reader, Song& song) {
+             if (!stem->Done()) frames = std::min(frames, stem->Available());
+         }
+         if (all_done) {
++            Log("mogg stems: the song ended at %lld of %lld samples", static_cast<long long>(song.position),
++                static_cast<long long>(song.frames));
+             Field<u8>(reader, 0x49) = 1;
+             return;
+         }
+-        if (frames == 0) return; // a stem is still reading
++        if (frames == 0) { // a stem is still reading
++            if (++song.stalled == 500) {
++                for (size_t i = 0; i < song.stems.size(); ++i) {
++                    Log("mogg stems: stalled at %lld of %lld samples: stem %zu %s, %zu queued",
++                        static_cast<long long>(song.position), static_cast<long long>(song.frames), i,
++                        song.stems[i]->Done() ? "ended" : "reading", song.stems[i]->Available());
++                }
++            }
++            return;
++        }
++        song.stalled = 0;
+         size_t c = 0;
+         for (auto& stem : song.stems) {
+             const size_t have = std::min(frames, stem->Available());
+-- 
+2.43.0
+

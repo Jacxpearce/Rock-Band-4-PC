@@ -1,0 +1,42 @@
+From a58da3ab62d3f5510c948bdc1af261d12139adb3 Mon Sep 17 00:00:00 2001
+From: RB4Recomp <rb4@local>
+Date: Tue, 15 Dec 2026 21:20:49 -0500
+Subject: [PATCH] rb4native: Rock Band 1 & 2, 3 and 4 DLC as their own sources;
+ rbn with legacy_rbn
+
+---
+ src/rb4native/host/song_sources.cpp | 11 +++++++----
+ 1 file changed, 7 insertions(+), 4 deletions(-)
+
+diff --git a/src/rb4native/host/song_sources.cpp b/src/rb4native/host/song_sources.cpp
+index 1186c808..10135ce3 100644
+--- a/src/rb4native/host/song_sources.cpp
++++ b/src/rb4native/host/song_sources.cpp
+@@ -125,7 +125,9 @@ const std::map<std::string, std::string>& PortedSources() {
+         {"ghwt", "Guitar Hero World Tour"},
+         {"ghwtdlc", "Guitar Hero World Tour DLC"},
+         {"rbvr", "Rock Band VR"},
+-        {"rbn", "Rock Band Network"},
++        {"rb1_dlc", "Rock Band 1 & 2 DLC"},
++        {"rb3_dlc", "Rock Band 3 DLC"},
++        {"rb4_dlc", "Rock Band 4 DLC"},
+         {"ugc_lost", "Lost Rock Band Releases"},
+         {"bh", "Band Hero"}};
+     return kPorted;
+@@ -308,9 +310,10 @@ u64 EmptySymbol() {
+ // The game's numbers for the origins it knows (its loader's strcmps, in the same order).
+ int KnownNumber(const char* origin) {
+     static const std::pair<const char*, int> kKnown[] = {
+-        {"rb4", 2},  {"rb4_rivals", 1}, {"rb1_dlc", 0}, {"rb3_dlc", 0}, {"rb4_dlc", 0},
+-        {"rb1", 5},  {"rb2", 4},        {"rb3", 3},     {"lego", 6},    {"greenday", 7},
+-        {"legacy_rbn", 8}};
++        {"rb4", 2},  {"rb4_rivals", 1}, {"rb1", 5},     {"rb2", 4},     {"rb3", 3},
++        {"lego", 6}, {"greenday", 7},   {"legacy_rbn", 8}, {"rbn", 8}};
++    // rb1_dlc, rb3_dlc and rb4_dlc, the game's "Other Downloaded Songs" (0), are sources of their
++    // own (PortedSources).
+     for (const auto& [code, number] : kKnown) {
+         if (std::strcmp(origin, code) == 0) return number;
+     }
+-- 
+2.43.0
+

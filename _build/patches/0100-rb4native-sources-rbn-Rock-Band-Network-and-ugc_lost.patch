@@ -1,0 +1,26 @@
+From c2f3740e1455afd57bab006c4f73238d28f25468 Mon Sep 17 00:00:00 2001
+From: RB4Recomp <rb4@local>
+Date: Tue, 15 Dec 2026 21:17:17 -0500
+Subject: [PATCH] rb4native: sources rbn (Rock Band Network) and ugc_lost (Lost
+ Rock Band Releases)
+
+---
+ src/rb4native/host/song_sources.cpp | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/src/rb4native/host/song_sources.cpp b/src/rb4native/host/song_sources.cpp
+index 33859868..1186c808 100644
+--- a/src/rb4native/host/song_sources.cpp
++++ b/src/rb4native/host/song_sources.cpp
+@@ -125,6 +125,8 @@ const std::map<std::string, std::string>& PortedSources() {
+         {"ghwt", "Guitar Hero World Tour"},
+         {"ghwtdlc", "Guitar Hero World Tour DLC"},
+         {"rbvr", "Rock Band VR"},
++        {"rbn", "Rock Band Network"},
++        {"ugc_lost", "Lost Rock Band Releases"},
+         {"bh", "Band Hero"}};
+     return kPorted;
+ }
+-- 
+2.43.0
+
