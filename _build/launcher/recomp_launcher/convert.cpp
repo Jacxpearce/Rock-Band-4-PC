@@ -281,6 +281,19 @@ bool AddRb3Target(const fs::path& yaml, std::string& error, const char* magma = 
   return true;
 }
 
+// The rb3 target's magma (AddRb3Target's "require") set to another value; false when the song.yml has no such line.
+bool SetMagma(const fs::path& yaml, const char* magma) {
+  std::ifstream in(yaml, std::ios::binary);
+  std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+  in.close();
+  const std::string line = "    magma: require";
+  const size_t at = text.find(line);
+  if (at == std::string::npos) return false;
+  text.replace(at, line.size(), std::string("    magma: ") + magma);
+  std::ofstream out(yaml, std::ios::binary | std::ios::trunc);
+  return bool(out << text);
+}
+
 // Onyx's Rock Band 3 package is a "CON" of saved-game content (type 1), as Magma's are; the game reads only
 // downloadable content (type 2) from the DLC folder (the SDK's content_packages.txt, as the DLC page lists them), so
 // the package's header says so. Its signature is not checked by the game here (nor by Xenia).
@@ -927,16 +940,28 @@ void Conversion::RunForgeTool(fs::path forgetool, fs::path work, fs::path output
           code = 1;
           error = "Onyx made no project of it";
         }
-        if (code == 0 && !AddRb3Target(project / "song.yml", error, "false")) code = 1;
+        if (code == 0 && !AddRb3Target(project / "song.yml", error, "require")) code = 1;
       }
       package = folder / "song_rb3con";
       if (code == 0 && !cancel_) {
         SetSong(i, SongState::kBuilding);
-        code = RunOnyx(onyx, {project / "song.yml", package}, {"build", "@0", "--target", "rb3", "--to", "@1"},
-                       onyx_log, cancel_, error);
-        if (code == 0 && !fs::is_regular_file(package, ec)) {
-          code = 1;
-          error = "Onyx made no package";
+        auto build = [&] {
+          int built = RunOnyx(onyx, {project / "song.yml", package}, {"build", "@0", "--target", "rb3", "--to", "@1"},
+                              onyx_log, cancel_, error);
+          if (built == 0 && !fs::is_regular_file(package, ec)) {
+            built = 1;
+            error = "Onyx made no package";
+          }
+          return built;
+        };
+        // Magma (Harmonix's song compiler) checks the song as Onyx builds it; a song it fails is built again with
+        // Magma optional (magma: try), Onyx making what Magma would not.
+        code = build();
+        if (code != 0 && !cancel_ && SetMagma(project / "song.yml", "try")) {
+          Log("convert: %s: Onyx failed with Magma (%s); again with Magma optional", source.Label().c_str(),
+              (error.empty() ? ErrorFromLog(onyx_log) : error).c_str());
+          error.clear();
+          code = build();
         }
       }
       if (code != 0 && !cancel_) {
