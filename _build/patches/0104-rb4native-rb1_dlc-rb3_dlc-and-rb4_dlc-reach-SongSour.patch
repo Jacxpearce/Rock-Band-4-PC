@@ -1,0 +1,39 @@
+From 98c8624ee64f836cc4d4894981a6688d977a2536 Mon Sep 17 00:00:00 2001
+From: RB4Recomp <rb4@local>
+Date: Wed, 16 Dec 2026 11:08:42 -0500
+Subject: [PATCH] rb4native: rb1_dlc, rb3_dlc and rb4_dlc reach
+ SongSourceNumber (the game checked them itself before it)
+
+---
+ src/rb4native/host/song_sources.cpp | 15 +++++++++++++++
+ 1 file changed, 15 insertions(+)
+
+diff --git a/src/rb4native/host/song_sources.cpp b/src/rb4native/host/song_sources.cpp
+index 14cb047e..fc9464df 100644
+--- a/src/rb4native/host/song_sources.cpp
++++ b/src/rb4native/host/song_sources.cpp
+@@ -469,6 +469,21 @@ void PatchSongSources() {
+         std::memcpy(p + 13, tail, sizeof(tail));
+         p[19] = static_cast<unsigned char>(kLoaderContinue - (kLoaderAt + 20));
+     }
++    // The origins the game checks itself after rb4 and rb4_rivals (c6f94f: rb1_dlc, rb3_dlc and rb4_dlc as its
++    // "Other Downloaded Songs", then rb1, rb2, rb3, lego, greenday): a jump past them to the loader above, whose
++    // SongSourceNumber knows them all (KnownNumber) and gives the DLC their sources of their own.
++    {
++        constexpr u64 kKnownChecksAt = 0xC6F94F;
++        static const unsigned char kKnownChecks[] = {0x48, 0x89, 0xDF, 0x48, 0x8D, 0x35, 0xC1, 0x50, 0x69, 0x00};
++        unsigned char* p = at(kKnownChecksAt);
++        if (std::memcmp(p, kKnownChecks, sizeof(kKnownChecks)) == 0) {
++            const s32 rel = s32(kLoaderAt - (kKnownChecksAt + 5));
++            p[0] = 0xE9;
++            std::memcpy(p + 1, &rel, 4);
++        } else {
++            Log("song sources: the game's own origin checks are not as 2.21 has them; DLC stays Other Downloaded Songs");
++        }
++    }
+     // The filter: mov edi, r12d; mov rax, SongSourceToken; call rax; mov rbx, rax.
+     {
+         unsigned char* p = at(kFilterAt);
+-- 
+2.43.0
+

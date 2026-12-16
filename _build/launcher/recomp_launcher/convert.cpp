@@ -901,9 +901,20 @@ void Conversion::RunForgeTool(fs::path forgetool, fs::path work, fs::path output
         code = 1;
         error = "Onyx is not next to the launcher (its onyx folder)";
       }
+      // Onyx (a Haskell program) prints the song's path through its console's code page and stops at a character
+      // outside it ("Pink Floyd - Brain Damage／Eclipse": commitBuffer: invalid argument): such a song is read from a
+      // copy under a plain name in its work folder.
+      fs::path input = source.path;
+      const std::string path_text = Utf8Of(source.path);
+      if (std::any_of(path_text.begin(), path_text.end(), [](char c) { return static_cast<unsigned char>(c) >= 0x80; })) {
+        fs::path copy = folder / "song";
+        if (!fs::is_directory(source.path, ec)) copy += source.path.extension();
+        fs::copy(source.path, copy, fs::copy_options::recursive, ec);
+        if (!ec) input = copy;
+      }
       if (code == 0) {
         SetSong(i, SongState::kImporting);
-        code = RunOnyx(onyx, {source.path, project}, {"import", "@0", "--to", "@1"}, onyx_log, cancel_, error);
+        code = RunOnyx(onyx, {input, project}, {"import", "@0", "--to", "@1"}, onyx_log, cancel_, error);
         if (code == 0 && !fs::is_regular_file(project / "song.yml", ec)) {
           code = 1;
           error = "Onyx made no project of it";
