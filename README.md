@@ -11,7 +11,7 @@
   <a href="https://github.com/Jacxpearce/Rock-Band-4-PC/issues"><img src="https://img.shields.io/github/issues/Jacxpearce/Rock-Band-4-PC?label=issues" alt="Issues"></a>
 </p>
 
-**Latest version: 0.5.9**
+**Latest version: 0.6.0**
 
 > [!IMPORTANT]
 > **The game is not included.** This project and its releases contain no game code, data, art or keys. You need your
@@ -69,11 +69,23 @@ game, add-ons, saves and settings. Turn on beta versions there to get pre-releas
 
 - **Your add-ons, on or off:** official DLC, add-on packs and converted songs are listed on the DLC tab, each one
   turned on or off or removed. Install `.pkg` add-ons straight from the tab.
-- **Convert customs:** Clone Hero songs (folders or `.sng`) and Rock Band 3 customs (`rb3con`) become Rock Band 4
-  songs, installed straight into the game, with their preview audio.
-- **Song sources in the song list:** converted songs keep their source (Customs, or one you type), and ported
-  community songs get their game's name: Guitar Hero I–III, World Tour, 5, Warriors of Rock, Metallica, Van Halen,
-  Aerosmith, Smash Hits, Rocks the 80s, Band Hero, Rock Band VR and their DLC. Each source gets its own folder.
+- **Your Clone Hero library, in the game:** choose your Clone Hero folder once and its songs (folders or `.sng`) are
+  added to the game for you. New or changed songs are added the next time the launcher starts, and songs you delete
+  are removed. The first time takes a while for big libraries, since each song's audio is converted.
+- **Convert customs:** Clone Hero songs, and Rock Band 3 and Rock Band 2 packages (`rb3con`, `rb2con`), become Rock
+  Band 4 songs, installed straight into the game. Clone Hero songs go through
+  [Onyx](https://github.com/mtolly/onyx) (included) and then ForgeTool; packages go straight to ForgeTool.
+- **A band that plays along:** converted songs get their characters' idle and playing moods, their camera cuts and
+  the singer's lip-sync, from the package or, for Clone Hero songs, made by Onyx.
+- **Song sources in the song list:** each song is listed under where it comes from, and the source filter is in
+  alphabetical order:
+  - official DLC as **Rock Band 1 & 2 DLC**, **Rock Band 3 DLC** and **Rock Band 4 DLC**
+  - ported community songs under their game: Guitar Hero I–III, World Tour, 5, Warriors of Rock, Metallica, Van
+    Halen, Aerosmith, Smash Hits, Rocks the 80s, Band Hero, Rock Band VR and their DLC
+  - **Rock Band Network**, **Lost Rock Band Releases** and **Fortnite Festival**
+  - the songs of a custom pack under the pack's name
+  - converted songs under the source you choose, Clone Hero songs under **Clone Hero** or a source you set for each
+    of your library's folders
 
 **🧑‍🎤 It plays as anyone**
 
@@ -95,7 +107,7 @@ game, add-ons, saves and settings. Turn on beta versions there to get pre-releas
 | Tab | What it does |
 |---|---|
 | **Play** | Starts the game, with your profile. |
-| **DLC** | Install `.pkg` add-ons, convert Clone Hero songs and Rock Band 3 customs (with their source), and turn your songs on or off. |
+| **DLC** | Install `.pkg` add-ons; your Clone Hero library, with a source for each of its folders; convert Clone Hero songs and Rock Band 2 and 3 packages (with their source); turn your songs on or off. |
 | **Mods** | Your custom characters: add a mod's folder, turn each one on or off, choose male or female, see which Rock Shop costume it wears. |
 | **Trophies** | Your trophies, unlocked and locked. |
 | **Controls** | One table: each controller's player, instrument, auto strum, buttons and whammy/tilt calibration; the keyboard and the microphone below it. |
@@ -105,6 +117,8 @@ game, add-ons, saves and settings. Turn on beta versions there to get pre-releas
 
 - Drop files on the launcher's window: `.pkg` add-ons and song folders on the DLC tab, character mods on the Mods tab.
 - If converted songs don't show their source, use **Rebuild Song Cache** in the game.
+- Rename any source with a line in `rb4_sources.txt` next to the game, for example `rb1_dlc = Rock Band DLC`.
+- A conversion that fails shows why on the DLC tab; its full output is in `userdata\Convert\`.
 - Custom characters and the main menu fix live in `mods\` next to the game, built from your own files by the launcher.
 
 ## 🐞 Found a problem?
@@ -120,8 +134,8 @@ from that session. They're all in `logs\` next to the game: `RB4Native.log` (the
 - Instruments have mostly been tested with a CRKD guitar; drums and other guitars may need remapping.
 - Custom characters don't blink or lip-sync, and their hair doesn't swing.
 - Character mods that use Guitar Hero's own skeleton (no `.ske.xen` in the mod) can't be added.
-- A community song whose audio file has fewer channels than its `.mogg.dta` lists can crash the game when you scroll
-  past it: fix the song's `.mogg.dta`.
+- Moving between some song previews in the song list can crash the game (seen from *Beetlebum* to *Lithium*): the
+  game sometimes keeps the previous song's channel list for the next preview.
 - Installs from 0.1.4 to 0.1.8 keep saves and trophies in `%APPDATA%\RB4Recomp` instead of `user\`. The game and
   launcher both still find them there.
 
@@ -132,7 +146,9 @@ from that session. They're all in `logs\` next to the game: `RB4Native.log` (the
 - The [Bloodborne PC port](https://github.com/Supermedo/bloodborne_pc) (GPL-2.0-or-later): several graphics fixes
 - The players who sent builds and logs, including ultrawide support and the quad permute fix (shreddingvegeta)
 - [RecompLauncher](https://github.com/ElGuslml/RecompLauncher) by Gustavo Garcia (MIT)
-- [LibForge]([https://github.com/maxton/LibForge](https://github.com/Jacxpearce/LibForge) (LGPL 2.1): ForgeTool, for somg conversion
+- [LibForge](https://github.com/maxton/LibForge) and its [fork](https://github.com/Jacxpearce/LibForge) (LGPL 2.1):
+  ForgeTool, for song conversion
+- [Onyx](https://github.com/mtolly/onyx) by mtolly (GPL v3): Clone Hero songs into Rock Band 3 packages
 - [Xelu's Free Controller Prompts](https://thoseawesomeguys.com/prompts/) (CC0): button glyphs in the launcher
 - Dear ImGui, SDL, toml++ and stb; the Oswald and Source Sans 3 fonts (SIL Open Font License)
 - The Guitar Hero World Tour: Definitive Edition modding community, whose character mods the Mods tab reads
@@ -152,13 +168,14 @@ for Windows** component), CMake, Ninja and Git. Then run `_build\build_all.bat`.
 1. clones [mothership-q/shadPS4-rb4](https://github.com/mothership-q/shadPS4-rb4) (branch `rb4dx`, commit `39e61201`)
    into `_build\src` and applies `_build\patches\` in order;
 2. builds `RB4Native.exe` and the launcher;
-3. writes the release to `Releases\RB4PC-<version>` and `Releases\RB4PC-<version>.zip`.
+3. downloads Onyx's command line (release `20261016`, once, into `_build\cache\`);
+4. writes the release to `Releases\RB4PC-<version>` and `Releases\RB4PC-<version>.zip`.
 
 Every build is the next version: the build updates `_build\launcher\res\version.h` and the "Latest version" line at
 the top of this file. To publish, attach the zip to a GitHub release tagged with that version (for example `v0.3.7`);
 launchers then offer it as an update. The first build takes 20 to 60 minutes. The DLC tab's ForgeTool is copied in
-when it has been built in `D:\LibForge-RE\LibForge`. Build logs: `_build\build_all.log`, `_build\build.log` and
-`_build\launcher\launcher_build.log`.
+when it has been built in `D:\LibForge-RE\LibForge` (its `build_forgetool.bat`), Onyx into `onyx\`. Build logs:
+`_build\build_all.log`, `_build\build.log` and `_build\launcher\launcher_build.log`.
 
 | Folder | What's in it |
 |---|---|
@@ -176,7 +193,8 @@ and players' reports. Every change is tested in game before release, but if some
 ## 📜 License
 
 `RB4Native.exe` is built from shadPS4 and, like this project's patches to it, is under the GPL-2.0-or-later. The
-launcher is under the MIT License. Third-party components keep their own licenses (`licenses\` in a release).
+launcher is under the MIT License. Third-party components keep their own licenses (`licenses\` in a release); Onyx,
+in `onyx\`, is under the GPL v3, its source linked in `onyx\SOURCE.txt`.
 
 Rock Band is a trademark of Harmonix Music Systems. Guitar Hero is a trademark of Activision. This project is not
 affiliated with or endorsed by Harmonix, Activision, Sony Interactive Entertainment or the shadPS4 project.
