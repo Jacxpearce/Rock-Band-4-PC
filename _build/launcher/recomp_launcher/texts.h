@@ -1007,6 +1007,9 @@ struct Texts {
   const char* glyphs_intro;
   const char* glyphs_note;
   const char* window_follows_render = "The same as the render resolution, or the largest that fits your screen.";  // launcher next
+  const char* fullscreen_follows_render =
+      "The screen switches to the render resolution, or the next larger mode it has. Above its own, it stays at its "
+      "own.";  // launcher next
   // launcher next: the Image format row of a game that widens what it draws itself (game::kAspectRatioCvar).
   const char* format_hint_own =
       "The picture's shape. Your screen's fills it: on a 21:9 or 32:9 screen the game draws that much wider at the "

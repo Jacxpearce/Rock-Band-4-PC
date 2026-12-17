@@ -1,0 +1,83 @@
+From 65ea3e3120689cdfb555d42665202dc21d011227 Mon Sep 17 00:00:00 2001
+From: RB4Recomp <rb4@local>
+Date: Thu, 17 Dec 2026 11:44:41 -0500
+Subject: [PATCH] rb4: exclusive full screen switches the monitor to the render
+ resolution
+
+---
+ src/rb4/launcher_mode.cpp |  4 ++++
+ src/rb4/launcher_mode.h   |  6 ++++++
+ src/sdl_window.cpp        | 17 ++++++++++++++++-
+ 3 files changed, 26 insertions(+), 1 deletion(-)
+
+diff --git a/src/rb4/launcher_mode.cpp b/src/rb4/launcher_mode.cpp
+index 5383b38f..9828855e 100644
+--- a/src/rb4/launcher_mode.cpp
++++ b/src/rb4/launcher_mode.cpp
+@@ -273,6 +273,10 @@ std::pair<int, int> RenderSize() {
+ }
+ } // namespace
+ 
++std::pair<int, int> LauncherRenderSize() {
++    return RenderSize();
++}
++
+ unsigned long long LauncherGpuHeapExtraBytes() {
+     const auto [w, h] = RenderSize();
+     const unsigned long long pixels = static_cast<unsigned long long>(w) * h;
+diff --git a/src/rb4/launcher_mode.h b/src/rb4/launcher_mode.h
+index 721d8e3e..46347889 100644
+--- a/src/rb4/launcher_mode.h
++++ b/src/rb4/launcher_mode.h
+@@ -14,6 +14,7 @@
+ 
+ #include <filesystem>
+ #include <optional>
++#include <utility>
+ #include <string>
+ #include <vector>
+ 
+@@ -49,6 +50,11 @@ std::vector<std::string> LauncherGameArguments();
+ // ProjectMemPreInit.
+ unsigned long long LauncherGpuHeapExtraBytes();
+ 
++// The size the game draws at: rb4_render_resolution, shaped to the screen's or the chosen image's
++// shape (ApplyLauncherOptions); 1920x1080 without the launcher's options. Exclusive full screen
++// switches the monitor to it (sdl_window.cpp).
++std::pair<int, int> LauncherRenderSize();
++
+ // The launcher's monitor choice (rb4_options.toml "monitor"): 1 the primary display, 2.. the
+ // others in SDL's order; 0 when there is none.
+ int LauncherMonitor();
+diff --git a/src/sdl_window.cpp b/src/sdl_window.cpp
+index 7702d67c..e22a144e 100644
+--- a/src/sdl_window.cpp
++++ b/src/sdl_window.cpp
+@@ -177,8 +177,23 @@ WindowSDL::WindowSDL(s32 width_, s32 height_, Input::GameControllers* controller
+         error = true;
+     }
+     if (!error) {
++        // Exclusive full screen switches the monitor to the game's render resolution (the
++        // launcher's rb4_render_resolution), or the smallest larger mode it has; the desktop's
++        // when every mode is smaller (5K or 8K on a 1440p monitor).
++        const SDL_DisplayMode* fullscreen_mode = displayMode;
++        SDL_DisplayMode render_mode{};
++        const auto [render_w, render_h] = Rb4::LauncherRenderSize();
++        if (SDL_GetClosestFullscreenDisplayMode(displayIndex, render_w, render_h,
++                                                displayMode->refresh_rate, false, &render_mode)) {
++            fullscreen_mode = &render_mode;
++        }
++        if (EmulatorSettings.GetFullScreenMode() == "Fullscreen") {
++            LOG_INFO(Frontend, "rb4: full screen at {}x{} {:.2f} Hz (render resolution {}x{})",
++                     fullscreen_mode->w, fullscreen_mode->h, fullscreen_mode->refresh_rate,
++                     render_w, render_h);
++        }
+         SDL_SetWindowFullscreenMode(
+-            window, EmulatorSettings.GetFullScreenMode() == "Fullscreen" ? displayMode : NULL);
++            window, EmulatorSettings.GetFullScreenMode() == "Fullscreen" ? fullscreen_mode : NULL);
+     }
+     SDL_SetWindowFullscreen(window, EmulatorSettings.IsFullScreen());
+     SDL_SyncWindow(window);
+-- 
+2.43.0
+

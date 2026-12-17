@@ -1347,8 +1347,9 @@ Settings LoadSettings(const std::filesystem::path& exe_dir) {
   return s;
 }
 
-std::optional<Size> Settings::FollowedWindow() const {
-  if (!*game::kWindowFollowsChoice || o.display != kWindow) return std::nullopt;
+// The render resolution chosen (game::kWindowFollowsChoice's "WxH"), or nullopt.
+static std::optional<Size> ChosenRenderSize(const Options& o) {
+  if (!*game::kWindowFollowsChoice) return std::nullopt;
   for (size_t i = 0; i < game::kChoices.size(); ++i) {
     if (std::string_view(game::kChoices[i].cvar) != game::kWindowFollowsChoice) continue;
     const auto& values = game::kChoices[i].values;
@@ -1356,8 +1357,42 @@ std::optional<Size> Settings::FollowedWindow() const {
     const std::string_view value = values[size_t(index)];
     const size_t x = value.find('x');
     if (x == std::string_view::npos) return std::nullopt;
-    Size wanted{std::atoi(std::string(value.substr(0, x)).c_str()),
+    return Size{std::atoi(std::string(value.substr(0, x)).c_str()),
                 std::atoi(std::string(value.substr(x + 1)).c_str())};
+  }
+  return std::nullopt;
+}
+
+std::optional<Size> Settings::FullscreenMode() const {
+  const auto chosen = o.display == kFullscreen ? ChosenRenderSize(o) : std::nullopt;
+  if (!chosen) return std::nullopt;
+  const Monitor& monitor = CurrentMonitor();
+  // The emulator's ChooseRenderSize: the image format's shape, or the monitor's (narrower than 16:10, 16:9).
+  double screen = monitor.size.second > 0 ? double(monitor.size.first) / monitor.size.second : kAspect16x9;
+  if (screen < kAspect16x10 && !SameAspect(screen, kAspect16x10)) screen = kAspect16x9;
+  const Size render =
+      *game::kAspectRatioCvar ? RenderShape(*chosen, o.native_aspect > 0.0 ? o.native_aspect : screen) : *chosen;
+  // SDL_GetClosestFullscreenDisplayMode: of the modes at least as large (modes: largest first), the nearest in shape,
+  // the smallest of those.
+  const double shape = double(render.first) / render.second;
+  std::optional<Size> best;
+  for (Size mode : monitor.modes) {
+    if (mode.first < render.first || mode.second < render.second) continue;
+    if (best && std::abs(shape - double(best->first) / best->second) <
+                    std::abs(shape - double(mode.first) / mode.second)) {
+      continue;
+    }
+    best = mode;
+  }
+  return best ? *best : monitor.size;
+}
+
+std::optional<Size> Settings::FollowedWindow() const {
+  if (o.display != kWindow) return std::nullopt;
+  {
+    const auto chosen = ChosenRenderSize(o);
+    if (!chosen) return std::nullopt;
+    const Size wanted = *chosen;
     // window_sizes: what fits the monitor, largest first.
     if (std::find(window_sizes.begin(), window_sizes.end(), wanted) != window_sizes.end() &&
         !(*game::kAspectRatioCvar && o.native_aspect > 0.0 && RenderShape(wanted, o.native_aspect) != wanted)) {

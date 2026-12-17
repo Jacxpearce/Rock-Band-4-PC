@@ -493,6 +493,10 @@ struct Settings {
   // Band 4's rb4_render_resolution): the window's size, the render resolution's, or the largest window that fits
   // the monitor when it does not; nullopt otherwise (the chosen window size).
   std::optional<Size> FollowedWindow() const;
+  // Display mode Fullscreen with such a game: the monitor's mode the game switches to, as the emulator picks it
+  // (SDL_GetClosestFullscreenDisplayMode): the render resolution's, shaped to the image (RenderShape), or the
+  // smallest larger mode of the nearest shape; the monitor's own when every mode is smaller. nullopt otherwise.
+  std::optional<Size> FullscreenMode() const;
   Size OutputSize() const;
   Size EffectiveScale() const;
   // After the monitor changed: its window sizes, and a size it does not offer becomes 1280x720.

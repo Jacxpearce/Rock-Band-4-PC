@@ -531,7 +531,13 @@ void App::SettingsPage(const ImRect& rect, int card_category, const char* card_i
       row.title = t_.resolution;
       row.sub = t_.resolution_hint_window;
       row.help = t_.resolution_hint_window;
-      if (o.display != kWindow) {
+      if (const auto mode = settings_.FullscreenMode()) {
+        // Fullscreen with a game whose window follows the render resolution (Rock Band 4): the monitor switches to it.
+        row.locked = true;
+        row.locked_value = SizeText(*mode);
+        row.sub = t_.fullscreen_follows_render;
+        row.help = t_.fullscreen_follows_render;
+      } else if (o.display != kWindow) {
         row.locked = true;
         char value[96];
         std::snprintf(value, sizeof(value), t_.from_monitor, SizeText(settings_.CurrentMonitor().size).c_str());
