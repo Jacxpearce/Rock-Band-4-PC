@@ -1,0 +1,63 @@
+From 6fdddc24642ec55496aa1ee415f652d24ceb3ca2 Mon Sep 17 00:00:00 2001
+From: RB4Recomp <rb4@local>
+Date: Thu, 17 Dec 2026 13:26:15 -0500
+Subject: [PATCH] rb4native: the gpu heap of any size (5K and 8K crashed: it
+ stopped at 4.5 GiB)
+
+---
+ src/rb4native/host/runtime.cpp | 30 ++++++++++++++----------------
+ 1 file changed, 14 insertions(+), 16 deletions(-)
+
+diff --git a/src/rb4native/host/runtime.cpp b/src/rb4native/host/runtime.cpp
+index e6cb661d..71fc2aaf 100644
+--- a/src/rb4native/host/runtime.cpp
++++ b/src/rb4native/host/runtime.cpp
+@@ -192,31 +192,29 @@ std::vector<std::string> g_args;
+ // and the first allocation that does not fit crashes the game (MemHeap::Alloc goes on with no
+ // block), so it is made larger by the launcher's render resolution (LauncherGpuHeapExtraBytes;
+ // the direct memory was grown to match). There:
+-//     92aae0  ba 00 00 c0 af   mov  edx, 0xAFC00000
+-//     92aae5  85 c0            test eax, eax          ; sce::Gnm::getGpuMode() == base
+-//     ...     lea rcx, [rdx + 0x20000000]; cmove rcx, rdx
+-// The test becomes "or al, 1" (the PS4 Pro's 512 MiB more, always) and the immediate takes the
+-// rest, which reaches 4.5 GiB.
++//     92aae0  ba 00 00 c0 af         mov   edx, 0xAFC00000
++//     92aae5  85 c0                  test  eax, eax         ; sce::Gnm::getGpuMode() == base
++//     ...
++//     92aaf3  48 8d 8a 00 00 00 20   lea   rcx, [rdx + 0x20000000]
++//     92aafa  48 0f 44 ca            cmove rcx, rdx         ; the heap's size, 64-bit
++// The lea and cmove become "mov rcx, size" (10 bytes) and a nop: any size, so 5K and 8K too (the
++// old patch of the 32-bit immediate stopped at 4.5 GiB, and 8K's crashed as 4K's had).
+ void GrowGpuHeap() {
+     const unsigned long long extra = Rb4::LauncherGpuHeapExtraBytes();
+     if (extra == 0) return;
+-    constexpr u64 kAt = 0x92AAE0;
+-    constexpr unsigned char kExpected[] = {0xBA, 0x00, 0x00, 0xC0, 0xAF, 0x85, 0xC0};
++    constexpr u64 kAt = 0x92AAF3;
++    constexpr unsigned char kExpected[] = {0x48, 0x8D, 0x8A, 0x00, 0x00, 0x00,
++                                           0x20, 0x48, 0x0F, 0x44, 0xCA};
+     auto* code = reinterpret_cast<unsigned char*>(g_image.base + kAt);
+     if (std::memcmp(code, kExpected, sizeof(kExpected)) != 0) {
+         Log("gpu heap: not where version 2.21 has it; left as it is");
+         return;
+     }
+     const unsigned long long size = 0xAFC00000ull + extra;
+-    const unsigned long long immediate = size - 0x20000000ull;
+-    if (immediate > 0xFFFFFFFFull) {
+-        Log("gpu heap: %llu MiB more does not fit; left as it is", extra >> 20);
+-        return;
+-    }
+-    const u32 imm32 = static_cast<u32>(immediate);
+-    std::memcpy(code + 1, &imm32, 4);
+-    code[5] = 0x0C;  // or al, 1
+-    code[6] = 0x01;
++    code[0] = 0x48;  // mov rcx, imm64
++    code[1] = 0xB9;
++    std::memcpy(code + 2, &size, 8);
++    code[10] = 0x90;  // nop
+     Log("gpu heap: %llu MiB (%llu MiB more for the render resolution)", size >> 20, extra >> 20);
+ }
+ 
+-- 
+2.43.0
+
