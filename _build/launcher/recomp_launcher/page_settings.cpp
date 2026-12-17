@@ -7,6 +7,8 @@
 // row's whole help, X resets the category. Every change is saved at once.
 
 #include <algorithm>
+#include <map>
+#include <climits>
 #include <cstdio>
 #include <filesystem>
 #include <functional>
@@ -407,24 +409,64 @@ void App::SettingsPage(const ImRect& rect, int card_category, const char* card_i
         const char* label = j < own.choice_values[i].size() ? own.choice_values[i][j] : nullptr;
         row.values.push_back(label ? std::string(label) : std::string(choice.values[j]) + choice.suffix);
       }
-      // A game that shapes its render resolution to the image (game::kAspectRatioCvar, Rock Band 4): each size shown
-      // as the game draws it for the Image format chosen (RenderShape: wider for 21:9 or 32:9, taller for 16:10), as
-      // the Image format row works it out (in Window mode the window's own is 16:9; narrower than 16:10, 16:9).
-      if (*game::kAspectRatioCvar && !o.native && std::string_view(choice.cvar) == game::kWindowFollowsChoice) {
-        double screen = o.display == kWindow ? kAspect16x9 : ImageAspect(output, 0.0);
-        if (screen < kAspect16x10 && !SameAspect(screen, kAspect16x10)) screen = kAspect16x9;
-        const double aspect = o.native_aspect > 0.0 ? o.native_aspect : screen;
+      // The row's place of each value shown (all of them, but for the render resolution below).
+      std::vector<int> value_of(choice.values.size());
+      for (size_t j = 0; j < value_of.size(); ++j) value_of[j] = int(j);
+      // The render resolution (game::kWindowFollowsChoice, Rock Band 4): its usual sizes by their names
+      // ("1920 x 1080 (1080p Full HD)"); with the image's shape (game::kAspectRatioCvar), as the Image format row works
+      // it out (in Window mode the window's own is 16:9; narrower than 16:10, 16:9), only the 21:9 sizes for an image
+      // wider than 2:1 and the 16:9 ones for the others, each as the game draws it for that image (RenderShape: wider
+      // for 32:9, taller for 16:10).
+      if (std::string_view(choice.cvar) == game::kWindowFollowsChoice) {
+        static const std::map<std::string_view, const char*> kRenderResolutionNames = {
+            {"640x360", "nHD"},           {"854x480", "480p SD"},     {"960x540", "qHD"},
+            {"1280x720", "720p HD"},      {"1600x900", "HD+"},        {"1920x1080", "1080p Full HD"},
+            {"2560x1440", "1440p QHD"},   {"3840x2160", "4K UHD"},    {"5120x2880", "5K"},
+            {"7680x4320", "8K UHD"},      {"2560x1080", "UW-FHD"},    {"3440x1440", "UWQHD"},
+            {"3840x1600", "UWQHD+"},      {"5120x2160", "WUHD"}};
+        const bool shaped_rows = *game::kAspectRatioCvar && !o.native;
+        double aspect = 0.0;
+        if (shaped_rows) {
+          double screen = o.display == kWindow ? kAspect16x9 : ImageAspect(output, 0.0);
+          if (screen < kAspect16x10 && !SameAspect(screen, kAspect16x10)) screen = kAspect16x9;
+          aspect = o.native_aspect > 0.0 ? o.native_aspect : screen;
+        }
+        row.values.clear();
+        value_of.clear();
         for (size_t j = 0; j < choice.values.size(); ++j) {
           int w = 0, h = 0;
           if (std::sscanf(choice.values[j], "%dx%d", &w, &h) != 2) continue;
-          const Size shaped = RenderShape(Size{w, h}, aspect);
-          if (shaped == Size{w, h}) continue;  // 16:9: its own label ("1920 x 1080 (PS4)")
-          char text[48];
-          std::snprintf(text, sizeof(text), "%d x %d", shaped.first, shaped.second);
-          row.values[j] = text;
+          const bool wide_size = double(w) / h > 2.0;
+          if (shaped_rows && wide_size != (aspect > 2.0)) continue;
+          const Size shaped = shaped_rows ? RenderShape(Size{w, h}, aspect) : Size{w, h};
+          char text[64];
+          const auto name = kRenderResolutionNames.find(choice.values[j]);
+          if (shaped != Size{w, h} || name == kRenderResolutionNames.end()) {
+            std::snprintf(text, sizeof(text), "%d x %d", shaped.first, shaped.second);
+          } else {
+            std::snprintf(text, sizeof(text), "%d x %d (%s)", w, h, name->second);
+          }
+          row.values.push_back(text);
+          value_of.push_back(int(j));
         }
       }
-      row.index = std::clamp(o.choices[i], 0, int(choice.values.size()) - 1);
+      // The value chosen, or the one shown of the nearest height when it is not (a 16:9 size with a 21:9 image).
+      {
+        const int chosen = std::clamp(o.choices[i], 0, int(choice.values.size()) - 1);
+        int chosen_h = 0, w = 0;
+        std::sscanf(choice.values[size_t(chosen)], "%dx%d", &w, &chosen_h);
+        row.index = 0;
+        int best = INT_MAX;
+        for (size_t k = 0; k < value_of.size(); ++k) {
+          int vw = 0, vh = 0;
+          std::sscanf(choice.values[size_t(value_of[k])], "%dx%d", &vw, &vh);
+          const int distance = value_of[k] == chosen ? -1 : std::abs(vh - chosen_h);
+          if (distance < best) {
+            best = distance;
+            row.index = int(k);
+          }
+        }
+      }
       row.child = children || choice.needs;
       // Launcher 3.30: a row that needs a switch, locked with its value while that one is off.
       if (choice.needs) {
@@ -438,7 +480,7 @@ void App::SettingsPage(const ImRect& rect, int card_category, const char* card_i
           }
         }
       }
-      row.apply = [&o, i](int index) { o.choices[i] = index; };
+      row.apply = [&o, i, value_of](int index) { o.choices[i] = value_of[size_t(index)]; };
       push(std::move(row));
       // The switches that need this row, right under it (launcher 3.32).
       for (size_t k = 0; k < game::kToggles.size(); ++k) {

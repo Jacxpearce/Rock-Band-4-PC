@@ -61,7 +61,7 @@ const GameTexts& GameTextsFor(uint32_t) {
                          {"Vocals", "Guitar", "Drums"},
                          {"Vocals", "Guitar", "Drums"},
                          {"Vocals", "Guitar", "Drums"},
-                         {"1280 x 720", "1600 x 900", "1920 x 1080 (PS4)", "2560 x 1440", "3200 x 1800", "3840 x 2160"},
+                         {},  // the render resolution's: named by page_settings.cpp
                          {"Automatic", "Xbox 360", "Xbox Series", "PlayStation 5", "Steam Deck", "Nintendo Switch"},
                          {"Off", "On"},
                          {"Off", "On"},

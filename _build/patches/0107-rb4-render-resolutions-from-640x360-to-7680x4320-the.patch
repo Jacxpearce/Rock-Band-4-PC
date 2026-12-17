@@ -1,0 +1,70 @@
+From 1304ba005c27dc8d005edcb18b8f31cd01bc98e7 Mon Sep 17 00:00:00 2001
+From: RB4Recomp <rb4@local>
+Date: Thu, 17 Dec 2026 11:08:22 -0500
+Subject: [PATCH] rb4: render resolutions from 640x360 to 7680x4320; the
+ widening and 16:10 limits follow the chosen size
+
+---
+ src/rb4/launcher_mode.cpp | 19 ++++++++++---------
+ 1 file changed, 10 insertions(+), 9 deletions(-)
+
+diff --git a/src/rb4/launcher_mode.cpp b/src/rb4/launcher_mode.cpp
+index 8a0d96a7..5383b38f 100644
+--- a/src/rb4/launcher_mode.cpp
++++ b/src/rb4/launcher_mode.cpp
+@@ -173,7 +173,7 @@ const LauncherGraphics& LauncherPicture() {
+ }
+ 
+ namespace {
+-// rb4_render_resolution within what the launcher offers (1280x720 to 3840x2160); 1920x1080
++// rb4_render_resolution within what the launcher offers (640x360 to 7680x4320); 1920x1080
+ // otherwise.
+ std::pair<int, int> ChosenSize(const std::string* value) {
+     if (!value) return {1920, 1080};
+@@ -181,7 +181,7 @@ std::pair<int, int> ChosenSize(const std::string* value) {
+     if (x == std::string::npos) return {1920, 1080};
+     const int w = std::atoi(value->substr(0, x).c_str());
+     const int h = std::atoi(value->substr(x + 1).c_str());
+-    if (w < 1280 || h < 720 || w > 3840 || h > 2160) return {1920, 1080};
++    if (w < 640 || h < 360 || w > 7680 || h > 4320) return {1920, 1080};
+     return {w, h};
+ }
+ 
+@@ -221,10 +221,10 @@ double ScreenAspect() {
+ // game's own -resolution takes any shape). The shape is rb4_aspect_ratio ("W:H"), or with "auto"
+ // the screen's in full screen and the window's in a window. A shape no wider than the chosen
+ // resolution's keeps it as it is, except 16:10 (and shapes between it and 16:9), which keeps the
+-// chosen width and grows taller (1920x1200 for 1920x1080, at most 2400 high); a 4:3 or 5:4 screen
++// chosen width and grows taller (1920x1200 for 1920x1080, at most 4800 high); a 4:3 or 5:4 screen
+ // still gets 16:9, letterboxed. Wider, the height
+-// stays the chosen one, but the width is kept to 3840 at most, so the render targets grow no
+-// larger than 4K's: the height is then lowered to fit. The height is a multiple of 8, the width
++// stays the chosen one, but the width is kept to 3840 at most (or the chosen width, for 5K and
++// 8K), so the render targets grow no larger than chosen: the height is then lowered to fit. The height is a multiple of 8, the width
+ // of 16.
+ void ChooseRenderSize(const std::string* resolution, const std::string* aspect_option,
+                       bool fullscreen, int window_width, int window_height) {
+@@ -250,15 +250,16 @@ void ChooseRenderSize(const std::string* resolution, const std::string* aspect_o
+     int w = chosen_w, h = chosen_h;
+     constexpr double kNarrowest = 16.0 / 10.0 - 0.02;
+     if (aspect >= kNarrowest && static_cast<double>(chosen_w) / chosen_h - 0.01 > aspect) {
+-        // Narrower than chosen (16:10): as wide, and taller, at most 2400 high (the launcher's
++        // Narrower than chosen (16:10): as wide, and taller, at most 4800 high (the launcher's
+         // RenderShape gives the same).
+-        h = static_cast<int>(std::min(chosen_w / aspect, 2400.0) / 8) * 8;
++        h = static_cast<int>(std::min(chosen_w / aspect, 4800.0) / 8) * 8;
+         w = static_cast<int>((h * aspect + 0.5) / 16) * 16;
+         LOG_INFO(Loader, "rb4: render resolution {}x{} for a {:.3f}:1 screen ({}x{} chosen)", w,
+                  h, aspect, chosen_w, chosen_h);
+     } else if (aspect > 0.0 && static_cast<double>(chosen_w) / chosen_h + 0.01 < aspect) {
+-        constexpr double kMaxWidth = 3840.0;
+-        h = static_cast<int>(std::min(kMaxWidth / aspect, static_cast<double>(chosen_h)) / 8) * 8;
++        // At most 3840 wide, or the chosen width when it is more (5K, 8K).
++        const double max_width = std::max(3840.0, static_cast<double>(chosen_w));
++        h = static_cast<int>(std::min(max_width / aspect, static_cast<double>(chosen_h)) / 8) * 8;
+         w = static_cast<int>((h * aspect + 0.5) / 16) * 16;
+         LOG_INFO(Loader, "rb4: render resolution {}x{} for a {:.3f}:1 screen ({}x{} chosen)", w,
+                  h, aspect, chosen_w, chosen_h);
+-- 
+2.43.0
+

@@ -122,9 +122,11 @@ inline constexpr std::array<const char*, 3> kInstrumentValues{"controller", "gui
 inline constexpr std::array<const char*, 6> kGlyphValues{"auto", "original", "xbox_series", "ps5", "steam_deck",
                                                           "switch"};
 // The game's render resolution (Settings > Display > Screen, under Resolution): it draws and outputs at this size, the window shows it scaled
-// (the emulator passes the game's own -resolution switch; 1920x1080 is the PS4's).
-inline constexpr std::array<const char*, 6> kRenderResolutionValues{"1280x720",  "1600x900",  "1920x1080",
-                                                                     "2560x1440", "3200x1800", "3840x2160"};
+// (the emulator passes the game's own -resolution switch; 1920x1080 is the PS4's). The usual 16:9 sizes, then the
+// usual 21:9 ones; the row shows those of the image's shape (page_settings.cpp, kRenderResolutionNames).
+inline constexpr std::array<const char*, 14> kRenderResolutionValues{
+    "640x360",   "854x480",   "960x540",   "1280x720",  "1600x900",  "1920x1080", "2560x1440",
+    "3840x2160", "5120x2880", "7680x4320", "2560x1080", "3440x1440", "3840x1600", "5120x2160"};
 // In display mode Window, the window's size is the render resolution's (Settings::FollowedWindow); "" for none.
 inline constexpr const char* kWindowFollowsChoice = "rb4_render_resolution";
 // Each player's auto strum (rb4_player<N>_auto_strum, read by RB4Native.exe's pad library): playing guitar, a fret

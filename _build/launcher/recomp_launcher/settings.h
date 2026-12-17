@@ -425,7 +425,8 @@ double ImageAspect(Size output, double chosen);
 double AspectOf(const std::string& value);
 // The size a game with game::kAspectRatioCvar draws for the render resolution `chosen` and the image's aspect ratio, as
 // the emulator computes it: the chosen one when the image is no wider, else as wide as the image at the chosen height
-// but at most 3840 wide (the height lowered to fit); the height a multiple of 8, the width of 16.
+// but at most 3840 wide or the chosen width if more (the height lowered to fit); the height a multiple of 8, the width
+// of 16.
 Size RenderShape(Size chosen, double aspect);
 // An aspect ratio's usual name: "16:9", "21:9", "16:10"... (the nearest within 4 %), or "2.10:1".
 std::string AspectName(double aspect);

@@ -1103,12 +1103,14 @@ Size RenderShape(Size chosen, double aspect) {
   if (aspect <= 0.0 || chosen.second <= 0) return chosen;
   const double own = double(chosen.first) / chosen.second;
   if (own - 0.01 > aspect) {
-    // Narrower (16:10): as wide as chosen and taller, at most 2400 high (3840x2400 for 4K's width).
-    const int height = int(std::min(chosen.first / aspect, 2400.0) / 8) * 8;
+    // Narrower (16:10): as wide as chosen and taller, at most 4800 high (7680x4800 for 8K's width).
+    const int height = int(std::min(chosen.first / aspect, 4800.0) / 8) * 8;
     return {int((height * aspect + 0.5) / 16) * 16, height};
   }
   if (own + 0.01 >= aspect) return chosen;
-  const int height = int(std::min(3840.0 / aspect, double(chosen.second)) / 8) * 8;
+  // Wider: at most 3840 wide, or the chosen width when it is more (5K, 8K).
+  const double widest = std::max(3840.0, double(chosen.first));
+  const int height = int(std::min(widest / aspect, double(chosen.second)) / 8) * 8;
   return {int((height * aspect + 0.5) / 16) * 16, height};
 }
 
