@@ -9,6 +9,7 @@
 <p align="center">
   <a href="https://github.com/Jacxpearce/Rock-Band-4-PC/releases"><img src="https://img.shields.io/github/v/release/Jacxpearce/Rock-Band-4-PC?include_prereleases&label=download" alt="Download"></a>
   <a href="https://github.com/Jacxpearce/Rock-Band-4-PC/issues"><img src="https://img.shields.io/github/issues/Jacxpearce/Rock-Band-4-PC?label=issues" alt="Issues"></a>
+  <img src="https://img.shields.io/badge/Discord-xapplejackfrost-5865F2?logo=discord&logoColor=white" alt="Discord: xapplejackfrost" title="Add xapplejackfrost on Discord">
 </p>
 
 **Latest version: 0.6.9**
