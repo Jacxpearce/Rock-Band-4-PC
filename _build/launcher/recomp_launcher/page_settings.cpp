@@ -433,12 +433,23 @@ void App::SettingsPage(const ImRect& rect, int card_category, const char* card_i
         }
         row.values.clear();
         value_of.clear();
+        // A wide image: only the 21:9 sizes of its own shape (2560x1080 and 5120x2160 at 64:27, not 3424x1448 or
+        // 3824x1616 reshaped from 3440x1440 and 3840x1600); all of them, reshaped, when none is (32:9).
+        bool own_shape_wide = false;
+        for (const char* value : choice.values) {
+          int w = 0, h = 0;
+          if (shaped_rows && aspect > 2.0 && std::sscanf(value, "%dx%d", &w, &h) == 2 && double(w) / h > 2.0 &&
+              RenderShape(Size{w, h}, aspect) == Size{w, h}) {
+            own_shape_wide = true;
+          }
+        }
         for (size_t j = 0; j < choice.values.size(); ++j) {
           int w = 0, h = 0;
           if (std::sscanf(choice.values[j], "%dx%d", &w, &h) != 2) continue;
           const bool wide_size = double(w) / h > 2.0;
           if (shaped_rows && wide_size != (aspect > 2.0)) continue;
           const Size shaped = shaped_rows ? RenderShape(Size{w, h}, aspect) : Size{w, h};
+          if (own_shape_wide && wide_size && shaped != Size{w, h}) continue;
           char text[64];
           const auto name = kRenderResolutionNames.find(choice.values[j]);
           if (shaped != Size{w, h} || name == kRenderResolutionNames.end()) {

@@ -1,0 +1,27 @@
+From 505f0ab9107026bd4cc8bd5c7e98a258a615d99e Mon Sep 17 00:00:00 2001
+From: RB4Recomp <rb4@local>
+Date: Thu, 17 Dec 2026 16:14:22 -0500
+Subject: [PATCH] rb4native: sources pg (Power Gig: Rise of the SixString) and
+ rr (Rock Revolution)
+
+---
+ src/rb4native/host/song_sources.cpp | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/src/rb4native/host/song_sources.cpp b/src/rb4native/host/song_sources.cpp
+index 9c033a55..076c3c35 100644
+--- a/src/rb4native/host/song_sources.cpp
++++ b/src/rb4native/host/song_sources.cpp
+@@ -144,7 +144,8 @@ const std::map<std::string, std::string>& PortedSources() {
+         {"rb4_dlc", "Rock Band 4 DLC"},
+         {"ugc_lost", "Lost Rock Band Releases"},
+         {"bh", "Band Hero"},
+-        {"bh2", "Band Hero 2"}};
++        {"pg", "Power Gig: Rise of the SixString"},
++        {"rr", "Rock Revolution"}};
+     return kPorted;
+ }
+ 
+-- 
+2.43.0
+

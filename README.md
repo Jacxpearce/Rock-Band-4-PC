@@ -12,7 +12,7 @@
   <a href="https://discord.com/users/888488035786821632"><img src="https://img.shields.io/badge/Discord-xapplejackfrost-5865F2?logo=discord&logoColor=white" alt="Discord: xapplejackfrost" title="Message xapplejackfrost on Discord"></a>
 </p>
 
-**Latest version: 0.6.9**
+**Latest version: 0.7.1**
 
 > [!IMPORTANT]
 > **The game is not included.** This project and its releases contain no game code, data, art or keys. You need your
