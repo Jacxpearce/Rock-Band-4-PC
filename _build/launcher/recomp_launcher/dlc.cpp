@@ -1176,21 +1176,25 @@ DlcLibrary ScanDlcLibrary(const std::filesystem::path& exe_dir) {
       if (it.depth() >= 3) it.disable_recursion_pending();
       if (!std::filesystem::is_regular_file(it->path() / "sce_sys" / "param.sfo", dir_ec)) continue;
       it.disable_recursion_pending();
-      RepairPreviews(it->path());
       auto sfo = ReadParamSfo(it->path());
       LibraryDlc addon;
       addon.path = it->path();
       addon.relative = Utf8(it->path().lexically_relative(library.folder).wstring());
       addon.display_name = AddonName(sfo, Utf8(it->path().filename().wstring()));
       addon.title_name = "Rock Band 4";
-      addon.bytes = FolderBytes(it->path());
       addon.fits = IsGameAddon(sfo);
       addon.on = addon.fits ? !settings.off.count(addon.relative) : settings.on.count(addon.relative) != 0;
       library.packages.push_back(std::move(addon));
     }
     std::sort(library.packages.begin(), library.packages.end(),
               [](const LibraryDlc& a, const LibraryDlc& b) { return a.display_name < b.display_name; });
+    // The game's list first: the sizes and previews below take minutes for a large folder on a hard drive, and a game
+    // started meanwhile read the list as it was (the add-ons added to the folder since missing: their songs and sources).
     WriteContentPackages(exe_dir, library);
+    for (LibraryDlc& addon : library.packages) {
+      RepairPreviews(addon.path);
+      addon.bytes = FolderBytes(addon.path);
+    }
     return library;
   }
 #endif
