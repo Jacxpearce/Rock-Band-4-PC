@@ -17,7 +17,7 @@
 > [!IMPORTANT]
 > **The game is not included.** This project and its releases contain no game code, data, art or keys. You need your
 > own copy of Rock Band 4 for PS4: the launcher installs it on your PC. Mods and custom content are yours to source
-> too: the launcher builds everything from your own files. Not affiliated with Harmonix or Sony.
+> too: the launcher builds everything from your own files. This repo is nott affiliated with Harmonix or Sony.
 
 ## 🎮 Start playing in 4 steps
 
@@ -41,7 +41,7 @@ game, add-ons, saves and settings. Turn on beta versions there to get pre-releas
 
 - Windows 10 or 11, 64-bit
 - A GTX 1660 Super / Radeon RX 5600 XT or better
-- A 64-bit (x86-64) CPU from the last ten years
+- An x86-64 CPU with at least 4 cores
 - About 24 GB of free space
 - 16 GB of RAM recommended, render resolutions above 1080p need more
 
