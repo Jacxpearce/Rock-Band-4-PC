@@ -648,6 +648,7 @@ constexpr KnownSourceName kKnownSources[] = {
     {"rr", "Rock Revolution"},
     {"st", "Stage Tour"},
     {"stdlc", "Stage Tour DLC"},
+    {"djh", "DJ Hero"},
 };
 
 std::string LowerAscii(std::string text) {
