@@ -17,7 +17,7 @@
 > [!IMPORTANT]
 > **The game is not included.** This project and its releases contain no game code, data, art or keys. You need your
 > own copy of Rock Band 4 for PS4: the launcher installs it on your PC. Mods and custom content are yours to source
-> too: the launcher builds everything from your own files. This repo is nott affiliated with Harmonix or Sony.
+> too: the launcher builds everything from your own files. This repo is not affiliated with Harmonix or Sony.
 
 ## 🎮 Start playing in 4 steps
 
@@ -29,9 +29,9 @@
    - Rivals (optional)
 
    Retail packages can't be installed, only fake packages. A dump of version 2.21 also works.
-3. **Open `Rock Band 4 Launcher.exe`** and choose any one of those packages (or the dump's `eboot.bin`). The launcher
+3. **Open `Rock Band 4 Launcher.exe`** and choose any one of those packages, or a dump's `eboot.bin`. The launcher
    checks the folder first and tells you if the base game or update 2.21 is missing. Installing takes 10 to 30
-   minutes and is about 24 GB.
+   minutes and is about 24 GB in size.
 4. **Press Play.**
 
 The launcher updates itself: when a new release is out, Settings → **Updates** installs it in place and keeps your
@@ -39,7 +39,7 @@ game, add-ons, saves and settings. Turn on beta versions there to get pre-releas
 
 **What you need:**
 
-- Windows 10 or 11, 64-bit
+- Windows 10 or 11, 64-bit, linux via proton
 - A GTX 1660 Super / Radeon RX 5600 XT or better
 - An x86-64 CPU with at least 4 cores
 - About 24 GB of free space
