@@ -19,7 +19,7 @@
 > own copy of Rock Band 4 for PS4: the launcher installs it on your PC. Mods and custom content are yours to source
 > too: the launcher builds everything from your own files. This repo is not affiliated with Harmonix or Sony.
 
-## 🎮 Start playing in 4 steps
+##Start playing in 4 steps
 
 1. **Download** the latest `RB4PC-x.x.x.zip` from [Releases](https://github.com/Jacxpearce/Rock-Band-4-PC/releases)
    and extract it anywhere you can write to (not `Program Files`).
@@ -45,18 +45,18 @@ game, add-ons, saves and settings. Turn on beta versions there to get pre-releas
 - About 24 GB of free space
 - 16 GB of RAM recommended, render resolutions above 1080p need more
 
-## ✨ What you get
+## What you get
 
-**🖥️ It looks better**
+**It looks better**
 
-- **Render resolution** from 720p to 4K. The list shows the real size the game draws at for your screen's shape.
+- **Render resolution** from 360p to 8k.
 - **Ultrawide and 16:10:** on 21:9 or 32:9 the game draws wider, on 16:10 taller. No stretching, no bars, and the
   main menu's 16:9 dark fade is gone.
 - **Frame rate** from 60 to 240 FPS. Song timing follows the audio, so higher rates only look smoother.
 - **AMD FSR 1**, **sharpening**, **brightness**, **texture filtering** and **anisotropic filtering** up to 16×.
 - Compiled shaders are saved between runs, so each new shader stutters only once, ever.
 
-**🎸 It plays your way**
+**It plays your way**
 
 - **Up to four players**, each with their own instrument (Guitar, Drums or Vocals) and their own controller: pick
   which player each controller is.
@@ -66,7 +66,7 @@ game, add-ons, saves and settings. Turn on beta versions there to get pre-releas
 - **Auto strum** for guitar and controller players: pressing a fret plays the note by itself.
 - **Microphone:** choose which mic vocals use, with a level meter.
 
-**🎵 It plays your songs**
+**Custom Characters and songs**
 
 - **Your add-ons, on or off:** official DLC, add-on packs and converted songs are listed on the DLC tab, each one
   turned on or off or removed. Install `.pkg` add-ons straight from the tab.
@@ -87,15 +87,12 @@ game, add-ons, saves and settings. Turn on beta versions there to get pre-releas
   - the songs of a custom pack under the pack's name
   - converted songs under the source you choose, Clone Hero songs under **Clone Hero** or a source you set for each
     of your library's folders
-
-**🧑‍🎤 It plays as anyone**
-
 - **Custom characters:** add Guitar Hero World Tour: Definitive Edition character mods on the **Mods** tab. Each
   character is worn as one of Rock Band 4's costumes, about ten at once, male or female. Pick its costume in the Rock
   Shop, then wear head 6 (female) or head 7 (male) and the Messy Short hair so the character's own face and hair show.
 - **Rock Shop: everything unlocked** (Settings → Game): every outfit piece and instrument free.
 
-**🏠 It feels at home on PC**
+**Qol Features on PC**
 
 - **Trophies:** unlock in game with a pop-up, and show on the launcher's Trophies tab.
 - **Discord status:** your profile shows *Playing Rock Band 4* with the song and artist.
@@ -103,7 +100,7 @@ game, add-ons, saves and settings. Turn on beta versions there to get pre-releas
 - **Quit from the main menu:** hold B (Circle) for 3 seconds for a "Quit the game?" prompt.
 - **Saves and logs where you can find them:** `user\` and `logs\` next to the game.
 
-## 🧭 The launcher
+##The launcher
 
 | Tab | What it does |
 |---|---|
@@ -114,7 +111,7 @@ game, add-ons, saves and settings. Turn on beta versions there to get pre-releas
 | **Controls** | One table: each controller's player, instrument, auto strum, buttons and whammy/tilt calibration; the keyboard and the microphone below it. |
 | **Settings** | One page of cards: Display, Graphics, Game and Updates. |
 
-## 💡 Tips
+##Tips
 
 - Drop files on the launcher's window: `.pkg` add-ons and song folders on the DLC tab, character mods on the Mods tab.
 - If converted songs don't show their source, use **Rebuild Song Cache** in the game.
@@ -122,7 +119,7 @@ game, add-ons, saves and settings. Turn on beta versions there to get pre-releas
 - A conversion that fails shows why on the DLC tab; its full output is in `userdata\Convert\`.
 - Custom characters and the main menu fix live in `mods\` next to the game, built from your own files by the launcher.
 
-## 🐞 Found a problem?
+##Found a problem?
 
 [Open an issue](https://github.com/Jacxpearce/Rock-Band-4-PC/issues) with what you were doing, and attach the logs
 from that session. They're all in `logs\` next to the game: `RB4Native.log` (the game) and `launcher_*.log`
@@ -140,7 +137,7 @@ from that session. They're all in `logs\` next to the game: `RB4Native.log` (the
 - Installs from 0.1.4 to 0.1.8 keep saves and trophies in `%APPDATA%\RB4Recomp` instead of `user\`. The game and
   launcher both still find them there.
 
-## 🙏 Thanks
+##Thanks
 
 - [shadPS4](https://github.com/shadps4-emu/shadPS4) and the [shadPS4-rb4](https://github.com/mothership-q/shadPS4-rb4)
   fork (GPL-2.0-or-later): the renderer and PS4 libraries
@@ -155,7 +152,7 @@ from that session. They're all in `logs\` next to the game: `RB4Native.log` (the
 - The Guitar Hero World Tour: Definitive Edition modding community, whose character mods the Mods tab reads
 - Harmonix, for Rock Band 4
 
-## 🛠️ For developers
+##For developers
 
 **How it works.** The PS4 has an x86-64 CPU, so Rock Band 4's own code runs **directly on your CPU**, unchanged:
 there's no CPU emulation. `RB4Native.exe` loads the game's code and gives it what the PS4 would: threads, files,
@@ -185,13 +182,13 @@ when it has been built in `D:\LibForge-RE\LibForge` (its `build_forgetool.bat`),
 | `NativeRuntime\` | The standalone native runtime, and notes on the game's imports |
 | `NativeRenderer\` | Notes and tools toward a renderer of this project's own |
 
-## 🤖 A note about AI
+##A note about AI
 
-Much of this project was written with the help of Claude (Anthropic), working from the game's own behaviour, logs
-and players' reports. Every change is tested in game before release, but if something looks off, please
+This project was written with the help of Claude (Anthropic), working from the game's own behaviour, logs
+and players' reports. Every change is tested in game before release.
 [open an issue](https://github.com/Jacxpearce/Rock-Band-4-PC/issues).
 
-## 📜 License
+##License
 
 `RB4Native.exe` is built from shadPS4 and, like this project's patches to it, is under the GPL-2.0-or-later. The
 launcher is under the MIT License. Third-party components keep their own licenses (`licenses\` in a release); Onyx,
