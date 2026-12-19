@@ -1,7 +1,7 @@
 // Rock Band 4's launcher profile: everything RecompLauncher (recomp_launcher\, the same code for every game) knows
 // about this game. game.cpp has the game's own texts, palette.h its colors, art\background.svg its art. Made from
 // Rock Band Blitz's profile (the same author's RBBNXR); the field meanings are in recomp_launcher\game_types.h.
-// The game runs in RB4Native.exe: the game's own code natively, with this project's build of the shadPS4
+// The game runs in RB4.exe: the game's own code natively, with this project's build of the shadPS4
 // renderer and libraries (GPL-2.0-or-later), from the player's own PlayStation 4 packages; the launcher's PS4 support is GAME_PS4_TITLE_ID (src\project.h).
 
 #pragma once
@@ -21,14 +21,18 @@ namespace launcher::game {
 inline constexpr const char* kName = GAME_TITLE;
 inline constexpr const char* kRecompExecutable = GAME_EXE;
 inline constexpr const char* kLauncherExecutable = GAME_LAUNCHER GAME_EXE_SUFFIX;
-// RB4Native.exe is the only game executable (kRecompExecutable too): it installs the game, its installer leaving
-// the game's code in game_code\, and runs that code natively. Windows only.
-inline constexpr const char* kNativeExecutable = "RB4Native.exe";
+// RB4.exe is the only game executable (kRecompExecutable too): it installs the game, its installer leaving the game's
+// code in game_code\, and runs that code natively. Windows only.
+inline constexpr const char* kNativeExecutable = GAME_EXE;
+// Files of earlier releases a release no longer has, removed at the launcher's start (CleanUpAfterUpdate):
+// RB4Recomp.exe, the stand-in for launchers up to 0.1.3. (RB4Native.exe stays: since 0.7.3 a stand-in starting RB4.exe,
+// for the launchers of releases up to 0.7.2 to update.)
+inline constexpr const char* kRetiredFiles[] = {"RB4Recomp.exe", "RB4Recomp.exe.old-update"};
 inline constexpr const char* kNativeCodeCheck = "game_code/eboot.bin";
 inline constexpr const char* kLauncherName = GAME_LAUNCHER;
 inline constexpr const char* kConfigFile = GAME_CONFIG;
 inline constexpr const char* kOptionsFile = GAME_OPTIONS;
-// User data when the folder next to RB4Native.exe cannot be written: Documents\rb4.
+// User data when the folder next to RB4.exe cannot be written: Documents\rb4.
 inline constexpr const char* kDocumentsFolder = "rb4";
 inline constexpr const char* kVersion = RECOMP_VERSION_STR;
 
@@ -52,7 +56,7 @@ inline constexpr bool kUppercaseTitles = false;
 // --- The game files ---
 
 // The player's PlayStation 4 packages (the game 1.00, its update 2.21 and the Rivals Expansion Pack, fake packages
-// of their own copy) or a dump, installed by RB4Native.exe into assets\ (eboot.bin last) and addcont\ beside it.
+// of their own copy) or a dump, installed by RB4.exe into assets\ (eboot.bin last) and addcont\ beside it.
 // The Xbox fields stay for the common code: no title ID or executable CRC (the executable checks the game itself).
 inline constexpr const char* kDiscExecutable = GAME_XEX;
 // The profiles' store keys a game by a 32-bit title ID (profile_store.h): Rock Band 4's own, made from its PS4 title ID
@@ -100,7 +104,7 @@ inline constexpr const char* kAspectRatioCvar = "rb4_aspect_ratio";
 // The game asks for its language itself.
 inline constexpr std::array<Language, 0> kLanguages{};
 
-// The game's own switches. Settings > Game: the Discord status (rb4_discord_presence, read by RB4Native.exe: "Playing
+// The game's own switches. Settings > Game: the Discord status (rb4_discord_presence, read by RB4.exe: "Playing
 // Rock Band 4" with the menu or the song on the player's Discord profile). Settings > Graphics > Image (kUpscaling,
 // drawn there for this game): AMD FSR 1 (rb4_fsr) for a picture smaller than the window.
 // Settings > Game also: the Rock Shop with everything unlocked (rb4_rock_shop_unlocked: the game's own Rock Shop cheat,
@@ -129,10 +133,10 @@ inline constexpr std::array<const char*, 14> kRenderResolutionValues{
     "3840x2160", "5120x2880", "7680x4320", "2560x1080", "3440x1440", "3840x1600", "5120x2160"};
 // In display mode Window, the window's size is the render resolution's (Settings::FollowedWindow); "" for none.
 inline constexpr const char* kWindowFollowsChoice = "rb4_render_resolution";
-// Each player's auto strum (rb4_player<N>_auto_strum, read by RB4Native.exe's pad library): playing guitar, a fret
+// Each player's auto strum (rb4_player<N>_auto_strum, read by RB4.exe's pad library): playing guitar, a fret
 // pressed in a song strums by itself.
 inline constexpr std::array<const char*, 2> kAutoStrumValues{"off", "on"};
-// Settings > Graphics > Image (RB4Native.exe's LauncherPicture): AMD RCAS sharpening at any size, the brightness (the
+// Settings > Graphics > Image (RB4.exe's LauncherPicture): AMD RCAS sharpening at any size, the brightness (the
 // output's gamma, a step 0.08), and trilinear filtering for the scene's textures. Anisotropic filtering is the
 // launcher's own row (anisotropic_override), which the game reads too.
 inline constexpr std::array<const char*, 4> kSharpeningValues{"off", "low", "medium", "high"};

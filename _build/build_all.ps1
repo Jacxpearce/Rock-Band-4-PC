@@ -1,7 +1,7 @@
 # Builds Rock Band 4 PC in one go and shows how far it is while it works:
 #   1. the Visual Studio tools (with the "C++ Clang Compiler for Windows" component)
 #   2. the source: the fork at its release commit, then this project's patches (patches\*.patch)
-#   3. RB4Native.exe, compiled (its output is also in build.log)
+#   3. RB4.exe, compiled (its output is also in build.log)
 #   4. the launcher, compiled (also in launcher\launcher_build.log)
 #   5. the package, staged in build\package (not kept anywhere else)
 #   6. the release: ..\Releases\RB4PC-<version> and RB4PC-<version>.zip
@@ -10,7 +10,7 @@
 # A summary goes to build_all.log. Double-click build_all.bat to run it, or run this file from PowerShell.
 #
 # No part of Rock Band 4 is built into anything here: the package is shared without the game. The launcher installs
-# the player's own copy, and RB4Native.exe runs its code.
+# the player's own copy, and RB4.exe runs its code.
 
 $ErrorActionPreference = 'Stop'
 $Root = $PSScriptRoot
@@ -171,18 +171,18 @@ $fixed = $text.Replace('std::views::transform(&ContextBase::EffectSlotCluster::o
     'std::views::transform([](ContextBase::EffectSlotCluster &cluster) -> auto& { return *cluster; })')
 if ($fixed -ne $text) { [IO.File]::WriteAllText($alc, $fixed); Say 'OpenAL fix applied' }
 
-# --- 3. RB4Native.exe ---
-Step 3 'Compiling RB4Native.exe (20-60 minutes the first time, less after)'
+# --- 3. RB4.exe ---
+Step 3 'Compiling RB4.exe (20-60 minutes the first time, less after)'
 $build = Join-Path $Root 'build'
 if ((Run $BuildLog 'cmake' @('-S', '.', '-B', $build, '-G', 'Ninja', '-DCMAKE_BUILD_TYPE=Release',
             '-DCMAKE_C_COMPILER=clang-cl', '-DCMAKE_CXX_COMPILER=clang-cl', '-DENABLE_DISCORD_RPC=OFF')) -ne 0) {
     Finish 30 'the game could not be configured (see build.log)'
 }
-# RB4Native.exe alone: the game's own code run natively, with the renderer. It also installs the game.
+# RB4.exe alone (the RB4Native target): the game's own code run natively, with the renderer. It also installs the game.
 if ((Run $BuildLog 'cmake' @('--build', $build, '--parallel', '--target', 'RB4Native')) -ne 0) { Finish 31 'the game did not compile (see build.log)' }
-$native = Join-Path $build 'RB4Native.exe'
-if (-not (Test-Path -LiteralPath $native)) { Finish 32 'RB4Native.exe was not produced (see build.log)' }
-Say 'RB4Native.exe built' 'Green'
+$native = Join-Path $build 'RB4.exe'
+if (-not (Test-Path -LiteralPath $native)) { Finish 32 'RB4.exe was not produced (see build.log)' }
+Say 'RB4.exe built' 'Green'
 
 # --- 4. The launcher ---
 Step 4 'Compiling the launcher'
@@ -191,11 +191,11 @@ if ((Run $LauncherLog 'cmake' @('-S', '.', '-B', 'launcher_build', '-G', 'Ninja'
             '-DCMAKE_C_COMPILER=clang-cl', '-DCMAKE_CXX_COMPILER=clang-cl')) -ne 0) {
     Finish 40 'the launcher could not be configured (see launcher\launcher_build.log)'
 }
-if ((Run $LauncherLog 'cmake' @('--build', 'launcher_build', '--target', 'rb4_launcher', 'rb4recomp_stub')) -ne 0) { Finish 41 'the launcher did not compile (see launcher\launcher_build.log)' }
+if ((Run $LauncherLog 'cmake' @('--build', 'launcher_build', '--target', 'rb4_launcher', 'rb4native_stub')) -ne 0) { Finish 41 'the launcher did not compile (see launcher\launcher_build.log)' }
 $launcher = Join-Path $LauncherDir 'launcher_build\Rock Band 4 Launcher.exe'
 if (-not (Test-Path -LiteralPath $launcher)) { Finish 42 'the launcher was not produced (see launcher\launcher_build.log)' }
-$stub = Join-Path $LauncherDir 'launcher_build\RB4Recomp.exe'
-if (-not (Test-Path -LiteralPath $stub)) { Finish 43 'the RB4Recomp.exe stand-in was not produced (see launcher\launcher_build.log)' }
+$stub = Join-Path $LauncherDir 'launcher_build\RB4Native.exe'
+if (-not (Test-Path -LiteralPath $stub)) { Finish 43 'the RB4Native.exe stand-in was not produced (see launcher\launcher_build.log)' }
 Say 'launcher built' 'Green'
 Set-Location -LiteralPath $Root
 
@@ -215,10 +215,10 @@ $Out = Join-Path $Root 'build\package'
 if (Test-Path -LiteralPath $Out) { Remove-Item -LiteralPath $Out -Recurse -Force }
 Folder $Out | Out-Null
 Copy-Item -LiteralPath $native -Destination $Out -Force
-# RB4Recomp.exe is now only a stand-in that starts RB4Native.exe (for launchers up to 0.1.3, whose updater wants a
-# file of that name), and RB4Game.dll is no longer used: an earlier build's is removed.
+# RB4Native.exe is now only a stand-in that starts RB4.exe (for the launchers of releases up to 0.7.2, whose updater
+# wants a file of that name); RB4Recomp.exe (the stand-in for launchers up to 0.1.3) and RB4Game.dll are no longer shipped.
 Copy-Item -LiteralPath $stub -Destination $Out -Force
-foreach ($old in @('RB4Game.dll')) {
+foreach ($old in @('RB4Game.dll', 'RB4Recomp.exe')) {
     $path = Join-Path $Out $old
     if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Force; Say "removed the old $old" }
 }
@@ -231,7 +231,7 @@ CopyFiles (Join-Path $Root 'patches') '*.patch' (Join-Path $Out 'source\emulator
 CopyFiles $LauncherDir '*.patch' (Join-Path $Out 'source\launcher')
 Copy-Item -LiteralPath (Join-Path $Root 'README_package.txt') -Destination (Join-Path $Out 'README.txt') -Force
 # The launcher's button glyphs (Xelu's free controller prompts, CC0), and its fonts (Oswald, Source Sans 3; SIL OFL),
-# which RB4Native.exe's quit prompt also uses.
+# which RB4.exe's quit prompt also uses.
 $glyphs = Join-Path $LauncherDir 'glyphs'
 if (Test-Path -LiteralPath $glyphs) { CopyTree $glyphs (Join-Path $Out 'glyphs') }
 $fonts = Join-Path $LauncherDir 'recomp_launcher\fonts'
@@ -283,7 +283,7 @@ Folder $Releases | Out-Null
 $dist = Join-Path $Releases $name
 if (Test-Path -LiteralPath $dist) { Remove-Item -LiteralPath $dist -Recurse -Force }
 Folder $dist | Out-Null
-foreach ($file in 'RB4Native.exe', 'RB4Recomp.exe', 'Rock Band 4 Launcher.exe', 'LICENSE.txt', 'README.txt') {
+foreach ($file in 'RB4.exe', 'RB4Native.exe', 'Rock Band 4 Launcher.exe', 'LICENSE.txt', 'README.txt') {
     $path = Join-Path $Out $file
     if (Test-Path -LiteralPath $path) { Copy-Item -LiteralPath $path -Destination $dist -Force }
 }

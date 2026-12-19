@@ -72,7 +72,7 @@ const GameTexts& GameTextsFor(uint32_t) {
                          {"Game's own", "Trilinear"}}},
       .extracting_title = "Installing the game",
       .extracting_text =
-          "RB4Native.exe installs the game, its update and its add-ons from your packages. This takes 10 to 30 "
+          "RB4.exe installs the game, its update and its add-ons from your packages. This takes 10 to 30 "
           "minutes. Do not close the launcher.",
   };
   return kEnglish;

@@ -1,0 +1,1274 @@
+From e3b50c173ed922e408d84ed5852520f4ae8de26b Mon Sep 17 00:00:00 2001
+From: RB4Recomp <rb4@local>
+Date: Sat, 19 Dec 2026 17:53:06 -0500
+Subject: [PATCH] rb4native: the runtime's own user, system, PlayGo, system
+ module, add-on, clock, microphone, USB, audio decoder, dialog and other
+ non-online libraries in place of shadPS4's
+
+---
+ CMakeLists.txt                        |   3 +
+ src/rb4native/host/lib_appcontent.cpp | 292 ++++++++++++++++++++++++
+ src/rb4native/host/lib_audioin.cpp    | 236 +++++++++++++++++++
+ src/rb4native/host/lib_devices.cpp    | 211 +++++++++++++++++
+ src/rb4native/host/lib_services.cpp   | 312 +++++++++++++++++++++-----
+ src/rb4native/host/runtime.cpp        |  30 ++-
+ 6 files changed, 1017 insertions(+), 67 deletions(-)
+ create mode 100644 src/rb4native/host/lib_appcontent.cpp
+ create mode 100644 src/rb4native/host/lib_audioin.cpp
+ create mode 100644 src/rb4native/host/lib_devices.cpp
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index b334b84d..9bdbea51 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -1408,7 +1408,10 @@ set(RB4NATIVE_SOURCES
+     src/rb4native/host/game.h
+     src/rb4native/host/imports.cpp
+     src/rb4native/host/imports.h
++    src/rb4native/host/lib_appcontent.cpp
+     src/rb4native/host/lib_audio.cpp
++    src/rb4native/host/lib_audioin.cpp
++    src/rb4native/host/lib_devices.cpp
+     src/rb4native/host/lib_files.cpp
+     src/rb4native/host/lib_kernel.cpp
+     src/rb4native/host/lib_pad.cpp
+diff --git a/src/rb4native/host/lib_appcontent.cpp b/src/rb4native/host/lib_appcontent.cpp
+new file mode 100644
+index 00000000..e225897c
+--- /dev/null
++++ b/src/rb4native/host/lib_appcontent.cpp
+@@ -0,0 +1,292 @@
++// libSceAppContent: the game's add-ons. Those installed with the game (addcont\<title ID>, and one
++// level down in the folders of a source's add-ons the launcher's Convert tab makes), then those
++// the launcher's DLC folder has turned on (rb4_addons.txt), then license-only entitlements; each
++// mounted at /addcontN where it is.
++
++#include <algorithm>
++#include <array>
++#include <cstring>
++#include <filesystem>
++#include <memory>
++#include <mutex>
++#include <queue>
++#include <string>
++#include <vector>
++
++#include <fmt/format.h>
++
++#include "common/path_util.h"
++#include "common/singleton.h"
++#include "core/emulator_settings.h"
++#include "core/file_format/psf.h"
++#include "core/file_format/rif.h"
++#include "core/file_sys/fs.h"
++#include "core/libraries/app_content/app_content.h"
++#include "core/libraries/system/systemservice.h"
++#include "imports.h"
++#include "log.h"
++#include "rb4/launcher_mode.h"
++
++namespace Libraries::SystemService {
++extern std::queue<OrbisSystemServiceEvent> g_event_queue;
++extern std::mutex g_event_queue_mutex;
++}
++
++namespace rb4 {
++namespace {
++
++namespace fs = std::filesystem;
++using namespace Libraries::AppContent;
++
++constexpr s32 kNotInitialized = s32(0x80D90001);
++constexpr s32 kParameter = s32(0x80D90002);
++constexpr s32 kBusy = s32(0x80D90003);
++constexpr s32 kNotFound = s32(0x80D90005);
++constexpr s32 kNoEntitlement = s32(0x80D90007);
++constexpr size_t kLabelSize = ORBIS_NP_UNIFIED_ENTITLEMENT_LABEL_SIZE;
++
++struct Addon {
++    u32 service_label = 0;
++    std::string label;  // the entitlement label: the content ID's end
++    OrbisAppContentAddcontDownloadStatus status{};
++    fs::path folder;  // empty: a license without content
++};
++
++std::mutex g_mutex;
++bool g_initialized = false;
++std::vector<Addon> g_addons;
++
++bool CanAdd(u32 service_label, const std::string& label) {
++    if (g_addons.size() >= ORBIS_APP_CONTENT_INFO_LIST_MAX_SIZE) {
++        Log("add-ons: too many, %s left out", label.c_str());
++        return false;
++    }
++    return std::none_of(g_addons.begin(), g_addons.end(), [&](const Addon& a) {
++        return a.service_label == service_label && a.label == label;
++    });
++}
++
++// One add-on (a folder or a .zar archive with sce_sys\param.sfo): its entitlement label from its
++// content ID (UPXXXX-CUSAXXXXX_XX-<label>).
++void LoadAddon(const fs::path& path, u32 service_label) {
++    auto* mnt = Common::Singleton<Core::FileSys::MntPoints>::Instance();
++    std::shared_ptr<Core::FileSys::IBackend> backend = mnt->CreateBackend(path, true);
++    auto sfo_file = backend ? backend->Open("sce_sys/param.sfo", Common::FS::FileAccessMode::Read)
++                            : nullptr;
++    if (!sfo_file) return;
++    PSF sfo;
++    if (!sfo.Open(sfo_file)) {
++        Log("add-ons: %s: its param.sfo cannot be read", path.filename().string().c_str());
++        return;
++    }
++    const auto category = sfo.GetString("CATEGORY");
++    if (category && std::strncmp(category->data(), "ac", 2) != 0) return;  // not an add-on
++    const auto content_id = sfo.GetString("CONTENT_ID");
++    if (!content_id || content_id->size() <= size_t(ORBIS_APP_CONTENT_ENTITLEMENT_LABEL_OFFSET)) {
++        Log("add-ons: %s: no content ID", path.filename().string().c_str());
++        return;
++    }
++    const std::string label(content_id->substr(ORBIS_APP_CONTENT_ENTITLEMENT_LABEL_OFFSET));
++    if (!CanAdd(service_label, label)) return;
++    g_addons.push_back({service_label, label, OrbisAppContentAddcontDownloadStatus::Installed, path});
++}
++
++// A folder of add-ons; a folder in it without a param.sfo groups add-ons, one level down.
++void LoadAddonFolder(const fs::path& folder, u32 service_label) {
++    std::error_code ec;
++    for (fs::directory_iterator it(folder, ec), end; !ec && it != end; it.increment(ec)) {
++        std::error_code inner;
++        const bool directory = it->is_directory(inner);
++        if (!directory && it->path().extension() != ".zar") continue;
++        if (directory && !fs::exists(it->path() / "sce_sys" / "param.sfo", inner)) {
++            for (fs::directory_iterator in(it->path(), inner), iend; !inner && in != iend;
++                 in.increment(inner)) {
++                std::error_code deeper;
++                if (in->is_directory(deeper) || in->path().extension() == ".zar") {
++                    LoadAddon(in->path(), service_label);
++                }
++            }
++            continue;
++        }
++        LoadAddon(it->path(), service_label);
++    }
++}
++
++// The entitlements a license holds without content (licenses\<service ID>.idx and .rif).
++void LoadLicenses(const std::string& service_id, u32 service_label) {
++    const fs::path& dir = Common::FS::GetUserPath(Common::FS::PathType::LicensesDir);
++    const fs::path idx = dir / fmt::format("{}.idx", service_id);
++    const fs::path rif_path = dir / fmt::format("{}.rif", service_id);
++    std::error_code ec;
++    if (!fs::exists(idx, ec) || !fs::exists(rif_path, ec)) return;
++    RIF rif;
++    if (!rif.Open(idx, rif_path)) {
++        Log("add-ons: the license of %s cannot be read", service_id.c_str());
++        return;
++    }
++    for (const auto& entitlement : rif.GetLicenseOnlyEntitlements()) {
++        const std::string label(entitlement.first);
++        if (!CanAdd(service_label, label)) continue;
++        g_addons.push_back(
++            {service_label, label, OrbisAppContentAddcontDownloadStatus::NoExtraData, {}});
++    }
++}
++
++const Addon* Find(u32 service_label, const OrbisNpUnifiedEntitlementLabel* label) {
++    for (const Addon& a : g_addons) {
++        if (a.service_label == service_label &&
++            std::strncmp(label->data, a.label.c_str(), kLabelSize - 1) == 0) {
++            return &a;
++        }
++    }
++    return nullptr;
++}
++
++void CopyLabel(char* out, const std::string& label) {
++    std::memset(out, 0, kLabelSize);
++    std::memcpy(out, label.data(), std::min(label.size(), kLabelSize - 1));
++}
++
++SYSV s32 sceAppContentInitialize(const OrbisAppContentInitParam* params,
++                                 OrbisAppContentBootParam* boot) {
++    (void)params;
++    std::lock_guard lock(g_mutex);
++    if (g_initialized) return kBusy;
++    g_initialized = true;
++    if (boot) std::memset(boot, 0, sizeof(*boot));
++    auto* sfo = Common::Singleton<PSF>::Instance();
++    const auto title_id = sfo->GetString("TITLE_ID");
++    const fs::path addons_dir = EmulatorSettings.GetAddonInstallDir();
++    // The game's own service (0), then those its param.sfo links (SERVICE_ID_ADDCONT_ADD_1..7).
++    std::vector<std::pair<u32, std::string>> services;
++    if (const auto content_id = sfo->GetString("CONTENT_ID")) {
++        services.push_back({0, std::string(content_id->substr(0, content_id->find_last_of('-')))});
++    }
++    for (u32 i = 1; i <= 7; ++i) {
++        const auto id = sfo->GetString(fmt::format("SERVICE_ID_ADDCONT_ADD_{}", i));
++        if (id && !id->empty()) services.push_back({i, std::string(*id)});
++    }
++    g_addons.clear();
++    std::vector<fs::path> searched;
++    for (const auto& [label, service_id] : services) {
++        fs::path folder;
++        if (label == 0 && title_id) {
++            folder = addons_dir / std::string(*title_id);
++        } else if (label != 0 && service_id.size() >= 16) {
++            folder = addons_dir / service_id.substr(7, 9);  // UPXXXX-CUSAXXXXX_XX: its title ID
++        }
++        std::error_code ec;
++        if (!folder.empty() && fs::exists(folder, ec) &&
++            std::find(searched.begin(), searched.end(), folder) == searched.end()) {
++            searched.push_back(folder);
++            LoadAddonFolder(folder, label);
++        }
++        if (label == 0) {
++            const size_t before = g_addons.size();
++            for (const fs::path& addon : Rb4::LauncherAddons()) {
++                if (fs::is_directory(addon, ec)) LoadAddon(addon, 0);
++            }
++            if (g_addons.size() > before) {
++                Log("add-ons: %zu from the launcher's DLC folder", g_addons.size() - before);
++            }
++        }
++        LoadLicenses(service_id, label);
++    }
++    Log("add-ons: %zu", g_addons.size());
++    if (!g_addons.empty()) {
++        // The game reads the add-ons again on an entitlement update.
++        Libraries::SystemService::OrbisSystemServiceEvent event{};
++        event.event_type = Libraries::SystemService::OrbisSystemServiceEventType::EntitlementUpdate;
++        std::lock_guard events(Libraries::SystemService::g_event_queue_mutex);
++        Libraries::SystemService::g_event_queue.push(event);
++    }
++    return 0;
++}
++
++SYSV s32 sceAppContentAppParamGetInt(s32 id, s32* value) {
++    if (!value) return kParameter;
++    auto* sfo = Common::Singleton<PSF>::Instance();
++    std::optional<s32> result;
++    switch (id) {
++    case ORBIS_APP_CONTENT_APPPARAM_ID_SKU_FLAG:
++        result = ORBIS_APP_CONTENT_APPPARAM_SKU_FLAG_FULL;
++        break;
++    case 1: case 2: case 3: case 4:
++        result = sfo->GetInteger(fmt::format("USER_DEFINED_PARAM_{}", id));
++        break;
++    default:
++        return kParameter;
++    }
++    *value = result.value_or(0);
++    return 0;
++}
++
++SYSV s32 sceAppContentGetAddcontInfoList(u32 service_label, OrbisAppContentAddcontInfo* list,
++                                         u32 capacity, u32* count) {
++    std::lock_guard lock(g_mutex);
++    if (!g_initialized) return kNotInitialized;
++    if (service_label > 7) return kParameter;
++    u32 matching = 0;
++    for (const Addon& a : g_addons) matching += a.service_label == service_label;
++    if (capacity == 0 || !list) {
++        if (!count) return kParameter;
++        *count = matching;
++        return 0;
++    }
++    u32 written = 0;
++    for (const Addon& a : g_addons) {
++        if (written == capacity) break;
++        if (a.service_label != service_label) continue;
++        CopyLabel(list[written].entitlement_label.data, a.label);
++        list[written].status = a.status;
++        ++written;
++    }
++    if (count) *count = written;
++    return 0;
++}
++
++SYSV s32 sceAppContentGetAddcontInfo(u32 service_label, const OrbisNpUnifiedEntitlementLabel* label,
++                                     OrbisAppContentAddcontInfo* info) {
++    std::lock_guard lock(g_mutex);
++    if (!g_initialized) return kNotInitialized;
++    if (service_label > 7 || !label || !info) return kParameter;
++    const Addon* a = Find(service_label, label);
++    if (!a) return kNoEntitlement;
++    CopyLabel(info->entitlement_label.data, a->label);
++    info->status = a->status;
++    return 0;
++}
++
++SYSV s32 sceAppContentAddcontMount(u32 service_label, const OrbisNpUnifiedEntitlementLabel* label,
++                                   OrbisAppContentMountPoint* mount_point) {
++    std::lock_guard lock(g_mutex);
++    if (!g_initialized) return kNotInitialized;
++    if (service_label > 7 || !label || !mount_point) return kParameter;
++    const Addon* a = Find(service_label, label);
++    if (!a || a->folder.empty()) return kNotFound;  // a license without content: nothing to mount
++    std::snprintf(mount_point->data, sizeof(mount_point->data), "/addcont%zu",
++                  size_t(a - g_addons.data()));
++    Common::Singleton<Core::FileSys::MntPoints>::Instance()->Mount(a->folder, mount_point->data, true);
++    return 0;
++}
++
++SYSV s32 sceAppContentAddcontUnmount(const OrbisAppContentMountPoint* mount_point) {
++    if (!g_initialized) return kNotInitialized;
++    if (!mount_point) return kParameter;
++    const std::string point(mount_point->data, strnlen(mount_point->data, sizeof(mount_point->data)));
++    Common::Singleton<Core::FileSys::MntPoints>::Instance()->Unmount(point);
++    return 0;
++}
++
++}  // namespace
++
++void RegisterAppContent() {
++    RB4_REGISTER(libSceAppContent, "R9lA82OraNs", sceAppContentInitialize);
++    RB4_REGISTER(libSceAppContent, "99b82IKXpH4", sceAppContentAppParamGetInt);
++    RB4_REGISTER(libSceAppContent, "xnd8BJzAxmk", sceAppContentGetAddcontInfoList);
++    RB4_REGISTER(libSceAppContent, "m47juOmH0VE", sceAppContentGetAddcontInfo);
++    RB4_REGISTER(libSceAppContent, "VANhIWcqYak", sceAppContentAddcontMount);
++    RB4_REGISTER(libSceAppContent, "3rHWaV-1KC4", sceAppContentAddcontUnmount);
++}
++
++}  // namespace rb4
+diff --git a/src/rb4native/host/lib_audioin.cpp b/src/rb4native/host/lib_audioin.cpp
+new file mode 100644
+index 00000000..1c2bf745
+--- /dev/null
++++ b/src/rb4native/host/lib_audioin.cpp
+@@ -0,0 +1,236 @@
++// libSceAudioIn: the singers' microphones. Each user (player) gets the microphone the launcher's
++// microphone page gave that player (one channel of its device and a gain, or the configured
++// default), read with SDL; a microphone that cannot be opened is silent, so the game, which stops
++// using microphones when one fails to open, keeps the others.
++
++#include <array>
++#include <charconv>
++#include <cmath>
++#include <cstring>
++#include <memory>
++#include <mutex>
++#include <optional>
++#include <string>
++#include <vector>
++
++#include <SDL3/SDL.h>
++
++#include "common/string_util.h"
++#include "core/emulator_settings.h"
++#include "core/user_settings.h"
++#include "imports.h"
++#include "input/instruments.h"
++#include "log.h"
++
++namespace rb4 {
++namespace {
++
++constexpr s32 kInvalidHandle = s32(0x80260101);
++constexpr s32 kInvalidSize = s32(0x80260102);
++constexpr s32 kInvalidFreq = s32(0x80260103);
++constexpr s32 kInvalidPointer = s32(0x80260105);
++constexpr s32 kInvalidParam = s32(0x80260106);
++constexpr s32 kPortFull = s32(0x80260107);
++constexpr s32 kNotOpened = s32(0x80260109);
++constexpr u32 kSilentDeviceNone = 1;
++constexpr size_t kPorts = 7;
++
++// The device with exactly this name, else one differing only by the number Windows gives a device
++// plugged in again.
++std::optional<SDL_AudioDeviceID> FindRecordingDevice(const std::string& name) {
++    int count = 0;
++    SDL_AudioDeviceID* devices = SDL_GetAudioRecordingDevices(&count);
++    const std::string unnumbered = Common::RemoveDeviceInstanceNumbers(name);
++    std::optional<SDL_AudioDeviceID> found;
++    for (int i = 0; devices && i < count; ++i) {
++        const char* device = SDL_GetAudioDeviceName(devices[i]);
++        if (!device) continue;
++        if (name == device) {
++            found = devices[i];
++            break;
++        }
++        if (!found && Common::RemoveDeviceInstanceNumbers(device) == unnumbered) found = devices[i];
++    }
++    SDL_free(devices);
++    return found;
++}
++
++struct Port {
++    std::mutex mutex;
++    u32 frames = 0;     // per Input call
++    u32 freq = 0;
++    u32 channels = 0;   // 1 or 2, 16-bit
++    int pick = 0;       // the device's channel heard (1-based), 0 all as the device gives them
++    float gain = 1.0f;
++    int device_channels = 0;  // with pick: the device's channel count
++    SDL_AudioStream* stream = nullptr;
++    bool none = false;  // no microphone: silence, and the silent state says so
++    std::vector<s16> device_buffer;
++
++    ~Port() {
++        if (stream) SDL_DestroyAudioStream(stream);
++    }
++
++    void Open(const std::string& wanted) {
++        const std::string name = wanted.empty() ? EmulatorSettings.GetSDLMicDevice() : wanted;
++        SDL_AudioDeviceID id = 0;
++        if (name == "None") {
++            none = true;
++            return;
++        }
++        if (name == "Default Device") {
++            id = SDL_AUDIO_DEVICE_DEFAULT_RECORDING;
++        } else if (const auto named = FindRecordingDevice(name)) {
++            id = *named;
++        } else {
++            const char* end = name.data() + name.size();
++            const auto parsed = std::from_chars(name.data(), end, id);
++            if (parsed.ec != std::errc{} || parsed.ptr != end) {
++                Log("microphone \"%s\" not found: silent", name.c_str());
++                none = true;
++                return;
++            }
++        }
++        SDL_AudioSpec spec{};
++        spec.format = SDL_AUDIO_S16;
++        spec.channels = int(channels);
++        spec.freq = int(freq);
++        if (pick > 0) {
++            // One channel of the device (an audio interface's input): all of them are read, and
++            // Read keeps that one.
++            SDL_AudioSpec device{};
++            int device_frames = 0;
++            if (SDL_GetAudioDeviceFormat(id, &device, &device_frames) && pick <= device.channels) {
++                device_channels = device.channels;
++                spec.channels = device_channels;
++            }
++        }
++        stream = SDL_OpenAudioDeviceStream(id, &spec, nullptr, nullptr);
++        if (stream && !SDL_ResumeAudioStreamDevice(stream)) {
++            SDL_DestroyAudioStream(stream);
++            stream = nullptr;
++        }
++        if (!stream) Log("microphone \"%s\" cannot be opened: %s", name.c_str(), SDL_GetError());
++    }
++
++    void ApplyGain(s16* samples, size_t count) const {
++        if (gain == 1.0f) return;
++        for (size_t i = 0; i < count; ++i) {
++            const float v = float(samples[i]) * gain;
++            samples[i] = s16(v > 32767.0f ? 32767.0f : v < -32768.0f ? -32768.0f : v);
++        }
++    }
++
++    // One call's frames: waits up to a second for them; silence without a microphone.
++    s32 Read(s16* out) {
++        const size_t samples = size_t(frames) * channels;
++        if (!stream) {
++            std::memset(out, 0, samples * sizeof(s16));
++            return s32(frames);
++        }
++        const int from_channels = device_channels > 0 ? device_channels : int(channels);
++        const int wanted = int(frames) * from_channels * int(sizeof(s16));
++        for (int waited = 0; SDL_GetAudioStreamAvailable(stream) < wanted; ++waited) {
++            if (waited >= 1000) return 0;
++            SDL_Delay(1);
++        }
++        if (device_channels == 0) {
++            const int bytes = SDL_GetAudioStreamData(stream, out, int(samples * sizeof(s16)));
++            if (bytes < 0) return 0;
++            const size_t got = size_t(bytes) / sizeof(s16);
++            ApplyGain(out, got);
++            return s32(got / channels);
++        }
++        device_buffer.resize(size_t(frames) * size_t(device_channels));
++        const int bytes = SDL_GetAudioStreamData(stream, device_buffer.data(),
++                                                 int(device_buffer.size() * sizeof(s16)));
++        if (bytes < 0) return 0;
++        const size_t got = size_t(bytes) / (sizeof(s16) * size_t(device_channels));
++        for (size_t f = 0; f < got; ++f) {
++            const s16 sample = device_buffer[f * size_t(device_channels) + size_t(pick - 1)];
++            for (u32 c = 0; c < channels; ++c) out[f * channels + c] = sample;
++        }
++        ApplyGain(out, got * channels);
++        return s32(got);
++    }
++};
++
++std::mutex g_ports_mutex;
++std::array<std::shared_ptr<Port>, kPorts> g_ports;
++
++// Handles: 0x30000000 | type << 16 | the port's index.
++std::shared_ptr<Port> PortOf(s32 handle) {
++    if ((handle & 0x7F000000) != 0x30000000 || size_t(handle & 0xFF) >= kPorts) return nullptr;
++    std::lock_guard lock(g_ports_mutex);
++    return g_ports[size_t(handle & 0xFF)];
++}
++
++SYSV s32 sceAudioInOpen(s32 user, u32 type, u32 index, u32 frames, u32 freq, u32 format) {
++    (void)index;
++    if (frames == 0 || frames > 2048) return kInvalidSize;
++    if (format != 0 && format != 2) return kInvalidParam;  // 16-bit mono, 16-bit stereo
++    if (freq != 16000 && freq != 48000) return kInvalidFreq;
++    auto port = std::make_shared<Port>();
++    port->frames = frames;
++    port->freq = freq;
++    port->channels = format == 2 ? 2 : 1;
++    std::string device;
++    if (const auto* u = UserManagement.GetUserByID(user)) {
++        device = Input::Instruments::GetMicrophone(u->player_index);
++        const auto tuning = Input::Instruments::GetMicrophoneTuning(u->player_index);
++        port->pick = tuning.channel;
++        port->gain = std::pow(10.0f, float(tuning.gain_db) / 20.0f);
++    }
++    std::lock_guard lock(g_ports_mutex);
++    size_t slot = 0;
++    while (slot < kPorts && g_ports[slot]) ++slot;
++    if (slot == kPorts) return kPortFull;
++    port->Open(device);
++    g_ports[slot] = std::move(port);
++    const s32 handle = s32((type << 16) | u32(slot) | 0x30000000u);
++    Log("microphone: user %d, port %zu, %u frames at %u Hz, %u channel(s)%s", user, slot, frames,
++        freq, format == 2 ? 2u : 1u, g_ports[slot]->stream ? "" : " (silent)");
++    return handle;
++}
++
++SYSV s32 sceAudioInHqOpen(s32 user, u32 type, u32 index, u32 frames, u32 freq, u32 format) {
++    return sceAudioInOpen(user, type, index, frames, freq, format);
++}
++
++SYSV s32 sceAudioInClose(s32 handle) {
++    if ((handle & 0x7F000000) != 0x30000000 || size_t(handle & 0xFF) >= kPorts) {
++        return kInvalidHandle;
++    }
++    std::shared_ptr<Port> port;
++    {
++        std::lock_guard lock(g_ports_mutex);
++        port = std::move(g_ports[size_t(handle & 0xFF)]);
++    }
++    return port ? 0 : kNotOpened;
++}
++
++SYSV s32 sceAudioInInput(s32 handle, void* out) {
++    if (!out) return kInvalidPointer;
++    const auto port = PortOf(handle);
++    if (!port) return kNotOpened;
++    std::lock_guard lock(port->mutex);
++    return port->Read(static_cast<s16*>(out));
++}
++
++SYSV s32 sceAudioInGetSilentState(s32 handle) {
++    const auto port = PortOf(handle);
++    if (!port) return kNotOpened;
++    return port->none ? s32(kSilentDeviceNone) : 0;
++}
++
++}  // namespace
++
++void RegisterAudioIn() {
++    RB4_REGISTER(libSceAudioIn, "5NE8Sjc7VC8", sceAudioInOpen);
++    RB4_REGISTER(libSceAudioIn, "nya-R5gDYhM", sceAudioInHqOpen);
++    RB4_REGISTER(libSceAudioIn, "Jh6WbHhnI68", sceAudioInClose);
++    RB4_REGISTER(libSceAudioIn, "LozEOU8+anM", sceAudioInInput);
++    RB4_REGISTER(libSceAudioIn, "BohEAQ7DlUE", sceAudioInGetSilentState);
++}
++
++}  // namespace rb4
+diff --git a/src/rb4native/host/lib_devices.cpp b/src/rb4native/host/lib_devices.cpp
+new file mode 100644
+index 00000000..bdd219f8
+--- /dev/null
++++ b/src/rb4native/host/lib_devices.cpp
+@@ -0,0 +1,211 @@
++// The console's devices and system dialogs a PC game does not need: USB devices (none: the
++// controllers are the pad library's), the audio decoder (the game's FMOD decodes its own audio, so
++// the codecs register but no instance is made), 3D audio and the video decoder (not available: the
++// game uses audio out and its own Bink videos), the system dialogs (finished at once: the message,
++// save data and on-screen keyboard dialogs draw nothing), and the trophy list's parts the game
++// never shows.
++
++#include <algorithm>
++#include <atomic>
++#include <chrono>
++#include <thread>
++
++#include "imports.h"
++#include "log.h"
++
++namespace rb4 {
++namespace {
++
++#define RB4_REGISTER_AS(library, nid, name, function) \
++    ::rb4::RegisterImport(#library, nid, name, reinterpret_cast<void*>(&function))
++
++// ---- libSceUsbd: no USB device is connected.
++
++constexpr s32 kUsbdNoDevice = s32(0x80240004);
++struct PsTimeval {
++    s64 seconds;
++    s64 microseconds;
++};
++void* g_no_devices[1] = {nullptr};
++
++SYSV s32 UsbdOk() {
++    return 0;
++}
++SYSV s32 UsbdNoDevice() {
++    return kUsbdNoDevice;
++}
++SYSV void UsbdNothing() {}
++SYSV s64 sceUsbdGetDeviceList(void*** list) {
++    if (list) *list = g_no_devices;
++    return 0;
++}
++// The game's USB thread waits here for events: it waits the timeout (at most a second), as there
++// are none.
++SYSV s32 sceUsbdHandleEventsTimeout(const PsTimeval* timeout) {
++    s64 us = timeout ? timeout->seconds * 1000000 + timeout->microseconds : 1000000;
++    std::this_thread::sleep_for(std::chrono::microseconds(std::clamp<s64>(us, 1000, 1000000)));
++    return 0;
++}
++SYSV void* sceUsbdAllocTransfer(s32 iso_packets) {
++    (void)iso_packets;
++    return nullptr;
++}
++
++// ---- libSceAjm: the codecs register; an instance (a decode) is not supported.
++
++constexpr s32 kAjmCodecNotSupported = s32(0x80930008);
++SYSV s32 sceAjmInitialize(s64 reserved, u32* context) {
++    (void)reserved;
++    if (context) *context = 1;
++    return 0;
++}
++SYSV s32 AjmOk() {
++    return 0;
++}
++SYSV s32 AjmNotSupported() {
++    return kAjmCodecNotSupported;
++}
++
++// ---- libSceAudio3d, libSceVideodec2: not available.
++
++SYSV s32 Audio3dNotSupported() {
++    return s32(0x80EA0008);  // SCE_AUDIO3D_ERROR_NOT_SUPPORTED
++}
++SYSV s32 Videodec2Fail() {
++    return s32(0x811D0100);  // SCE_VIDEODEC2_ERROR_API_FAIL
++}
++
++// ---- The system dialogs: opened, they are finished at once (status 3), having shown nothing.
++
++enum DialogStatus : s32 { kNone = 0, kInitialized = 1, kFinished = 3 };
++std::atomic<s32> g_message_dialog{kNone};
++std::atomic<s32> g_save_dialog{kNone};
++
++SYSV s32 sceCommonDialogInitialize() {
++    return 0;
++}
++SYSV s32 sceMsgDialogInitialize() {
++    g_message_dialog = kInitialized;
++    return 0;
++}
++SYSV s32 sceMsgDialogOpen(const void* param) {
++    (void)param;
++    Log("message dialog: opened; finished at once (the runtime draws no system dialogs)");
++    g_message_dialog = kFinished;
++    return 0;
++}
++SYSV s32 sceMsgDialogUpdateStatus() {
++    return g_message_dialog;
++}
++SYSV s32 sceMsgDialogTerminate() {
++    g_message_dialog = kNone;
++    return 0;
++}
++SYSV s32 sceSaveDataDialogInitialize() {
++    g_save_dialog = kInitialized;
++    return 0;
++}
++SYSV s32 sceSaveDataDialogOpen(const void* param) {
++    (void)param;
++    Log("save data dialog: opened; finished at once");
++    g_save_dialog = kFinished;
++    return 0;
++}
++SYSV s32 sceSaveDataDialogUpdateStatus() {
++    return g_save_dialog;
++}
++SYSV s32 sceSaveDataDialogClose(const void* param) {
++    (void)param;
++    g_save_dialog = kFinished;
++    return 0;
++}
++SYSV s32 sceSaveDataDialogTerminate() {
++    g_save_dialog = kNone;
++    return 0;
++}
++// The keyboard of libSceIme: open, it sends no key events (the game's own keyboard and the pad
++// library's keys are what a PC player uses).
++SYSV s32 ImeOk() {
++    return 0;
++}
++
++// ---- libSceNpTrophy's list, icons and screenshots: the game never shows them; not supported.
++
++SYSV s32 TrophyNotSupported() {
++    return s32(0x80551622);  // SCE_NP_TROPHY_ERROR_NOT_SUPPORTED
++}
++SYSV s32 sceNpTrophyAbortHandle(s32 handle) {
++    (void)handle;
++    return 0;
++}
++
++}  // namespace
++
++void RegisterDevices() {
++    RB4_REGISTER_AS(libSceUsbd, "TOhg7P6kTH4", "sceUsbdInit", UsbdOk);
++    RB4_REGISTER_AS(libSceUsbd, "Fq6+0Fm55xU", "sceUsbdExit", UsbdNothing);
++    RB4_REGISTER(libSceUsbd, "8qB9Ar4P5nc", sceUsbdGetDeviceList);
++    RB4_REGISTER_AS(libSceUsbd, "EQ6SCLMqzkM", "sceUsbdFreeDeviceList", UsbdNothing);
++    RB4_REGISTER(libSceUsbd, "+wU6CGuZcWk", sceUsbdHandleEventsTimeout);
++    RB4_REGISTER(libSceUsbd, "0ktE1PhzGFU", sceUsbdAllocTransfer);
++    RB4_REGISTER_AS(libSceUsbd, "-sgi7EeLSO8", "sceUsbdFreeTransfer", UsbdNothing);
++    RB4_REGISTER_AS(libSceUsbd, "t3J5pXxhJlI", "sceUsbdFillInterruptTransfer", UsbdNothing);
++    RB4_REGISTER_AS(libSceUsbd, "Hvd3S--n25w", "sceUsbdFreeConfigDescriptor", UsbdNothing);
++    RB4_REGISTER_AS(libSceUsbd, "HarYYlaFGJY", "sceUsbdClose", UsbdNothing);
++    for (const char* nid : {"-KNh1VFIzlM", "MlW6deWfPp0", "RRKFcKQ1Ka4", "t7WE9mb1TB8", "Dkm5qe8j3XE",
++                            "-JBoEtvTxvA", "GjlCrU4GcIY", "bhomgbiQgeo", "t4gUfGsjk+g", "VJ6oMq-Di2U",
++                            "L0EHgZZNVas"}) {
++        // cancel and submit a transfer, check connected, control transfer, the bus number, the
++        // config and other descriptors, the device address and descriptor, a string descriptor, open
++        ::rb4::RegisterImport("libSceUsbd", nid, "sceUsbd (no device)",
++                              reinterpret_cast<void*>(&UsbdNoDevice));
++    }
++
++    RB4_REGISTER(libSceAjm, "dl+4eHSzUu4", sceAjmInitialize);
++    RB4_REGISTER_AS(libSceAjm, "Q3dyFuwGn64", "sceAjmModuleRegister", AjmOk);
++    RB4_REGISTER_AS(libSceAjm, "Wi7DtlLV+KI", "sceAjmModuleUnregister", AjmOk);
++    RB4_REGISTER_AS(libSceAjm, "MHur6qCsUus", "sceAjmFinalize", AjmOk);
++    RB4_REGISTER_AS(libSceAjm, "RbLbuKv8zho", "sceAjmInstanceDestroy", AjmOk);
++    for (const char* nid : {"AxoDrINp4J8", "WfAiBW8Wcek", "dmDybN--Fn8", "ElslOCpOIns", "fFFkk0xfGWs",
++                            "-qLsfDAywIY"}) {
++        // instance create, batch error dump, job control and run, batch start and wait
++        ::rb4::RegisterImport("libSceAjm", nid, "sceAjm (no codec)",
++                              reinterpret_cast<void*>(&AjmNotSupported));
++    }
++
++    for (const char* nid : {"pZlOm1aF3aA", "ucEsi62soTo", "HbxYY27lK6E", "9tEwE0GV0qo", "UmCvjSmuZIw",
++                            "jO2tec4dJ2M", "4uyHN9q4ZeU", "1HXxo-+1qCw", "lw0qrdSjZt8", "OyVqOeVNtSk",
++                            "YaaDbDwKpFM", "XeDDK0xJWQA", "VEVhZ9qd4ZY", "Yq9bfUQ0uJg", "WW1TS2iz5yc"}) {
++        ::rb4::RegisterImport("libSceAudio3d", nid, "sceAudio3d (not supported)",
++                              reinterpret_cast<void*>(&Audio3dNotSupported));
++    }
++    for (const char* nid : {"eD+X2SmxUt4", "CNNRoRYd8XI", "852F5+q6+iM", "jwImxXRGSKA", "l1hXwscLuCY",
++                            "RnDibcGCPKw", "qqMCwlULR+E", "UvtA3FAiF4Y", "wJXikG6QFN8"}) {
++        ::rb4::RegisterImport("libSceVideodec2", nid, "sceVideodec2 (not available)",
++                              reinterpret_cast<void*>(&Videodec2Fail));
++    }
++
++    RB4_REGISTER(libSceCommonDialog, "uoUpLGNkygk", sceCommonDialogInitialize);
++    RB4_REGISTER(libSceMsgDialog, "lDqxaY1UbEo", sceMsgDialogInitialize);
++    RB4_REGISTER(libSceMsgDialog, "b06Hh0DPEaE", sceMsgDialogOpen);
++    RB4_REGISTER(libSceMsgDialog, "6fIC3XKt2k0", sceMsgDialogUpdateStatus);
++    RB4_REGISTER(libSceMsgDialog, "ePw-kqZmelo", sceMsgDialogTerminate);
++    RB4_REGISTER(libSceSaveDataDialog, "s9e3+YpRnzw", sceSaveDataDialogInitialize);
++    RB4_REGISTER(libSceSaveDataDialog, "4tPhsP6FpDI", sceSaveDataDialogOpen);
++    RB4_REGISTER(libSceSaveDataDialog, "KK3Bdg1RWK0", sceSaveDataDialogUpdateStatus);
++    RB4_REGISTER(libSceSaveDataDialog, "fH46Lag88XY", sceSaveDataDialogClose);
++    RB4_REGISTER(libSceSaveDataDialog, "YuH2FA7azqQ", sceSaveDataDialogTerminate);
++    RB4_REGISTER_AS(libSceIme, "eaFXjfJv3xs", "sceImeKeyboardOpen", ImeOk);
++    RB4_REGISTER_AS(libSceIme, "PMVehSlfZ94", "sceImeKeyboardClose", ImeOk);
++    RB4_REGISTER_AS(libSceIme, "-4GCfYdNF1s", "sceImeUpdate", ImeOk);
++
++    RB4_REGISTER(libSceNpTrophy, "aTnHs7W-9Uk", sceNpTrophyAbortHandle);
++    for (const char* nid : {"HLwz1fRIycA", "YYP3f2W09og", "w4uMPmErD4I", "wTUwGfspKic", "eBL+l6HG9xk",
++                            "qqUVGDgQBm0", "d9jpdPz5f-8", "cqGkYAN-gRw"}) {
++        // the game's, a group's and a trophy's icon and info, the trophy list, a screenshot
++        ::rb4::RegisterImport("libSceNpTrophy", nid, "sceNpTrophy (not supported)",
++                              reinterpret_cast<void*>(&TrophyNotSupported));
++    }
++}
++
++}  // namespace rb4
+diff --git a/src/rb4native/host/lib_services.cpp b/src/rb4native/host/lib_services.cpp
+index f556eabc..7c38b5c9 100644
+--- a/src/rb4native/host/lib_services.cpp
++++ b/src/rb4native/host/lib_services.cpp
+@@ -1,78 +1,138 @@
+-// The system services a game asks about at startup: the user (one, signed in as "Player"), the
+-// system settings, the PlayGo state (everything installed), the app's parameters, system modules
+-// (always loaded), the clock, and the controller (none connected yet).
++// The system services a game asks about: its users (shadPS4's user manager: the players logged in
++// as their controllers connect, named by the launcher's profiles), the system settings, the PlayGo
++// state (everything installed), system modules (always loaded), the clock, and the services a PC
++// does not have (remote play, video recording, live streaming, the disc map).
+ 
++#include <cstdio>
+ #include <cstring>
+ #include <ctime>
++#include <mutex>
++#include <queue>
++#include <string>
+ 
+ #include <windows.h>
+ 
++#include "core/emulator_settings.h"
++#include "core/libraries/np/np_manager.h"
++#include "core/libraries/system/systemservice.h"
++#include "core/libraries/system/userservice.h"
++#include "core/user_settings.h"
+ #include "errors.h"
+ #include "imports.h"
+ #include "log.h"
+ 
++// The event queues shadPS4's core fills: logins and logouts (its user manager, as controllers
++// connect), the add-ons' entitlement update (lib_appcontent.cpp) and invitations (its online part).
++namespace Libraries::UserService {
++extern std::queue<OrbisUserServiceEvent> user_service_event_queue;
++}
++namespace Libraries::SystemService {
++extern bool g_splash_status;
++extern std::queue<OrbisSystemServiceEvent> g_event_queue;
++extern std::mutex g_event_queue_mutex;
++}
++
+ namespace rb4 {
+ namespace {
+ 
+-constexpr s32 kUser = 1;
+-
+ // ---- libSceUserService
+ 
++constexpr s32 kUserInvalid = -1;
++constexpr s32 kUserErrorInvalidArgument = s32(0x80960005);
++constexpr s32 kUserErrorNoEvent = s32(0x80960007);
++
+ SYSV s32 sceUserServiceInitialize(const void* params) {
+     (void)params;
+     return 0;
+ }
+ SYSV s32 sceUserServiceGetInitialUser(s32* user) {
+-    *user = kUser;
++    if (!user) return kUserErrorInvalidArgument;
++    *user = UserManagement.GetDefaultUser().user_id;
+     return 0;
+ }
+ SYSV s32 sceUserServiceGetLoginUserIdList(s32* list) {
+-    list[0] = kUser;
+-    list[1] = list[2] = list[3] = -1;  // SCE_USER_SERVICE_USER_ID_INVALID
++    if (!list) return kUserErrorInvalidArgument;
++    const auto users = UserManagement.GetLoggedInUsers();
++    for (size_t i = 0; i < 4; ++i) {
++        list[i] = i < users.size() && users[i] ? users[i]->user_id : kUserInvalid;
++    }
+     return 0;
+ }
+ SYSV s32 sceUserServiceGetUserName(s32 user, char* name, u64 size) {
+-    (void)user;
+-    strncpy_s(name, size, "Player", _TRUNCATE);
++    if (user == kUserInvalid || !name) return kUserErrorInvalidArgument;
++    std::string text = "Player";
++    if (const auto* u = UserManagement.GetUserByID(user)) text = u->user_name;
++    strncpy_s(name, size, text.c_str(), _TRUNCATE);
+     return 0;
+ }
+-SYSV s32 sceUserServiceGetEvent(void* event) {
+-    (void)event;
+-    return s32(0x80960007);  // SCE_USER_SERVICE_ERROR_NO_EVENT
++SYSV s32 sceUserServiceGetEvent(Libraries::UserService::OrbisUserServiceEvent* event) {
++    auto& queue = Libraries::UserService::user_service_event_queue;
++    if (queue.empty()) return kUserErrorNoEvent;
++    *event = queue.front();
++    queue.pop();
++    // The online part learns of it too (its sign-in state follows the users).
++    Libraries::Np::NpManager::NotifyNpStateFromUserServiceEvent(event->event, event->userId);
++    Log("user service: event %u for user %d", unsigned(event->event), event->userId);
++    return 0;
+ }
+ 
+ // ---- libSceSystemService
+ 
+ // Parameter ids: 1 language, 2 date format, 3 time format, 4 time zone (minutes), 5 summer
+-// time, 6 system name, 7 game parental level, 1000 the enter button (1 = cross).
++// time, 7 game parental level, 1000 the enter button (1 = cross).
++constexpr s32 kSystemErrorParameter = s32(0x80A10003);  // SCE_SYSTEM_SERVICE_ERROR_PARAMETER
+ SYSV s32 sceSystemServiceParamGetInt(s32 id, s32* value) {
++    if (!value) return kSystemErrorParameter;
+     switch (id) {
+-    case 1: *value = 1; break;  // English (United States)
+-    case 1000: *value = 1; break;
+-    default: *value = 0; break;
++    case 1: {
++        // The launcher's language; one newer than the game's SDK (5.00) reads as English (UK).
++        const s32 lang = EmulatorSettings.GetConsoleLanguage();
++        *value = lang == 0x1E ? 0x12 : lang;
++        break;
++    }
++    case 2: *value = 1; break;  // DD/MM/YYYY
++    case 3: *value = 1; break;  // 24 hours
++    case 4: {
++        _tzset();
++        *value = -static_cast<s32>(_timezone / 60);
++        break;
++    }
++    case 5: {
++        const time_t now = time(nullptr);
++        tm local{};
++        localtime_s(&local, &now);
++        *value = local.tm_isdst > 0 ? 1 : 0;
++        break;
++    }
++    case 7: *value = 0; break;  // parental level off
++    case 1000: *value = EmulatorSettings.IsCircleEnter() ? 0 : 1; break;
++    default:
++        Log("system service: parameter %d unknown, 0", id);
++        *value = 0;
++        break;
+     }
+     return 0;
+ }
+-struct SystemServiceStatus {
+-    s32 event_count;
+-    bool system_ui_overlaid;
+-    bool in_background;
+-    bool cpu_mode7_normal;
+-    bool live_streaming;
+-    bool out_of_vr_area;
+-    u8 reserved[125];
+-};
+-SYSV s32 sceSystemServiceGetStatus(SystemServiceStatus* status) {
++SYSV s32 sceSystemServiceGetStatus(Libraries::SystemService::OrbisSystemServiceStatus* status) {
++    if (!status) return kSystemErrorParameter;
++    std::lock_guard lock(Libraries::SystemService::g_event_queue_mutex);
+     std::memset(status, 0, sizeof(*status));
+-    status->cpu_mode7_normal = true;
++    status->event_num = s32(Libraries::SystemService::g_event_queue.size());
++    status->is_cpu_mode7_cpu_normal = true;
+     return 0;
+ }
+ SYSV s32 sceSystemServiceHideSplashScreen() {
++    Libraries::SystemService::g_splash_status = false;  // the renderer stops drawing it
+     return 0;
+ }
+-SYSV s32 sceSystemServiceReceiveEvent(void* event) {
+-    (void)event;
+-    return s32(0x80A10003);  // SCE_SYSTEM_SERVICE_ERROR_NO_EVENT
++SYSV s32 sceSystemServiceReceiveEvent(Libraries::SystemService::OrbisSystemServiceEvent* event) {
++    if (!event) return kSystemErrorParameter;
++    std::lock_guard lock(Libraries::SystemService::g_event_queue_mutex);
++    auto& queue = Libraries::SystemService::g_event_queue;
++    if (queue.empty()) return s32(0x80A10004);  // SCE_SYSTEM_SERVICE_ERROR_NO_EVENT
++    *event = queue.front();
++    queue.pop();
++    return 0;
+ }
+ 
+ // ---- libScePlayGo: the whole game is installed and on the fastest storage.
+@@ -112,48 +172,76 @@ SYSV s32 scePlayGoGetToDoList(s32 handle, void* list, u32 capacity, u32* count)
+     return 0;
+ }
+ 
+-// ---- libSceAppContent
++// ---- libSceSysmodule: every module counts as loaded (the runtime and shadPS4's renderer provide
++// them all from the start).
+ 
+-struct AppContentBootParam {
+-    u8 reserved1[4];
+-    u32 attr;
+-    u8 reserved2[32];
+-};
+-SYSV s32 sceAppContentInitialize(const void* params, AppContentBootParam* boot) {
+-    (void)params;
+-    if (boot) std::memset(boot, 0, sizeof(*boot));
+-    return 0;
+-}
+-SYSV s32 sceAppContentAppParamGetInt(s32 id, s32* value) {
++SYSV s32 sceSysmoduleLoadModule(u16 id) {
+     (void)id;
+-    *value = 0;
+     return 0;
+ }
+-SYSV s32 sceAppContentGetAddcontInfoList(u32 label, void* list, u32 capacity, u32* count) {
+-    (void)label;
+-    (void)list;
+-    (void)capacity;
+-    if (count) *count = 0;
++SYSV s32 sceSysmoduleLoadModuleInternalWithArg(u32 id, s32 argc, const void* argv, u64 unk, s32* result) {
++    (void)id;
++    (void)argc;
++    (void)argv;
++    (void)unk;
++    if (result) *result = 0;
+     return 0;
+ }
+-
+-// ---- libSceSysmodule: every module counts as loaded.
+-
+-SYSV s32 sceSysmoduleLoadModule(u16 id) {
++SYSV s32 sceSysmoduleIsLoaded(u16 id) {
+     (void)id;
+     return 0;
+ }
+-SYSV s32 sceSysmoduleIsLoaded(u16 id) {
++SYSV s32 sceSysmoduleUnloadModule(u16 id) {
+     (void)id;
+     return 0;
+ }
+ 
+-// ---- libSceRtc
++// ---- libSceRtc: ticks are microseconds since 0001-01-01 00:00:00 UTC.
+ 
+ struct RtcDateTime {
+     u16 year, month, day, hour, minute, second;
+     u32 microsecond;
+ };
++constexpr u64 kUnixEpochTicks = 0xDCBFFEFF2BC000ull;
++constexpr u64 kTicksPerDay = 86400000000ull;
++constexpr s32 kRtcInvalidPointer = s32(0x80B50002);
++constexpr s32 kRtcInvalidValue = s32(0x80B50003);
++
++// Days since 1970-01-01 of a date, and back (Howard Hinnant's civil-date algorithms).
++s64 DaysFromCivil(s64 y, unsigned m, unsigned d) {
++    y -= m <= 2;
++    const s64 era = (y >= 0 ? y : y - 399) / 400;
++    const unsigned yoe = unsigned(y - era * 400);
++    const unsigned doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1;
++    const unsigned doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
++    return era * 146097 + s64(doe) - 719468;
++}
++void CivilFromDays(s64 z, s64& y, unsigned& m, unsigned& d) {
++    z += 719468;
++    const s64 era = (z >= 0 ? z : z - 146096) / 146097;
++    const unsigned doe = unsigned(z - era * 146097);
++    const unsigned yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
++    y = s64(yoe) + era * 400;
++    const unsigned doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
++    const unsigned mp = (5 * doy + 2) / 153;
++    d = doy - (153 * mp + 2) / 5 + 1;
++    m = mp < 10 ? mp + 3 : mp - 9;
++    y += m <= 2;
++}
++u64 TickOf(const RtcDateTime& t) {
++    const s64 days = DaysFromCivil(t.year, t.month, t.day) - DaysFromCivil(1, 1, 1);
++    return u64(days) * kTicksPerDay +
++           (u64(t.hour) * 3600 + u64(t.minute) * 60 + u64(t.second)) * 1000000ull + t.microsecond;
++}
++bool ValidDate(const RtcDateTime& t) {
++    static const u8 kDays[] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
++    if (t.year < 1 || t.year > 9999 || t.month < 1 || t.month > 12) return false;
++    const bool leap = (t.year % 4 == 0 && t.year % 100 != 0) || t.year % 400 == 0;
++    const unsigned days = kDays[t.month - 1] + (t.month == 2 && leap ? 1 : 0);
++    return t.day >= 1 && t.day <= days && t.hour < 24 && t.minute < 60 && t.second < 60 &&
++           t.microsecond < 1000000;
++}
++
+ SYSV s32 sceRtcGetCurrentClockLocalTime(RtcDateTime* out) {
+     SYSTEMTIME t;
+     GetLocalTime(&t);
+@@ -166,6 +254,100 @@ SYSV s32 sceRtcGetCurrentClockLocalTime(RtcDateTime* out) {
+     out->microsecond = u32(t.wMilliseconds) * 1000;
+     return 0;
+ }
++SYSV s32 sceRtcGetCurrentNetworkTick(u64* tick) {
++    if (!tick) return kRtcInvalidPointer;
++    FILETIME now;
++    GetSystemTimePreciseAsFileTime(&now);
++    const u64 hundreds = (u64(now.dwHighDateTime) << 32) | now.dwLowDateTime;  // since 1601
++    *tick = hundreds / 10 + 0xB36168B6A58000ull;  // 1601-01-01's tick
++    return 0;
++}
++SYSV s32 sceRtcGetTime_t(const RtcDateTime* time, s64* seconds) {
++    if (!time || !seconds) return kRtcInvalidPointer;
++    if (!ValidDate(*time)) return kRtcInvalidValue;
++    const u64 tick = TickOf(*time);
++    *seconds = tick < kUnixEpochTicks ? 0 : s64((tick - kUnixEpochTicks) / 1000000ull);
++    return 0;
++}
++SYSV s32 sceRtcSetTick(RtcDateTime* time, const u64* tick) {
++    if (!time || !tick) return kRtcInvalidPointer;
++    const s64 days = s64(*tick / kTicksPerDay) + DaysFromCivil(1, 1, 1);
++    u64 rest = *tick % kTicksPerDay;
++    s64 y;
++    unsigned m, d;
++    CivilFromDays(days, y, m, d);
++    time->year = u16(y);
++    time->month = u16(m);
++    time->day = u16(d);
++    time->hour = u16(rest / 3600000000ull);
++    rest %= 3600000000ull;
++    time->minute = u16(rest / 60000000ull);
++    rest %= 60000000ull;
++    time->second = u16(rest / 1000000ull);
++    time->microsecond = u32(rest % 1000000ull);
++    return 0;
++}
++// An RFC 3339 date and time ("2016-10-06T19:30:00Z", "...+02:00", fractions of a second) as a
++// tick in UTC.
++SYSV s32 sceRtcParseDateTime(u64* tick, const char* text) {
++    if (!tick || !text) return kRtcInvalidPointer;
++    RtcDateTime t{};
++    unsigned year, month, day, hour, minute, second;
++    int used = 0;
++    if (std::sscanf(text, "%4u-%2u-%2u%*1[Tt ]%2u:%2u:%2u%n", &year, &month, &day, &hour, &minute,
++                    &second, &used) != 6) {
++        return kRtcInvalidValue;
++    }
++    t.year = u16(year);
++    t.month = u16(month);
++    t.day = u16(day);
++    t.hour = u16(hour);
++    t.minute = u16(minute);
++    t.second = u16(second);
++    const char* rest = text + used;
++    if (*rest == '.') {
++        u32 scale = 100000;
++        for (++rest; *rest >= '0' && *rest <= '9'; ++rest, scale /= 10) {
++            t.microsecond += u32(*rest - '0') * scale;
++        }
++    }
++    if (!ValidDate(t)) return kRtcInvalidValue;
++    s64 offset_minutes = 0;
++    if (*rest == '+' || *rest == '-') {
++        unsigned oh = 0, om = 0;
++        if (std::sscanf(rest + 1, "%2u:%2u", &oh, &om) != 2) return kRtcInvalidValue;
++        offset_minutes = (*rest == '-' ? -1 : 1) * s64(oh * 60 + om);
++    } else if (*rest != 'Z' && *rest != 'z') {
++        return kRtcInvalidValue;
++    }
++    *tick = TickOf(t) - u64(offset_minutes * 60000000ll);
++    return 0;
++}
++
++// ---- What a PC does not have: remote play, the console's video recording and live streaming,
++// and the disc map (a package installed whole: nothing is on the disc).
++
++SYSV s32 ReturnOk() {
++    return 0;
++}
++SYSV s32 sceDiscMapIsRequestOnHDD(const char* path, s64 offset, s64 bytes, s32* result) {
++    (void)path;
++    (void)offset;
++    (void)bytes;
++    (void)result;
++    return s32(0x81100004);  // SCE_DISC_MAP_ERROR_NO_BITMAP_INFO
++}
++// fJgP+wqifno: where a range of a file is; on the hard drive, all of it.
++SYSV s32 sceDiscMapGetRangeLocation(const char* path, s64 offset, s64 bytes, s32* flags, s32* first,
++                                    s32* second) {
++    (void)path;
++    (void)offset;
++    (void)bytes;
++    if (flags) *flags = 0;
++    if (first) *first = 0;
++    if (second) *second = 0;
++    return 0;
++}
+ 
+ }  // namespace
+ 
+@@ -185,12 +367,26 @@ void RegisterServices() {
+     RB4_REGISTER(libScePlayGo, "73fF1MFU8hA", scePlayGoGetChunkId);
+     RB4_REGISTER(libScePlayGo, "uWIYLFkkwqk", scePlayGoGetLocus);
+     RB4_REGISTER(libScePlayGo, "Nn7zKwnA5q0", scePlayGoGetToDoList);
+-    RB4_REGISTER(libSceAppContent, "R9lA82OraNs", sceAppContentInitialize);
+-    RB4_REGISTER(libSceAppContent, "99b82IKXpH4", sceAppContentAppParamGetInt);
+-    RB4_REGISTER(libSceAppContent, "xnd8BJzAxmk", sceAppContentGetAddcontInfoList);
+     RB4_REGISTER(libSceSysmodule, "g8cM39EUZ6o", sceSysmoduleLoadModule);
++    RB4_REGISTER(libSceSysmodule, "hHrGoGoNf+s", sceSysmoduleLoadModuleInternalWithArg);
+     RB4_REGISTER(libSceSysmodule, "fMP5NHUOaMk", sceSysmoduleIsLoaded);
++    RB4_REGISTER(libSceSysmodule, "eR2bZFAAU0Q", sceSysmoduleUnloadModule);
+     RB4_REGISTER(libSceRtc, "ZPD1YOKI+Kw", sceRtcGetCurrentClockLocalTime);
++    RB4_REGISTER(libSceRtc, "zO9UL3qIINQ", sceRtcGetCurrentNetworkTick);
++    RB4_REGISTER(libSceRtc, "BtqmpTRXHgk", sceRtcGetTime_t);
++    RB4_REGISTER(libSceRtc, "ueega6v3GUw", sceRtcSetTick);
++    RB4_REGISTER(libSceRtc, "NxEI1KByvCI", sceRtcParseDateTime);
++    ::rb4::RegisterImport("libSceRemoteplay", "k1SwgkMSOM8", "sceRemoteplayInitialize",
++                          reinterpret_cast<void*>(&ReturnOk));
++    ::rb4::RegisterImport("libSceRemoteplay", "mrNh78tBpmg", "sceRemoteplayProhibit",
++                          reinterpret_cast<void*>(&ReturnOk));
++    ::rb4::RegisterImport("libSceVideoRecording", "Fc8qxlKINYQ", "sceVideoRecordingSetInfo",
++                          reinterpret_cast<void*>(&ReturnOk));
++    ::rb4::RegisterImport("libSceGameLiveStreaming", "-EHnU68gExU",
++                          "sceGameLiveStreamingPermitServerSideRecording",
++                          reinterpret_cast<void*>(&ReturnOk));
++    RB4_REGISTER(libSceDiscMap, "lbQKqsERhtE", sceDiscMapIsRequestOnHDD);
++    RB4_REGISTER(libSceDiscMap, "fJgP+wqifno", sceDiscMapGetRangeLocation);
+ }
+ 
+ }  // namespace rb4
+diff --git a/src/rb4native/host/runtime.cpp b/src/rb4native/host/runtime.cpp
+index 71fc2aaf..54a65e35 100644
+--- a/src/rb4native/host/runtime.cpp
++++ b/src/rb4native/host/runtime.cpp
+@@ -35,6 +35,9 @@ void RegisterPthread();
+ void RegisterTime();
+ void RegisterFiles();
+ void RegisterServices();
++void RegisterAppContent();
++void RegisterAudioIn();
++void RegisterDevices();
+ void RegisterSaveData();
+ void RegisterTrophies();
+ void RegisterAudio();
+@@ -48,6 +51,9 @@ void RegisterAllImports() {
+     RegisterTime();
+     RegisterFiles();
+     RegisterServices();
++    RegisterAppContent();
++    RegisterAudioIn();
++    RegisterDevices();
+     RegisterSaveData();
+     RegisterTrophies();
+     RegisterAudio();
+@@ -76,11 +82,16 @@ constexpr u64 kBase = 0x40000000ULL;
+ LinkedImage g_image;
+ bool g_prepared = false;
+ 
+-// The libraries the native runtime provides itself; every other library is shadPS4's.
+-// Libraries of the game's that the runtime implements in place of shadPS4's: each function it
+-// implements is the runtime's, any other still shadPS4's (and listed in the log).
+-const std::set<std::string> kOwnedLibraries = {"libSceSaveData", "libSceNpTrophy",
+-                                               "libSceAudioOut", "libScePad"};
++// The libraries the runtime implements in place of shadPS4's: each function the game imports from
++// them is the runtime's (one it does not implement is a logged stub, never shadPS4's). The other
++// libraries are shadPS4's: its renderer's (graphics, video out) and online ones (network, PSN).
++const std::set<std::string> kOwnedLibraries = {
++    "libSceSaveData",    "libSceNpTrophy",       "libSceAudioOut",          "libScePad",
++    "libSceUserService", "libSceSystemService",  "libScePlayGo",            "libSceSysmodule",
++    "libSceAppContent",  "libSceRtc",            "libSceRemoteplay",        "libSceVideoRecording",
++    "libSceDiscMap",     "libSceUsbd",           "libSceGameLiveStreaming", "libSceAjm",
++    "libSceAudioIn",     "libSceAudio3d",        "libSceVideodec2",         "libSceCommonDialog",
++    "libSceMsgDialog",   "libSceSaveDataDialog", "libSceIme"};
+ 
+ bool OursFirst(const std::string& library) {
+     return library == "libkernel" || library == "libScePosix" ||
+@@ -383,14 +394,14 @@ void RunGame(Core::Loader::SymbolsResolver& hle, const std::vector<std::string>&
+         const bool ours_first =
+             (OursFirst(slot.library) && !kShadKernel.count(slot.nid)) || owned;
+         auto it = shad.find({slot.library, slot.nid});
+-        if (owned && !IsRegistered(slot.library, slot.nid) && it != shad.end()) {
++        if (owned && !IsRegistered(slot.library, slot.nid)) {
+             static std::set<std::pair<std::string, std::string>> logged;
+             if (logged.insert({slot.library, slot.nid}).second) {
+-                Log("still shadPS4's: %s %s", slot.library.c_str(), slot.nid.c_str());
++                Log("not the runtime's yet (a stub): %s %s", slot.library.c_str(), slot.nid.c_str());
+             }
+         }
+         if (const OverrideInfo* o = FindOverride(slot.library, slot.nid);
+-            o && it != shad.end() && slot.symbol_type != 1) {
++            o && !owned && it != shad.end() && slot.symbol_type != 1) {
+             *o->original = it->second;
+             u64& thunk = shad_thunks[{"override " + slot.library, slot.nid}];
+             if (!thunk) thunk = TraceThunk(o->name, reinterpret_cast<u64>(o->function));
+@@ -399,7 +410,8 @@ void RunGame(Core::Loader::SymbolsResolver& hle, const std::vector<std::string>&
+         } else if (ours_first && IsRegistered(slot.library, slot.nid)) {
+             value = ResolveImport(slot.library, slot.nid, slot.symbol_type);
+             ++ours;
+-        } else if (it != shad.end() && (!OursFirst(slot.library) || kShadKernel.count(slot.nid))) {
++        } else if (!owned && it != shad.end() &&
++                   (!OursFirst(slot.library) || kShadKernel.count(slot.nid))) {
+             if (slot.symbol_type == 1) {
+                 value = it->second;  // a variable
+             } else {
+-- 
+2.43.0
+

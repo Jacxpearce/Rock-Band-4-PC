@@ -1,0 +1,48 @@
+From 84eca19fea5abc84dcdecf9220664c2211f80cdd Mon Sep 17 00:00:00 2001
+From: RB4Recomp <rb4@local>
+Date: Sat, 19 Dec 2026 18:03:08 -0500
+Subject: [PATCH] rb4native: the game's executable is RB4.exe
+
+---
+ CMakeLists.txt      |  2 ++
+ src/dist/shadps4.rc | 10 +++++-----
+ 2 files changed, 7 insertions(+), 5 deletions(-)
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 9bdbea51..3b44a30c 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -1432,6 +1432,8 @@ set(RB4NATIVE_SOURCES
+     src/rb4native/host/sysv.h
+ )
+ add_executable(RB4Native src/main.cpp ${RB4NATIVE_SOURCES} $<TARGET_OBJECTS:shadps4_objs>)
++# The game's executable is RB4.exe (the target keeps its name).
++set_target_properties(RB4Native PROPERTIES OUTPUT_NAME "RB4")
+ target_compile_definitions(RB4Native PRIVATE RB4_NATIVE=1 RB4NATIVE_WITH_SHADPS4=1)
+ foreach(target shadps4_objs RB4Native)
+     foreach(property INCLUDE_DIRECTORIES COMPILE_DEFINITIONS COMPILE_OPTIONS)
+diff --git a/src/dist/shadps4.rc b/src/dist/shadps4.rc
+index 6b6deb50..64ca609e 100644
+--- a/src/dist/shadps4.rc
++++ b/src/dist/shadps4.rc
+@@ -27,12 +27,12 @@ BEGIN
+         BLOCK "040904b0"
+         BEGIN
+             VALUE "CompanyName", "\0"
+-            VALUE "FileDescription", "Rock Band 4 (RB4Recomp)\0"
++            VALUE "FileDescription", "Rock Band 4\0"
+             VALUE "FileVersion", xstr(EMULATOR_VERSION_MAJOR) "." xstr(EMULATOR_VERSION_MINOR) "." xstr(EMULATOR_VERSION_PATCH) ".0\0"
+-            VALUE "InternalName", "RB4Recomp\0"
+-            VALUE "LegalCopyright", "Copyright 2024-2026 shadPS4 Team and RB4Recomp contributors, GPL-2.0\0"
+-            VALUE "OriginalFilename", "RB4Recomp.exe\0"
+-            VALUE "ProductName", "RB4Recomp\0"
++            VALUE "InternalName", "RB4\0"
++            VALUE "LegalCopyright", "Copyright 2024-2026 shadPS4 Team and Rock Band 4 PC contributors, GPL-2.0\0"
++            VALUE "OriginalFilename", "RB4.exe\0"
++            VALUE "ProductName", "Rock Band 4 PC\0"
+             VALUE "ProductVersion", xstr(EMULATOR_VERSION_MAJOR) "." xstr(EMULATOR_VERSION_MINOR) "." xstr(EMULATOR_VERSION_PATCH) ".0\0"
+         END
+     END
+-- 
+2.43.0
+

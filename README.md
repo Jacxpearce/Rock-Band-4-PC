@@ -9,7 +9,7 @@
 <p align="center">
   <a href="https://github.com/Jacxpearce/Rock-Band-4-PC/releases"><img src="https://img.shields.io/github/v/release/Jacxpearce/Rock-Band-4-PC?include_prereleases&label=download" alt="Download"></a>
   <a href="https://github.com/Jacxpearce/Rock-Band-4-PC/issues"><img src="https://img.shields.io/github/issues/Jacxpearce/Rock-Band-4-PC?label=issues" alt="Issues"></a>
-  <a href="https://discord.com/users/888488035786821632"><img src="https://img.shields.io/badge/Discord-xapplejackfrost-5865F2?logo=discord&logoColor=white" alt="Discord: xapplejackfrost" title="Message xapplejackfrost on Discord"></a>
+  <a href="https://discord.gg/GzQ2yq6QhM"><img src="https://img.shields.io/badge/Discord-Join%20the%20server-5865F2?logo=discord&logoColor=white" alt="Discord: join the server" title="Join the Discord server"></a>
 </p>
 
 **Latest version: 0.7.2**
@@ -158,7 +158,7 @@ from that session. They're all in `logs\` next to the game: `RB4Native.log` (the
 ## 🛠️ For developers
 
 **How it works.** The PS4 has an x86-64 CPU, so Rock Band 4's own code runs **directly on your CPU**, unchanged:
-there's no CPU emulation. `RB4Native.exe` loads the game's code and gives it what the PS4 would: threads, files,
+there's no CPU emulation. `RB4.exe` loads the game's code and gives it what the PS4 would: threads, files,
 memory, saves, trophies, audio and controllers. Graphics, video and a few system libraries still come from shadPS4,
 which translates the PS4's GPU commands to Vulkan. Game files in `mods\` next to the game are read in place of the
 game's own (custom characters, the main menu fix).
@@ -168,7 +168,7 @@ for Windows** component), CMake, Ninja and Git. Then run `_build\build_all.bat`.
 
 1. clones [mothership-q/shadPS4-rb4](https://github.com/mothership-q/shadPS4-rb4) (branch `rb4dx`, commit `39e61201`)
    into `_build\src` and applies `_build\patches\` in order;
-2. builds `RB4Native.exe` and the launcher;
+2. builds `RB4.exe` and the launcher;
 3. downloads Onyx's command line (release `20261016`, once, into `_build\cache\`);
 4. writes the release to `Releases\RB4PC-<version>` and `Releases\RB4PC-<version>.zip`.
 
@@ -193,7 +193,7 @@ and players' reports. Every change is tested in game before release, but if some
 
 ## 📜 License
 
-`RB4Native.exe` is built from shadPS4 and, like this project's patches to it, is under the GPL-2.0-or-later. The
+`RB4.exe` is built from shadPS4 and, like this project's patches to it, is under the GPL-2.0-or-later. The
 launcher is under the MIT License. Third-party components keep their own licenses (`licenses\` in a release); Onyx,
 in `onyx\`, is under the GPL v3, its source linked in `onyx\SOURCE.txt`.
 

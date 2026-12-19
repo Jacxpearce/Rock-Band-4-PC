@@ -20,6 +20,7 @@
 #include <nlohmann/json.hpp>
 
 #include "game.h"
+#include "launcher_log.h"
 #include "net.h"
 #include "zip.h"
 
@@ -497,6 +498,11 @@ void Update::Run(Release release, std::filesystem::path exe_dir) {
 void CleanUpAfterUpdate(const std::filesystem::path& exe_dir) {
   std::error_code ec;
   std::filesystem::remove_all(exe_dir / L"update", ec);
+  // Files earlier releases had and this one has not (an update writes the new release's files only).
+  for (const char* retired : game::kRetiredFiles) {
+    const std::filesystem::path path = exe_dir / FromUtf8(retired);
+    if (std::filesystem::exists(path, ec) && std::filesystem::remove(path, ec)) Log("removed %s", retired);
+  }
   std::filesystem::path list = exe_dir / kLeftovers;
   std::ifstream in(list);
   if (!in) return;
