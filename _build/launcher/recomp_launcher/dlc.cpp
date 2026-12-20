@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cctype>
 #include <chrono>
 #include <cstdio>
@@ -33,6 +34,12 @@
 #include "launcher_log.h"
 
 namespace launcher {
+
+namespace {
+std::atomic<bool> g_dlc_stop{false};  // StopDlcScans
+}  // namespace
+
+void StopDlcScans(bool stop) { g_dlc_stop = stop; }
 
 namespace {
 
@@ -356,7 +363,7 @@ uint64_t FolderBytes(const std::filesystem::path& folder) {
   std::error_code ec;
   for (auto it = std::filesystem::recursive_directory_iterator(
            folder, std::filesystem::directory_options::skip_permission_denied, ec);
-       !ec && it != std::filesystem::recursive_directory_iterator(); it.increment(ec)) {
+       !ec && !g_dlc_stop && it != std::filesystem::recursive_directory_iterator(); it.increment(ec)) {
     std::error_code size_ec;
     if (it->is_regular_file(size_ec)) {
       bytes += it->file_size(size_ec);
@@ -785,6 +792,7 @@ bool FixChannelList(const std::filesystem::path& mogg) {
 // mogg.dta is checked against its mogg's channels too (FixChannelList).
 int RepairPreviews(const std::filesystem::path& addon) {
   int repaired = 0;
+  if (g_dlc_stop) return 0;
   std::error_code ec;
   for (const auto& song : std::filesystem::directory_iterator(addon / "songs", ec)) {
     std::error_code song_ec;
@@ -1490,6 +1498,7 @@ DlcLibrary ScanDlcLibrary(const std::filesystem::path& exe_dir) {
     // started meanwhile read the list as it was (the add-ons added to the folder since missing: their songs and sources).
     WriteContentPackages(exe_dir, library);
     for (LibraryDlc& addon : library.packages) {
+      if (g_dlc_stop) break;  // StopDlcScans: the list is written, the sizes wait for the next reading
       RepairPreviews(addon.path);
       addon.bytes = FolderBytes(addon.path);
     }

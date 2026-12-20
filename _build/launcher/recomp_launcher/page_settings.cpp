@@ -1294,6 +1294,11 @@ void App::SettingsRowsOf(Page page, Options& o, std::vector<OptionRow>& rows) {
     }
   } else if (category == kCategoryEffects) {
     toggle_rows(game::ToggleGroup::kScreenEffects);
+#ifdef GAME_PS4_TITLE_ID
+  } else if (category == kCategoryAudio) {
+    // A PlayStation 4 game has no Audio rows (the Xbox recompilation's output): its page is Settings > Developer.
+    toggle_rows(game::ToggleGroup::kDeveloper);
+#endif
   } else if (category == kCategoryAudio) {
     // Launcher 3.19, the SDK's change 85. The output device: Windows' default (followed when it changes), or one by
     // its name; a chosen one not connected now stays chosen, marked.

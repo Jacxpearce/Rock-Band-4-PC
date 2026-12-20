@@ -1,0 +1,80 @@
+From 56f1732e403dc46f63b45875967a941a786152a5 Mon Sep 17 00:00:00 2001
+From: RB4Recomp <rb4@local>
+Date: Sun, 20 Dec 2026 13:21:24 -0500
+Subject: [PATCH] rb4native: Bot (the beatmatcher's own autoplay) and the star
+ sound, from the launcher's options
+
+Settings > Developer Settings > Bot (rb4_bot): the gem players' beatmatcher autoplay flag (+0xE4)
+made always on, in its constructor, setter and saved state. Settings > General > Star sound off
+(rb4_star_sound = false): the game modes' play_star_sfx (+0x31) always false, as in Practice.
+---
+ src/rb4native/host/runtime.cpp | 39 ++++++++++++++++++++++++++++++++++
+ 1 file changed, 39 insertions(+)
+
+diff --git a/src/rb4native/host/runtime.cpp b/src/rb4native/host/runtime.cpp
+index 54a65e35..d24e33df 100644
+--- a/src/rb4native/host/runtime.cpp
++++ b/src/rb4native/host/runtime.cpp
+@@ -6,6 +6,7 @@
+ #include <cstdio>
+ #include <cstdlib>
+ #include <cstring>
++#include <initializer_list>
+ #include <filesystem>
+ #include <map>
+ #include <set>
+@@ -229,6 +230,42 @@ void GrowGpuHeap() {
+     Log("gpu heap: %llu MiB (%llu MiB more for the render resolution)", size >> 20, extra >> 20);
+ }
+ 
++// Bytes of the game's code put in place of others, when they are what version 2.21 has there.
++bool PatchCode(u64 at, std::initializer_list<unsigned char> expected, std::initializer_list<unsigned char> with,
++               const char* what) {
++    auto* code = reinterpret_cast<unsigned char*>(g_image.base + at);
++    if (expected.size() != with.size() || std::memcmp(code, expected.begin(), expected.size()) != 0) {
++        Log("%s: not where version 2.21 has it (%#llx); left as it is", what, (unsigned long long)at);
++        return false;
++    }
++    std::memcpy(code, with.begin(), with.size());
++    return true;
++}
++
++// The launcher's Settings > Developer Settings > Bot: the beatmatcher's own autoplay (the gem
++// players': guitar, bass, drums and keys; not the vocals). Its flag (+0xE4, read by its hit logic at
++// 0x122F2F0, 0x122F3DA, 0x1230F20 and 0x1231361, which hits each gem on time, its error +0xE8 left at
++// 0) is made always on: set by the constructor (0x122E203), by its setter (0x122FE60) and by a saved
++// state put back (0x122EB23, rollback's).
++void PatchBot() {
++    const bool ok =
++        PatchCode(0x122E203, {0x41, 0xC6, 0x85, 0xE4, 0x00, 0x00, 0x00, 0x00},
++                  {0x41, 0xC6, 0x85, 0xE4, 0x00, 0x00, 0x00, 0x01}, "bot: the constructor") &&  // movb $1
++        PatchCode(0x122FE60, {0x40, 0x88, 0xB7, 0xE4, 0x00, 0x00, 0x00},
++                  {0xC6, 0x87, 0xE4, 0x00, 0x00, 0x00, 0x01}, "bot: the setter") &&  // movb $1, 0xe4(%rdi)
++        PatchCode(0x122EB23, {0x41, 0x8A, 0x46, 0x54}, {0xB0, 0x01, 0x90, 0x90}, "bot: the saved state");  // mov $1, %al
++    Log(ok ? "bot: on (the game's autoplay)" : "bot: not applied");
++}
++
++// The launcher's Settings > General > Star sound, off: the game mode's play_star_sfx (+0x31 of the
++// mode, from its data at 0xA49356: "setne 0x31(%rbx)") always false, as Practice has it: the stars fill
++// without the ding.
++void PatchStarSound() {
++    if (PatchCode(0xA49356, {0x0F, 0x95, 0x43, 0x31}, {0xC6, 0x43, 0x31, 0x00}, "star sound")) {  // movb $0
++        Log("star sound: off (the game modes' play_star_sfx)");
++    }
++}
++
+ SYSV void GameExit() {
+     Log("the game called its exit function");
+     ExitProcess(0);
+@@ -330,6 +367,8 @@ void PrepareImage(const fs::path& game_folder) {
+         *reinterpret_cast<volatile u8*>(g_image.base + 0x1b33ba8) = 1;
+         Log("rock shop: everything unlocked (the game's own cheat)");
+     }
++    if (Option("rb4_bot") == "true") PatchBot();
++    if (Option("rb4_star_sound") == "false") PatchStarSound();
+     g_prepared = true;
+ }
+ 
+-- 
+2.43.0
+

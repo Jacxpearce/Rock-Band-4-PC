@@ -588,7 +588,7 @@ index ee9a639..b320b22 100644
  bool WriteAchievementList(const std::filesystem::path& exe_dir);
  
 diff --git a/app.cpp b/app.cpp
-index 5d2949a..b220570 100644
+index 5d2949a..a0d02fd 100644
 --- a/app.cpp
 +++ b/app.cpp
 @@ -5,13 +5,18 @@
@@ -785,7 +785,32 @@ index 5d2949a..b220570 100644
    ui::gfx::DestroyTexture(game_icon_);
    game_icon_ = ImTextureID_Invalid;
    module_->ReleaseTextures();
-@@ -498,7 +598,8 @@ const char* PageName(Page page) {
+@@ -429,9 +529,23 @@ void App::PollUpdates() {
+     }
+   }
+   // Installed: main.cpp starts the new launcher.
+-  if (update_.Get().state == Update::State::kDone && result_ == Result::kNone) {
++  const Update::State update_state = update_.Get().state;
++  if (update_state == Update::State::kDone && result_ == Result::kNone) {
+     result_ = Result::kRestart;
+   }
++  // An update under way: the DLC's sizes and previews stop (minutes for a large songs folder), or the launcher closing
++  // for the new one would wait for them, frozen. Read again when the update does not go through.
++  const bool updating = update_state == Update::State::kDownloading || update_state == Update::State::kVerifying ||
++                        update_state == Update::State::kInstalling || update_state == Update::State::kDone;
++  if (updating != dlc_stopped_for_update_) {
++    dlc_stopped_for_update_ = updating;
++    StopDlcScans(updating);
++    Log(updating ? "update: the DLC's reading stopped" : "update: not installed, the DLC read again");
++    if (!updating && game::kHasDlcPage) {
++      ListDlc();
++      ReadDlcLibrary();
++    }
++  }
+ }
+ 
+ std::string App::UpdatedFromArgument() const {
+@@ -498,12 +612,14 @@ const char* PageName(Page page) {
        "Settings: Graphics", "Settings: Effects", "Settings: Audio", "Settings: Game", "Settings: Online",
        "Settings: Updates", "Settings: Saves",
        "Profiles",       "Profile",       "Profile: a game",   "Profile: edit",
@@ -795,7 +820,13 @@ index 5d2949a..b220570 100644
    static_assert(std::size(kNames) == size_t(Page::kCount));
    return page < Page::kCount ? kNames[int(page)] : "?";
  }
-@@ -517,6 +618,18 @@ void App::WaitForTasks() {
+ 
+ void App::WaitForTasks() {
++  StopDlcScans();  // closing: the DLC's sizes and previews are not waited for (the next start reads them)
+   WaitLogged(achievements_loading_, "the achievements' reading");
+   WaitLogged(data_import_task_, "the data move");
+   WaitLogged(achievement_list_copy_, "the achievements' list for the other launchers");
+@@ -517,6 +633,18 @@ void App::WaitForTasks() {
    WaitLogged(mod_packs_scan_, "the Mods folder's reading");
    WaitLogged(mod_pack_adding_, "a mod pack's addition");
    module_->WaitForTasks();
@@ -814,7 +845,7 @@ index 5d2949a..b220570 100644
    // A preparation stops between its reads and writes, its file left unwritten.
    if (mod_pack_preparation_.Get().state == ModPackPreparation::State::kRunning) {
      Log("closing: a mod pack's preparation cancelled");
-@@ -547,8 +660,32 @@ void App::Navigate(Page page, bool focus) {
+@@ -547,8 +675,32 @@ void App::Navigate(Page page, bool focus) {
    }
  }
  
@@ -848,7 +879,7 @@ index 5d2949a..b220570 100644
    switch (type) {
      case SDL_GAMEPAD_TYPE_PS3:
        glyph_style_ = ui::GlyphStyle::kPlayStation;
-@@ -600,6 +737,7 @@ void App::BoardPage(ImVec2 size) {
+@@ -600,6 +752,7 @@ void App::BoardPage(ImVec2 size) {
        if (IsSettingsPage(page_)) SettingsBoard(window);
        if (IsModsPage(page_)) SettingsBoard(window);
        if (page_ == Page::kControls) ControlsBoard(window);
@@ -856,7 +887,7 @@ index 5d2949a..b220570 100644
        if (IsDlcPage(page_)) DlcBoard(window);
        break;
    }
-@@ -644,7 +782,7 @@ void App::FrameContents(ImVec2 size) {
+@@ -644,7 +797,7 @@ void App::FrameContents(ImVec2 size) {
      int count = 0;
      SDL_JoystickID* pads = Gamepads(&count);
      if (pads && count > 0) {
@@ -865,7 +896,7 @@ index 5d2949a..b220570 100644
        glyphs_chosen_ = false;  // a connected controller's until an input says which
      } else {
        glyph_style_ = ui::GlyphStyle::kKeyboard;
-@@ -661,12 +799,16 @@ void App::FrameContents(ImVec2 size) {
+@@ -661,12 +814,16 @@ void App::FrameContents(ImVec2 size) {
    } else {
      ui::SetGlyphStyle(glyph_style_, view_label_);
    }
@@ -882,7 +913,7 @@ index 5d2949a..b220570 100644
    module_->Poll();
    ImGuiViewport* viewport = ImGui::GetMainViewport();
    ImGui::SetNextWindowPos(viewport->Pos);
-@@ -723,6 +865,7 @@ void App::FrameContents(ImVec2 size) {
+@@ -723,6 +880,7 @@ void App::FrameContents(ImVec2 size) {
    // Another page (the Settings tab's categories count as one): it fades in.
    if (int key = IsSettingsPage(page_)  ? int(Page::kDisplay)
                  : IsModsPage(page_)    ? int(Page::kModsImport)
@@ -890,7 +921,7 @@ index 5d2949a..b220570 100644
                  : IsCustomPage(page_)  ? int(Page::kCustomCharacters)
                  : IsDlcPage(page_) && page_ != Page::kDlcImportGame && page_ != Page::kDlcCustomCharacters &&
                                         page_ != Page::kDlcCustomSongs ? int(Page::kDlc)
-@@ -791,6 +934,7 @@ void App::FrameContents(ImVec2 size) {
+@@ -791,6 +949,7 @@ void App::FrameContents(ImVec2 size) {
        break;
      case Page::kCustomCharacters:
      case Page::kCustomSongs:
@@ -898,7 +929,7 @@ index 5d2949a..b220570 100644
        SettingsPage(main);
        break;
      case Page::kDisplay:
-@@ -803,6 +947,12 @@ void App::FrameContents(ImVec2 size) {
+@@ -803,6 +962,12 @@ void App::FrameContents(ImVec2 size) {
      case Page::kSaves:
        BoardPage(size);
        break;
@@ -911,7 +942,7 @@ index 5d2949a..b220570 100644
      case Page::kCount:
        break;
    }
-@@ -927,6 +1077,17 @@ void App::FrameContents(ImVec2 size) {
+@@ -927,6 +1092,17 @@ void App::FrameContents(ImVec2 size) {
      profile_notice_ = t_.mod_packs_play_waits;
      profile_notice_error_ = false;
    }
@@ -929,7 +960,7 @@ index 5d2949a..b220570 100644
    if (game_running_) {
      StartingOverlay(size);
    }
-@@ -959,7 +1120,7 @@ bool App::OnEvent(const SDL_Event& event) {
+@@ -959,7 +1135,7 @@ bool App::OnEvent(const SDL_Event& event) {
        }
        if ((event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN || crossed) && NavigatesWith(which)) {
          gamepad_used_ = true;
@@ -938,7 +969,7 @@ index 5d2949a..b220570 100644
        }
        break;
      }
-@@ -985,11 +1146,51 @@ bool App::OnEvent(const SDL_Event& event) {
+@@ -985,11 +1161,51 @@ bool App::OnEvent(const SDL_Event& event) {
        // A folder dropped on the DLC page: the DLC folder (kFolder), or searched for packages to install (kInstall).
        if (!installing_ && page_ == Page::kDlc && event.drop.data) {
          if constexpr (game::kDlcMode == game::DlcMode::kFolder) {
@@ -991,7 +1022,7 @@ index 5d2949a..b220570 100644
        if (!installing_ && page_ == Page::kModsPacks && event.drop.data) {
          AddModPackFrom(event.drop.data, false);
 diff --git a/app.h b/app.h
-index 013357c..69473a4 100644
+index 013357c..ef61bfc 100644
 --- a/app.h
 +++ b/app.h
 @@ -27,6 +27,9 @@
@@ -1101,7 +1132,7 @@ index 013357c..69473a4 100644
    void ListDlc();
    void PollDlc();
    // kFolder (page_dlc.cpp): the player's DLC folder, its packages read by the game where they are, each on or off; and
-@@ -686,6 +724,29 @@ class App {
+@@ -686,10 +724,34 @@ class App {
    void ReadDlcLibrary();
    // "Remove copies": the extracted copies of the folder's packages, deleted once the player confirms (its dialog).
    void DlcFreeDialog();
@@ -1131,7 +1162,12 @@ index 013357c..69473a4 100644
    std::shared_ptr<DialogResult> dlc_dialog_ = std::make_shared<DialogResult>();
    std::future<DlcLibrary> dlc_scan_;
    std::optional<DlcLibrary> dlc_library_;
-@@ -732,6 +793,78 @@ class App {
+   bool dlc_rescan_ = false;  // a change while the folder was read: read it again
++  bool dlc_stopped_for_update_ = false;  // StopDlcScans while an update runs (App::Poll)
+   std::future<FreedDlc> dlc_freeing_;
+   bool dlc_free_confirm_ = false;  // the dialog shown
+   bool dlc_free_opened_ = false;
+@@ -732,6 +794,78 @@ class App {
    std::vector<std::string> dlc_installing_names_;  // the folders of the packages being installed
    std::set<std::string> dlc_new_;                  // installed this session: marked "New" in the list
  
@@ -5117,10 +5153,10 @@ index 0000000..d8b3dc4
 +
 +}  // namespace launcher
 diff --git a/dlc.cpp b/dlc.cpp
-index b5e15d2..88ce404 100644
+index b5e15d2..3b487b2 100644
 --- a/dlc.cpp
 +++ b/dlc.cpp
-@@ -2,14 +2,19 @@
+@@ -2,14 +2,20 @@
  
  #include "dlc.h"
  
@@ -5133,6 +5169,7 @@ index b5e15d2..88ce404 100644
  
  #include <algorithm>
  #include <array>
++#include <atomic>
  #include <cctype>
  #include <chrono>
  #include <cstdio>
@@ -5140,7 +5177,7 @@ index b5e15d2..88ce404 100644
  #include <cstring>
  #include <cwchar>
  #include <cwctype>
-@@ -17,12 +22,15 @@
+@@ -17,15 +23,24 @@
  #include <iterator>
  #include <map>
  #include <mutex>
@@ -5156,7 +5193,16 @@ index b5e15d2..88ce404 100644
  
  namespace launcher {
  
-@@ -60,11 +68,15 @@ uint32_t ReadU32(const uint8_t* p) { return uint32_t(p[0]) << 24 | uint32_t(p[1]
++namespace {
++std::atomic<bool> g_dlc_stop{false};  // StopDlcScans
++}  // namespace
++
++void StopDlcScans(bool stop) { g_dlc_stop = stop; }
++
+ namespace {
+ 
+ // An STFS header's fields (Free60's layout; the SDK's StfsHeader): big-endian unless noted.
+@@ -60,11 +75,15 @@ uint32_t ReadU32(const uint8_t* p) { return uint32_t(p[0]) << 24 | uint32_t(p[1]
  uint64_t ReadU64(const uint8_t* p) { return uint64_t(ReadU32(p)) << 32 | ReadU32(p + 4); }
  
  std::string Utf8(const std::wstring& wide) {
@@ -5172,7 +5218,7 @@ index b5e15d2..88ce404 100644
  }
  
  // A big-endian UTF-16 string of at most `bytes`, up to its terminator.
-@@ -84,8 +96,35 @@ bool IsPackage(const uint8_t* magic) {
+@@ -84,8 +103,35 @@ bool IsPackage(const uint8_t* magic) {
    return !std::memcmp(magic, "LIVE", 4) || !std::memcmp(magic, "PIRS", 4) || !std::memcmp(magic, "CON ", 4);
  }
  
@@ -5208,7 +5254,7 @@ index b5e15d2..88ce404 100644
    std::error_code ec;
    if (!std::filesystem::is_regular_file(path, ec) || std::filesystem::file_size(path, ec) < kHeaderBytes) {
      return false;
-@@ -127,6 +166,7 @@ struct PackageInfo {
+@@ -127,6 +173,7 @@ struct PackageInfo {
    std::vector<std::wstring> root_files;    // the files at its root, in lower case
    std::vector<std::wstring> root_folders;  // the folders at its root, in lower case (launcher 3.40)
    std::string songs_dta;  // songs\songs.dta's text, read only for game::DlcRule::song_origin (launcher 3.43)
@@ -5216,7 +5262,7 @@ index b5e15d2..88ce404 100644
  };
  
  // An STFS block's offset in the package: the hash tables before it skipped (the SDK's BlockToOffsetSTFS).
-@@ -290,6 +330,7 @@ bool ReadPackageInfo(const std::filesystem::path& path, PackageInfo& out) {
+@@ -290,6 +337,7 @@ bool ReadPackageInfo(const std::filesystem::path& path, PackageInfo& out) {
        if (parent == 0xFFFF) {
          if (is_directory && name == L"songs") {
            songs_folder = uint32_t(n * (kBlockSize / kDirectoryEntryBytes) + i);
@@ -5224,7 +5270,16 @@ index b5e15d2..88ce404 100644
          }
          (is_directory ? out.root_folders : out.root_files).push_back(std::move(name));
        } else if (!is_directory && name == L"songs.dta") {
-@@ -331,11 +372,15 @@ std::filesystem::path HeaderPath(const std::filesystem::path& exe_dir, const std
+@@ -315,7 +363,7 @@ uint64_t FolderBytes(const std::filesystem::path& folder) {
+   std::error_code ec;
+   for (auto it = std::filesystem::recursive_directory_iterator(
+            folder, std::filesystem::directory_options::skip_permission_denied, ec);
+-       !ec && it != std::filesystem::recursive_directory_iterator(); it.increment(ec)) {
++       !ec && !g_dlc_stop && it != std::filesystem::recursive_directory_iterator(); it.increment(ec)) {
+     std::error_code size_ec;
+     if (it->is_regular_file(size_ec)) {
+       bytes += it->file_size(size_ec);
+@@ -331,11 +379,15 @@ std::filesystem::path HeaderPath(const std::filesystem::path& exe_dir, const std
  }
  
  std::wstring WideFromUtf8(const std::string& utf8) {
@@ -5240,7 +5295,7 @@ index b5e15d2..88ce404 100644
  }
  
  // A folder name the page passes back: only a folder directly in the DLC folders.
-@@ -343,6 +388,25 @@ bool IsPlainName(const std::wstring& name) {
+@@ -343,6 +395,25 @@ bool IsPlainName(const std::wstring& name) {
    return !name.empty() && name != L"." && name != L".." && name.find_first_of(L"\\/:") == std::wstring::npos;
  }
  
@@ -5266,7 +5321,7 @@ index b5e15d2..88ce404 100644
  // The packages the player turned on although the game does not read them (DisabledDlcFolder's list), UTF-8.
  std::filesystem::path TurnedOnListPath(const std::filesystem::path& exe_dir) {
    return DisabledDlcFolder(exe_dir) / L"turned on by the player.txt";
-@@ -545,6 +609,239 @@ bool FitsByNames(const std::vector<std::wstring>& root_files, const std::wstring
+@@ -545,6 +616,240 @@ bool FitsByNames(const std::vector<std::wstring>& root_files, const std::wstring
    return has(own + hex + L".pak.xen");
  }
  
@@ -5446,6 +5501,7 @@ index b5e15d2..88ce404 100644
 +// mogg.dta is checked against its mogg's channels too (FixChannelList).
 +int RepairPreviews(const std::filesystem::path& addon) {
 +  int repaired = 0;
++  if (g_dlc_stop) return 0;
 +  std::error_code ec;
 +  for (const auto& song : std::filesystem::directory_iterator(addon / "songs", ec)) {
 +    std::error_code song_ec;
@@ -5506,7 +5562,7 @@ index b5e15d2..88ce404 100644
  // The rule for a package file of the DLC folder: its songs (game::DlcRule::song_origin), or its names.
  bool FitsPackage(const PackageInfo& info) {
    const game::DlcRule& rule = game::kDlcRule;
-@@ -619,6 +916,25 @@ void WriteLibrarySettings(const std::filesystem::path& exe_dir, const LibrarySet
+@@ -619,6 +924,25 @@ void WriteLibrarySettings(const std::filesystem::path& exe_dir, const LibrarySet
  }
  
  // The game's list: the folder's packages turned on, by their full paths. No folder: no list.
@@ -5532,7 +5588,7 @@ index b5e15d2..88ce404 100644
  void WriteContentPackages(const std::filesystem::path& exe_dir, const DlcLibrary& library) {
    std::error_code ec;
    if (library.folder.empty()) {
-@@ -634,6 +950,7 @@ void WriteContentPackages(const std::filesystem::path& exe_dir, const DlcLibrary
+@@ -634,6 +958,7 @@ void WriteContentPackages(const std::filesystem::path& exe_dir, const DlcLibrary
      if (package.on && package.copy_folder.empty()) file << Utf8(package.path.wstring()) << "\r\n";
    }
  }
@@ -5540,7 +5596,7 @@ index b5e15d2..88ce404 100644
  
  std::string Lower(std::string text) {
    std::transform(text.begin(), text.end(), text.begin(), [](char c) { return char(std::tolower(uint8_t(c))); });
-@@ -807,7 +1124,11 @@ std::filesystem::path GameUserDataFolder(const std::filesystem::path& exe_dir) {
+@@ -807,7 +1132,11 @@ std::filesystem::path GameUserDataFolder(const std::filesystem::path& exe_dir) {
    std::error_code ec;
    std::filesystem::create_directories(portable, ec);
    wchar_t name[64];
@@ -5552,7 +5608,7 @@ index b5e15d2..88ce404 100644
    std::filesystem::path probe = portable / name;
    bool writable = false;
    {
-@@ -817,23 +1138,35 @@ std::filesystem::path GameUserDataFolder(const std::filesystem::path& exe_dir) {
+@@ -817,23 +1146,35 @@ std::filesystem::path GameUserDataFolder(const std::filesystem::path& exe_dir) {
    std::filesystem::remove(probe, ec);
    std::filesystem::path result = portable;
    if (!writable) {
@@ -5588,7 +5644,7 @@ index b5e15d2..88ce404 100644
    return DlcFolder(exe_dir).parent_path() / L"Disabled DLC";
  }
  
-@@ -955,6 +1288,47 @@ std::set<std::wstring> ImportedSongPaks(const std::filesystem::path& exe_dir) {
+@@ -955,6 +1296,47 @@ std::set<std::wstring> ImportedSongPaks(const std::filesystem::path& exe_dir) {
  }
  
  std::vector<InstalledDlc> ListInstalledDlc(const std::filesystem::path& exe_dir) {
@@ -5636,7 +5692,7 @@ index b5e15d2..88ce404 100644
    std::vector<InstalledDlc> result;
    std::vector<std::filesystem::path> paths;
    std::vector<std::wstring> names;
-@@ -1020,7 +1394,7 @@ std::vector<InstalledDlc> ListInstalledDlc(const std::filesystem::path& exe_dir)
+@@ -1020,7 +1402,7 @@ std::vector<InstalledDlc> ListInstalledDlc(const std::filesystem::path& exe_dir)
  
  bool SetDlcOn(const std::filesystem::path& exe_dir, const std::string& folder, bool on) {
    std::wstring name = WideFromUtf8(folder);
@@ -5645,7 +5701,7 @@ index b5e15d2..88ce404 100644
      return false;
    }
    std::filesystem::path from = (on ? DisabledDlcFolder(exe_dir) : DlcFolder(exe_dir)) / name;
-@@ -1032,6 +1406,7 @@ bool SetDlcOn(const std::filesystem::path& exe_dir, const std::string& folder, b
+@@ -1032,6 +1414,7 @@ bool SetDlcOn(const std::filesystem::path& exe_dir, const std::string& folder, b
    if (ec) {
      return false;
    }
@@ -5653,7 +5709,7 @@ index b5e15d2..88ce404 100644
    std::set<std::string> turned_on = ReadTurnedOn(exe_dir);
    if (on ? turned_on.insert(folder).second : turned_on.erase(folder) != 0) {
      WriteTurnedOn(exe_dir, turned_on);
-@@ -1041,8 +1416,8 @@ bool SetDlcOn(const std::filesystem::path& exe_dir, const std::string& folder, b
+@@ -1041,8 +1424,8 @@ bool SetDlcOn(const std::filesystem::path& exe_dir, const std::string& folder, b
  
  bool RemoveDlc(const std::filesystem::path& exe_dir, const std::string& folder) {
    std::wstring name = WideFromUtf8(folder);
@@ -5664,7 +5720,7 @@ index b5e15d2..88ce404 100644
      return false;
    }
    std::error_code ec;
-@@ -1051,6 +1426,7 @@ bool RemoveDlc(const std::filesystem::path& exe_dir, const std::string& folder)
+@@ -1051,6 +1434,7 @@ bool RemoveDlc(const std::filesystem::path& exe_dir, const std::string& folder)
      if (std::filesystem::is_directory(parent / name, ec)) {
        std::filesystem::remove_all(parent / name, ec);
        removed = !ec;
@@ -5672,7 +5728,7 @@ index b5e15d2..88ce404 100644
      }
    }
    std::filesystem::remove(HeaderPath(exe_dir, name), ec);
-@@ -1084,6 +1460,42 @@ DlcLibrary ScanDlcLibrary(const std::filesystem::path& exe_dir) {
+@@ -1084,6 +1468,43 @@ DlcLibrary ScanDlcLibrary(const std::filesystem::path& exe_dir) {
    if (!library.available) {
      return library;  // its drive not connected: the game's list stays (the game passes missing files by)
    }
@@ -5706,6 +5762,7 @@ index b5e15d2..88ce404 100644
 +    // started meanwhile read the list as it was (the add-ons added to the folder since missing: their songs and sources).
 +    WriteContentPackages(exe_dir, library);
 +    for (LibraryDlc& addon : library.packages) {
++      if (g_dlc_stop) break;  // StopDlcScans: the list is written, the sizes wait for the next reading
 +      RepairPreviews(addon.path);
 +      addon.bytes = FolderBytes(addon.path);
 +    }
@@ -5715,7 +5772,7 @@ index b5e15d2..88ce404 100644
    int entries = 0;
    std::vector<uint64_t> content_sizes;
    std::set<std::wstring> imported = ImportedSongPaks(exe_dir);
-@@ -1096,8 +1508,13 @@ DlcLibrary ScanDlcLibrary(const std::filesystem::path& exe_dir) {
+@@ -1096,8 +1517,13 @@ DlcLibrary ScanDlcLibrary(const std::filesystem::path& exe_dir) {
      }
      PackageInfo info;
      std::error_code file_ec;
@@ -5731,7 +5788,7 @@ index b5e15d2..88ce404 100644
      }
      LibraryDlc package;
      package.path = it->path();
-@@ -1178,8 +1595,13 @@ std::vector<DlcPackage> FindDlcPackages(const std::filesystem::path& path, const
+@@ -1178,8 +1604,13 @@ std::vector<DlcPackage> FindDlcPackages(const std::filesystem::path& path, const
    std::filesystem::path installed = DlcFolder(exe_dir);
    std::filesystem::path disabled = DisabledDlcFolder(exe_dir);
    for (DlcPackage& p : result) {
@@ -5745,7 +5802,7 @@ index b5e15d2..88ce404 100644
    }
    std::sort(result.begin(), result.end(),
              [](const DlcPackage& a, const DlcPackage& b) { return a.display_name < b.display_name; });
-@@ -1232,12 +1654,25 @@ void DlcInstall::Run(std::filesystem::path exe_dir, std::vector<DlcPackage> pack
+@@ -1232,12 +1663,25 @@ void DlcInstall::Run(std::filesystem::path exe_dir, std::vector<DlcPackage> pack
        progress_.current = package.display_name;
        progress_.done = base;
      }
@@ -5773,11 +5830,26 @@ index b5e15d2..88ce404 100644
      STARTUPINFOW startup = {sizeof(startup)};
      PROCESS_INFORMATION process = {};
      bool ok = false;
+diff --git a/dlc.h b/dlc.h
+index 4baa524..cc03ef6 100644
+--- a/dlc.h
++++ b/dlc.h
+@@ -138,6 +138,10 @@ void SetDlcLibraryFolder(const std::filesystem::path& exe_dir, const std::filesy
+ // checked against game::kDlcRule; then the game's list (<title ID>\content_packages.txt) is written with those on.
+ // Run it off the UI thread: a folder of 200 packages on a hard disk takes seconds the first time.
+ DlcLibrary ScanDlcLibrary(const std::filesystem::path& exe_dir);
++// Stops (or lets run again) the slow part of the readings on their threads: the add-ons' sizes and previews, minutes
++// for a large folder on a hard drive. The lists the game reads are still written whole. For an update: the launcher
++// that closes waits for its threads, and the new one reads again (App::Poll).
++void StopDlcScans(bool stop = true);
+ // Turns a package of the folder on or off for the game: the choice kept, the game's list written again.
+ void SetLibraryDlcOn(const std::filesystem::path& exe_dir, DlcLibrary& library, size_t index, bool on);
+ // Deletes the extracted copies of the folder's packages (their folders and headers; the player confirmed it): the
 diff --git a/game_types.h b/game_types.h
-index 363ab26..42709c5 100644
+index 363ab26..a8f28d8 100644
 --- a/game_types.h
 +++ b/game_types.h
-@@ -53,6 +53,9 @@ struct Language {
+@@ -53,8 +53,12 @@ struct Language {
  enum class ToggleGroup {
    kGame, kScreenEffects, kStart, kSmoothness, kUpscaling, kModsSound, kModsTools, kModsHighway, kModsStage,
    kModsHighwayLook, kModsNoteEffects, kModsVenues, kModsGameplay,
@@ -5785,9 +5857,13 @@ index 363ab26..42709c5 100644
 +  kScreen,  // Settings > Display > Screen, under Resolution (Rock Band 4's render resolution)
 +  kControlsLauncherGlyphs,  // under them, a Glyphs group: the launcher's own glyphs only (a game whose section is another's)
    // GXNova: what applies to every imported venue (the module's DLC > Import, a game's venues).
-   kImportedVenues, kModsTiming
+-  kImportedVenues, kModsTiming
++  kImportedVenues, kModsTiming,
++  kDeveloper  // launcher next: Settings > Developer (a PlayStation 4 game's; page_settings_board.cpp)
  };
-@@ -362,6 +365,10 @@ inline constexpr bool kSpeakerChoice = false;
+ 
+ // When a switch under Upscaling is shown (it is ignored otherwise; its value is kept): always, while something enlarges
+@@ -362,6 +366,10 @@ inline constexpr bool kSpeakerChoice = false;
  // each switched on or off, written to Mods\enabled.txt, which the game reads to mount them over its files (the SDK's
  // game_data_overlays). False: no section, and nothing is read or written.
  inline constexpr bool kHasModPacks = false;
@@ -11271,7 +11347,7 @@ index bed2a28..d87aaaf 100644
  
  // A dialog's card, `height` pixels high, 150 dp from the window's top (or centred, when it is too tall for that).
 diff --git a/page_settings.cpp b/page_settings.cpp
-index 4e941a7..1a61e49 100644
+index 4e941a7..f080da3 100644
 --- a/page_settings.cpp
 +++ b/page_settings.cpp
 @@ -7,6 +7,8 @@
@@ -11544,7 +11620,19 @@ index 4e941a7..1a61e49 100644
            } else if (size == Size{kGuestWidth, kGuestHeight}) {
              text += std::string(" ") + t_.original;
            }
-@@ -1333,6 +1464,16 @@ void App::SettingsRowsOf(Page page, Options& o, std::vector<OptionRow>& rows) {
+@@ -1163,6 +1294,11 @@ void App::SettingsRowsOf(Page page, Options& o, std::vector<OptionRow>& rows) {
+     }
+   } else if (category == kCategoryEffects) {
+     toggle_rows(game::ToggleGroup::kScreenEffects);
++#ifdef GAME_PS4_TITLE_ID
++  } else if (category == kCategoryAudio) {
++    // A PlayStation 4 game has no Audio rows (the Xbox recompilation's output): its page is Settings > Developer.
++    toggle_rows(game::ToggleGroup::kDeveloper);
++#endif
+   } else if (category == kCategoryAudio) {
+     // Launcher 3.19, the SDK's change 85. The output device: Windows' default (followed when it changes), or one by
+     // its name; a chosen one not connected now stays chosen, marked.
+@@ -1333,6 +1469,16 @@ void App::SettingsRowsOf(Page page, Options& o, std::vector<OptionRow>& rows) {
      }
    } else if (category == kCategorySound) {
      toggle_rows(game::ToggleGroup::kModsSound);
@@ -11561,7 +11649,7 @@ index 4e941a7..1a61e49 100644
    } else if (category == kCategoryTools) {
      toggle_rows(game::ToggleGroup::kModsTools);
      push(DebugKeysRow(o));
-@@ -1544,7 +1685,10 @@ void App::SettingsRowsOf(Page page, Options& o, std::vector<OptionRow>& rows) {
+@@ -1544,7 +1690,10 @@ void App::SettingsRowsOf(Page page, Options& o, std::vector<OptionRow>& rows) {
    }
  }
  
@@ -11573,7 +11661,7 @@ index 4e941a7..1a61e49 100644
    Options& o = settings_.o;
    const game::GameTexts& own = game::GameTextsFor(language_);
    bool changed = false;
-@@ -1560,7 +1704,8 @@ void App::SettingsPage(const ImRect& rect) {
+@@ -1560,7 +1709,8 @@ void App::SettingsPage(const ImRect& rect) {
    }
    const bool mods_tab = IsModsPage(page_);
    const bool custom_tab = IsCustomPage(page_);
@@ -11583,7 +11671,7 @@ index 4e941a7..1a61e49 100644
  
    // --- The rows of the category ---
    const char* online_intro = game::kOnlineByAddress ? t_.settings_intro_online : t_.settings_intro_online_steam;
-@@ -1569,19 +1714,19 @@ void App::SettingsPage(const ImRect& rect) {
+@@ -1569,19 +1719,19 @@ void App::SettingsPage(const ImRect& rect) {
                                           t_.group_instruments, t_.group_custom_characters, t_.group_custom_songs,
                                           t_.nav_display,   t_.nav_graphics,
                                           t_.nav_effects,   t_.nav_audio,      t_.nav_game,     t_.nav_online,
@@ -11606,7 +11694,7 @@ index 4e941a7..1a61e49 100644
    Size output = settings_.OutputSize();
  
    // --- The layout (dp from the page's top left; the mockup's 1280 x 760 board, "propuesta A v2"): the title at 56,
-@@ -1598,9 +1743,9 @@ void App::SettingsPage(const ImRect& rect) {
+@@ -1598,9 +1748,9 @@ void App::SettingsPage(const ImRect& rect) {
  
    // The title and the categories: a dot marks the current one; up and down change it at once, right (or A) goes to
    // its rows.
@@ -11618,7 +11706,7 @@ index 4e941a7..1a61e49 100644
      // No wider than the column, clear of the intro at 300 (German's EINSTELLUNGEN).
      float width = MeasureText(title, label).x;
      if (width > Px(216.0f)) title.size *= Px(216.0f) / width;
-@@ -1613,10 +1758,15 @@ void App::SettingsPage(const ImRect& rect) {
+@@ -1613,10 +1763,15 @@ void App::SettingsPage(const ImRect& rect) {
      });
      // The Mods tab's sections that have rows (the Tools' Debug keys in every game), Settings' categories.
      std::vector<std::pair<Page, const char*>> categories;
@@ -11636,7 +11724,7 @@ index 4e941a7..1a61e49 100644
        if (mods_tab && !ModsSectionHasRows(*module_, c)) continue;
        if (custom_tab && !module_->HasPage(PageOf(c))) continue;
        categories.push_back({PageOf(c), category_labels[c]});
-@@ -1662,18 +1812,24 @@ void App::SettingsPage(const ImRect& rect) {
+@@ -1662,18 +1817,24 @@ void App::SettingsPage(const ImRect& rect) {
      ColumnNav(category_ids);
      constexpr Type kNote{Font::kRegular, 15};
      float note_width = Px(236.0f);
@@ -11665,7 +11753,7 @@ index 4e941a7..1a61e49 100644
    if (category == kCategoryUpdates) {
      UpdatesCategory(ImRect(ImVec2(rows_left, page_top + Px(68.0f)), ImVec2(rows_right, foot_top - Px(8.0f))));
      ImRect foot(ImVec2(rows_left, foot_top), ImVec2(rows_right, foot_top + Px(52.0f)));
-@@ -1714,7 +1870,12 @@ void App::SettingsPage(const ImRect& rect) {
+@@ -1714,7 +1875,12 @@ void App::SettingsPage(const ImRect& rect) {
    selected = std::clamp(selected, 0, std::max(0, int(rows.size()) - 1));
    settings_row_id_ = rows.empty() ? std::string() : rows[size_t(selected)].id;
    ImRect list(ImVec2(rows_left, page_top + Px(68.0f)), ImVec2(rows_right + Px(16.0f), foot_top - Px(8.0f)));
@@ -11679,7 +11767,7 @@ index 4e941a7..1a61e49 100644
    ImVec2 origin = ImGui::GetCursorScreenPos();
    float y = origin.y;
    const float row_left = origin.x;
-@@ -1772,7 +1933,17 @@ void App::SettingsPage(const ImRect& rect) {
+@@ -1772,7 +1938,17 @@ void App::SettingsPage(const ImRect& rect) {
        }
      }
    }
@@ -11698,7 +11786,7 @@ index 4e941a7..1a61e49 100644
    const float dt = ImGui::GetIO().DeltaTime;
    bool moving = settings_hover_candidate_ >= 0;
    settings_row_rects_.assign(rows.size(), ImRect());
-@@ -1794,7 +1965,7 @@ void App::SettingsPage(const ImRect& rect) {
+@@ -1794,7 +1970,7 @@ void App::SettingsPage(const ImRect& rect) {
      // The current row grows to show its line of help and its arrows: the one in focus, the mouse's, or the last one
      // chosen. Launcher 3.22: it opens (and the one before closes) over kOpenSeconds, eased in and out: the two rows
      // change by the same height at every moment, so the rows under the mouse stay where they are.
@@ -11707,7 +11795,7 @@ index 4e941a7..1a61e49 100644
      ImGui::PushID(row.id.c_str());
      float& open = settings_row_open_.try_emplace(ImGui::GetID("##row"), big ? 1.0f : 0.0f).first->second;
      if (fresh || !motion) {
-@@ -1843,7 +2014,7 @@ void App::SettingsPage(const ImRect& rect) {
+@@ -1843,7 +2019,7 @@ void App::SettingsPage(const ImRect& rect) {
      const bool editing = RowEditing(row_id);
      if (int delta = EditingStep(row_id)) {
        step(delta);
@@ -11716,7 +11804,7 @@ index 4e941a7..1a61e49 100644
                 (g.NavMoveDir == ImGuiDir_Left || g.NavMoveDir == ImGuiDir_Right)) {
        if (g.NavMoveDir == ImGuiDir_Left) RequestFocus(category_focus_);
        ImGui::NavMoveRequestCancel();
-@@ -1874,9 +2045,16 @@ void App::SettingsPage(const ImRect& rect) {
+@@ -1874,9 +2050,16 @@ void App::SettingsPage(const ImRect& rect) {
          }
        } else if (row.is_switch && toggle_hit.Contains(ImGui::GetIO().MouseClickedPos[ImGuiMouseButton_Left])) {
          step(1);
@@ -11733,7 +11821,7 @@ index 4e941a7..1a61e49 100644
  
      // X on a folding group in focus: all its rows on, or off when all are (as Mods > Characters' games).
      if (row.fold && nav_here && !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId) &&
-@@ -2046,17 +2224,18 @@ void App::SettingsPage(const ImRect& rect) {
+@@ -2046,17 +2229,18 @@ void App::SettingsPage(const ImRect& rect) {
    }
    ImGui::SetCursorScreenPos(origin);
    ImGui::Dummy(ImVec2(row_right - row_left, y - origin.y));
@@ -11756,7 +11844,7 @@ index 4e941a7..1a61e49 100644
      ImRect foot(ImVec2(rows_left, foot_top), ImVec2(rows_right, foot_top + Px(52.0f)));
      FillRect(ImRect(foot.Min, ImVec2(foot.Max.x, foot.Min.y + Snap(Px(1.0f)))), col::kHairline);
      // "Reset display": the category's name in lower case inside the sentence, but in German, whose nouns keep their
-@@ -2116,6 +2295,9 @@ void App::SettingsPage(const ImRect& rect) {
+@@ -2116,6 +2300,9 @@ void App::SettingsPage(const ImRect& rect) {
          case kCategoryTools:
            ResetModsTools(o);
            break;
@@ -11766,7 +11854,7 @@ index 4e941a7..1a61e49 100644
          default:
            ResetOnline(o);
            break;
-@@ -2126,7 +2308,7 @@ void App::SettingsPage(const ImRect& rect) {
+@@ -2126,7 +2313,7 @@ void App::SettingsPage(const ImRect& rect) {
    }
  
    // Y: the current row's whole help.
@@ -11775,7 +11863,7 @@ index 4e941a7..1a61e49 100644
      const OptionRow& row = rows[size_t(selected)];
      OpenInfo(t_.more_info, row.title, row.Help(), row.bullets);
    }
-@@ -2140,4 +2322,43 @@ void App::SettingsPage(const ImRect& rect) {
+@@ -2140,4 +2327,43 @@ void App::SettingsPage(const ImRect& rect) {
    }
  }
  
@@ -11820,10 +11908,10 @@ index 4e941a7..1a61e49 100644
 +
  }  // namespace launcher
 diff --git a/page_settings_board.cpp b/page_settings_board.cpp
-index 7b9f7d9..14ef047 100644
+index 7b9f7d9..d51191b 100644
 --- a/page_settings_board.cpp
 +++ b/page_settings_board.cpp
-@@ -95,8 +95,11 @@ std::vector<App::SettingsSection> App::SettingsSections() const {
+@@ -95,9 +95,16 @@ std::vector<App::SettingsSection> App::SettingsSections() const {
                                             {Page::kDisplay, t_.nav_display, Icon::kMonitor},
                                             {Page::kGraphics, t_.nav_graphics, Icon::kImage}};
    if (has_effects) sections.push_back({Page::kEffects, t_.nav_effects, Icon::kSparkles});
@@ -11833,8 +11921,13 @@ index 7b9f7d9..14ef047 100644
    sections.push_back({Page::kSaves, t_.nav_saves, Icon::kDrive});
 +#endif
    sections.push_back({Page::kUpdates, t_.nav_updates, Icon::kDownload});
++#ifdef GAME_PS4_TITLE_ID
++  // Its Developer settings, in Audio's page (page_settings.cpp; texts.cpp's ForPs4 names it).
++  sections.push_back({Page::kAudio, t_.nav_audio, Icon::kBolt});
++#endif
    return sections;
  }
+ 
 diff --git a/page_updates.cpp b/page_updates.cpp
 index cb33a18..7272213 100644
 --- a/page_updates.cpp
@@ -13871,7 +13964,7 @@ index 9bea38c..cfdd980 100644
              return {{HintKey::kUpDown, t_.hint_navigate}, {HintKey::kA, t_.hint_select}, {HintKey::kY, t_.more_info},
                      {HintKey::kB, t_.hint_back}};
 diff --git a/texts.cpp b/texts.cpp
-index df25801..2020620 100644
+index df25801..802b715 100644
 --- a/texts.cpp
 +++ b/texts.cpp
 @@ -2,10 +2,19 @@
@@ -14542,7 +14635,7 @@ index df25801..2020620 100644
  }
  
  uint32_t TextsLanguage(uint32_t chosen) {
-@@ -5782,11 +5976,181 @@ const char* LauncherLanguageName(uint32_t id) {
+@@ -5782,11 +5976,184 @@ const char* LauncherLanguageName(uint32_t id) {
    return "English";
  }
  
@@ -14703,6 +14796,9 @@ index df25801..2020620 100644
 +  t.gx_dlc_folder_foot = "The folder is read with its subfolders: add-on folders (sce_sys\\param.sfo) and custom songs.";
 +  t.gx_dlc_more_folder = "More about your songs folder";
 +  t.gx_dlc_copies_text = "%d add-ons copied by an earlier launcher take %s.";
++  // Settings > Developer Settings, in Audio's page (page_settings_board.cpp, SettingsSections).
++  t.nav_audio = "Developer Settings";
++  t.board_intro_audio = "Tools for testing the game. They apply the next time it starts.";
 +  return t;
 +}
 +#endif
@@ -14724,7 +14820,7 @@ index df25801..2020620 100644
    switch (language) {
      case 3:
        return kGermanComplete;
-@@ -5797,7 +6161,7 @@ const Texts& TextsFor(uint32_t language) {
+@@ -5797,7 +6164,7 @@ const Texts& TextsFor(uint32_t language) {
      case 6:
        return kItalianComplete;
      default:

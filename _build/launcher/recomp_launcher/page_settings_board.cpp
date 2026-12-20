@@ -101,6 +101,10 @@ std::vector<App::SettingsSection> App::SettingsSections() const {
   sections.push_back({Page::kSaves, t_.nav_saves, Icon::kDrive});
 #endif
   sections.push_back({Page::kUpdates, t_.nav_updates, Icon::kDownload});
+#ifdef GAME_PS4_TITLE_ID
+  // Its Developer settings, in Audio's page (page_settings.cpp; texts.cpp's ForPs4 names it).
+  sections.push_back({Page::kAudio, t_.nav_audio, Icon::kBolt});
+#endif
   return sections;
 }
 

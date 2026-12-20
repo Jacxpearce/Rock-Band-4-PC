@@ -138,6 +138,10 @@ void SetDlcLibraryFolder(const std::filesystem::path& exe_dir, const std::filesy
 // checked against game::kDlcRule; then the game's list (<title ID>\content_packages.txt) is written with those on.
 // Run it off the UI thread: a folder of 200 packages on a hard disk takes seconds the first time.
 DlcLibrary ScanDlcLibrary(const std::filesystem::path& exe_dir);
+// Stops (or lets run again) the slow part of the readings on their threads: the add-ons' sizes and previews, minutes
+// for a large folder on a hard drive. The lists the game reads are still written whole. For an update: the launcher
+// that closes waits for its threads, and the new one reads again (App::Poll).
+void StopDlcScans(bool stop = true);
 // Turns a package of the folder on or off for the game: the choice kept, the game's list written again.
 void SetLibraryDlcOn(const std::filesystem::path& exe_dir, DlcLibrary& library, size_t index, bool on);
 // Deletes the extracted copies of the folder's packages (their folders and headers; the player confirmed it): the

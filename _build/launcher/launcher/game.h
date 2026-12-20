@@ -123,10 +123,14 @@ inline constexpr std::array<Language, 0> kLanguages{};
 // drawn there for this game): AMD FSR 1 (rb4_fsr) for a picture smaller than the window.
 // Settings > Game also: the Rock Shop with everything unlocked (rb4_rock_shop_unlocked: the game's own Rock Shop cheat,
 // any piece taken free).
-inline constexpr std::array<Toggle, 3> kToggles{{
+inline constexpr std::array<Toggle, 5> kToggles{{
     {.cvar = "rb4_discord_presence", .default_value = true, .group = ToggleGroup::kGame},
     {.cvar = "rb4_fsr", .default_value = false, .group = ToggleGroup::kUpscaling},
     {.cvar = "rb4_rock_shop_unlocked", .default_value = false, .group = ToggleGroup::kGame},
+    // RB4.exe's (runtime.cpp): the ding of a star earned in a song; Settings > Developer's Bot, the game's own
+    // autoplay.
+    {.cvar = "rb4_star_sound", .default_value = true, .group = ToggleGroup::kGame},
+    {.cvar = "rb4_bot", .default_value = false, .group = ToggleGroup::kDeveloper},
 }};
 inline constexpr bool kHasModPacks = false;
 // The Convert tab: Clone Hero songs made into Rock Band 4 add-on folders by the LibForge fork's ForgeTool

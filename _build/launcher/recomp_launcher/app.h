@@ -751,6 +751,7 @@ class App {
   std::future<DlcLibrary> dlc_scan_;
   std::optional<DlcLibrary> dlc_library_;
   bool dlc_rescan_ = false;  // a change while the folder was read: read it again
+  bool dlc_stopped_for_update_ = false;  // StopDlcScans while an update runs (App::Poll)
   std::future<FreedDlc> dlc_freeing_;
   bool dlc_free_confirm_ = false;  // the dialog shown
   bool dlc_free_opened_ = false;

@@ -529,8 +529,22 @@ void App::PollUpdates() {
     }
   }
   // Installed: main.cpp starts the new launcher.
-  if (update_.Get().state == Update::State::kDone && result_ == Result::kNone) {
+  const Update::State update_state = update_.Get().state;
+  if (update_state == Update::State::kDone && result_ == Result::kNone) {
     result_ = Result::kRestart;
+  }
+  // An update under way: the DLC's sizes and previews stop (minutes for a large songs folder), or the launcher closing
+  // for the new one would wait for them, frozen. Read again when the update does not go through.
+  const bool updating = update_state == Update::State::kDownloading || update_state == Update::State::kVerifying ||
+                        update_state == Update::State::kInstalling || update_state == Update::State::kDone;
+  if (updating != dlc_stopped_for_update_) {
+    dlc_stopped_for_update_ = updating;
+    StopDlcScans(updating);
+    Log(updating ? "update: the DLC's reading stopped" : "update: not installed, the DLC read again");
+    if (!updating && game::kHasDlcPage) {
+      ListDlc();
+      ReadDlcLibrary();
+    }
   }
 }
 
@@ -605,6 +619,7 @@ const char* PageName(Page page) {
 }
 
 void App::WaitForTasks() {
+  StopDlcScans();  // closing: the DLC's sizes and previews are not waited for (the next start reads them)
   WaitLogged(achievements_loading_, "the achievements' reading");
   WaitLogged(data_import_task_, "the data move");
   WaitLogged(achievement_list_copy_, "the achievements' list for the other launchers");

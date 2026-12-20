@@ -57,7 +57,8 @@ enum class ToggleGroup {
   kScreen,  // Settings > Display > Screen, under Resolution (Rock Band 4's render resolution)
   kControlsLauncherGlyphs,  // under them, a Glyphs group: the launcher's own glyphs only (a game whose section is another's)
   // GXNova: what applies to every imported venue (the module's DLC > Import, a game's venues).
-  kImportedVenues, kModsTiming
+  kImportedVenues, kModsTiming,
+  kDeveloper  // launcher next: Settings > Developer (a PlayStation 4 game's; page_settings_board.cpp)
 };
 
 // When a switch under Upscaling is shown (it is ignored otherwise; its value is kept): always, while something enlarges

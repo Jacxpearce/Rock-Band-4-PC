@@ -6133,6 +6133,9 @@ Texts ForPs4(Texts t) {
   t.gx_dlc_folder_foot = "The folder is read with its subfolders: add-on folders (sce_sys\\param.sfo) and custom songs.";
   t.gx_dlc_more_folder = "More about your songs folder";
   t.gx_dlc_copies_text = "%d add-ons copied by an earlier launcher take %s.";
+  // Settings > Developer Settings, in Audio's page (page_settings_board.cpp, SettingsSections).
+  t.nav_audio = "Developer Settings";
+  t.board_intro_audio = "Tools for testing the game. They apply the next time it starts.";
   return t;
 }
 #endif

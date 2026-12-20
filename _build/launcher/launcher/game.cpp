@@ -12,7 +12,9 @@ const GameTexts& GameTextsFor(uint32_t) {
       .welcome_text = nullptr,
       .toggles = {"Discord status", "Show the song you play on your Discord profile.",
                   "AMD FSR 1", "Sharper enlarging when the render resolution is below your screen's.",
-                  "Rock Shop: everything unlocked", "Every outfit piece and instrument free in the Rock Shop."},
+                  "Rock Shop: everything unlocked", "Every outfit piece and instrument free in the Rock Shop.",
+                  "Star sound", "The ding each time the band earns a star in a song.",
+                  "Bot", "The game plays every note by itself."},
       .toggle_help = {"While Discord is open on this PC, your profile shows Playing Rock Band 4, with the main menu "
                       "or the song you play (its title, artist and time). Off: Discord shows nothing from the game.",
                       "When the render resolution (Display) is lower than the window or screen, AMD FidelityFX Super "
@@ -20,7 +22,12 @@ const GameTexts& GameTextsFor(uint32_t) {
                       "resolution runs faster and still looks clean. At or above your screen's resolution it does "
                       "nothing: the picture is then scaled down, which smooths its edges (supersampling).",
                       "The game's own Rock Shop cheat: any piece, locked by the campaign or not, can be taken free "
-                      "(the shop marks it CHEAT! (UNLOCKED)). Off: the shop as the game has it."},
+                      "(the shop marks it CHEAT! (UNLOCKED)). Off: the shop as the game has it.",
+                      "On, a sound plays each time the band's score earns another star during a song. Off: the "
+                      "stars still fill on screen, silently, as in Practice.",
+                      "The game's own autoplay: guitar, bass, drums and keys hit every note on time by themselves "
+                      "(vocals are not played). For testing songs and charts; it applies the next time the game "
+                      "starts."},
       .choices = {"Player 1's instrument", "What the game sees player 1's controller as.",
                   "Player 2's instrument", "What the game sees player 2's controller as.",
                   "Player 3's instrument", "What the game sees player 3's controller as.",
