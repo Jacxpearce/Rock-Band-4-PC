@@ -35,10 +35,17 @@ constexpr Page kTabs[] = {Page::kPlay,          Page::kDlc,        Page::kCharac
                           Page::kAchievements,  Page::kModsImport, Page::kCustomCharacters, Page::kControls,
                           Page::kDisplay};
 
+// A PlayStation 4 game's Trophies are a section of the top bar (board_shell.cpp); the others' Achievements are Home's.
+#ifdef GAME_PS4_TITLE_ID
+constexpr bool kTrophiesTab = true;
+#else
+constexpr bool kTrophiesTab = false;
+#endif
+
 // The Custom tab is the module's (module.h).
 bool HasPage(const Module& module, Page page) {
 #ifdef GAME_PS4_TITLE_ID
-  // A PlayStation 4 game: its Convert tab is part of the DLC tab (page_convert.cpp, ConvertColumn), and no Customize
+  // A PlayStation 4 game: its Convert tab is a section of the DLC tab (page_convert.cpp, ConvertBoard), and no Customize
   // tab (its only rows, the debug keys, are the Xbox recompilation's). Its Controls tab: each controller's layout and
   // whammy calibration, applied by the game (src/rb4/controller_remap.cpp), and the players' instruments. Its trophies
   // are on the Achievements tab, named Trophies (texts.cpp, ForPs4).
@@ -54,21 +61,8 @@ bool HasPage(const Module& module, Page page) {
 
 }  // namespace
 
-// A PlayStation 4 game's pages not redrawn for GXNova yet: its DLC tab (the add-ons, their sources and the
-// conversions), Controls (the players' instruments) and Characters, drawn as before (shell.cpp's header).
-bool App::IsOlderPage(Page page) {
-#ifdef GAME_PS4_TITLE_ID
-  return IsDlcPage(page) || page == Page::kConvert || page == Page::kControls || page == Page::kControlsGlyphs ||
-         page == Page::kCharacters;
-#else
-  (void)page;
-  return false;
-#endif
-}
-
 bool App::IsBoardPage(Page page) {
-  if (IsOlderPage(page)) return false;
-  return page == Page::kPlay || page == Page::kAchievements || page == Page::kControls || IsSettingsPage(page) ||
+  return page == Page::kPlay || page == Page::kCharacters || page == Page::kAchievements || page == Page::kControls || IsSettingsPage(page) ||
          IsModsPage(page) ||
          (page >= Page::kProfiles && page < Page::kCount && !IsDlcPage(page)) ||
          (IsDlcPage(page) && game::kDlcMode == game::DlcMode::kFolder);
@@ -146,7 +140,7 @@ void App::NextTab(int step) {
     i = (i + count + step) % count;
     // The screens not redrawn yet open with --launcher_old_pages only; Achievements is Home's.
   } while (!HasPage(*module_, kTabs[i]) ||
-           (!old_pages_ && ((!IsBoardPage(kTabs[i]) && !IsOlderPage(kTabs[i])) || kTabs[i] == Page::kAchievements)));
+           (!old_pages_ && (!IsBoardPage(kTabs[i]) || (kTabs[i] == Page::kAchievements && !kTrophiesTab))));
   Navigate(kTabs[i] == Page::kDisplay ? settings_last_ : kTabs[i], true);
 }
 
@@ -686,10 +680,20 @@ std::vector<App::Hint> App::PageHints() const {
     case Page::kCharacters:
       // Launcher next: a character's row switches it (A), removes it (X) or changes its gender (Y).
       if (characters_focus_kind_ == 1) {
-        return {{HintKey::kA, t_.dlc_hint_toggle}, {HintKey::kX, t_.chars_remove}, {HintKey::kY, t_.chars_hint_gender},
-                {HintKey::kB, t_.hint_back}};
+        return {{HintKey::kUpDown, t_.hint_navigate}, {HintKey::kA, t_.dlc_hint_toggle}, {HintKey::kX, t_.chars_remove},
+                {HintKey::kY, t_.chars_hint_gender}, {HintKey::kB, t_.hint_back}};
       }
-      return {{HintKey::kA, t_.hint_select}, {HintKey::kB, t_.hint_back}};
+      return {{HintKey::kUpDown, t_.hint_navigate}, {HintKey::kA, t_.hint_select}, {HintKey::kB, t_.hint_back}};
+#ifdef GAME_PS4_TITLE_ID
+    // A PlayStation 4 game's DLC sections (page_convert.cpp): Clone Hero's sources typed in place, the songs to convert.
+    case Page::kDlcImport:
+      return {{HintKey::kUpDown, t_.hint_navigate}, {HintKey::kA, t_.hint_select}, {HintKey::kB, t_.hint_back}};
+    case Page::kDlcCustom:
+      if (convert_focus_kind_ == 1) {
+        return {{HintKey::kUpDown, t_.hint_navigate}, {HintKey::kX, t_.convert_remove}, {HintKey::kB, t_.hint_back}};
+      }
+      return {{HintKey::kUpDown, t_.hint_navigate}, {HintKey::kA, t_.hint_select}, {HintKey::kB, t_.hint_back}};
+#endif
     case Page::kDlc: {
       // The folder mode's page has "More info" (Y); the extracting mode's, its installed rows only.
       constexpr bool folder = game::kDlcMode == game::DlcMode::kFolder;
@@ -701,9 +705,17 @@ std::vector<App::Hint> App::PageHints() const {
                     {HintKey::kX, dlc_focus_all_on_ ? t_.dlc_hint_all_off : t_.dlc_hint_all_on},
                     {HintKey::kY, t_.more_info}, {HintKey::kB, t_.hint_back}};
           case 2:
-          case 3:
             return {{HintKey::kUpDown, t_.hint_navigate}, {HintKey::kA, t_.hint_change}, {HintKey::kY, t_.more_info},
                     {HintKey::kB, t_.hint_back}};
+          case 3:
+#ifdef GAME_PS4_TITLE_ID
+            // An installed add-on: X removes it (twice).
+            return {{HintKey::kUpDown, t_.hint_navigate}, {HintKey::kA, t_.hint_change}, {HintKey::kX, t_.dlc_remove},
+                    {HintKey::kY, t_.more_info}, {HintKey::kB, t_.hint_back}};
+#else
+            return {{HintKey::kUpDown, t_.hint_navigate}, {HintKey::kA, t_.hint_change}, {HintKey::kY, t_.more_info},
+                    {HintKey::kB, t_.hint_back}};
+#endif
           default:
             return {{HintKey::kUpDown, t_.hint_navigate}, {HintKey::kA, t_.hint_select}, {HintKey::kY, t_.more_info},
                     {HintKey::kB, t_.hint_back}};

@@ -588,7 +588,7 @@ index ee9a639..b320b22 100644
  bool WriteAchievementList(const std::filesystem::path& exe_dir);
  
 diff --git a/app.cpp b/app.cpp
-index 5d2949a..9e8f155 100644
+index 5d2949a..b220570 100644
 --- a/app.cpp
 +++ b/app.cpp
 @@ -5,13 +5,18 @@
@@ -814,15 +814,6 @@ index 5d2949a..9e8f155 100644
    // A preparation stops between its reads and writes, its file left unwritten.
    if (mod_pack_preparation_.Get().state == ModPackPreparation::State::kRunning) {
      Log("closing: a mod pack's preparation cancelled");
-@@ -526,7 +639,7 @@ void App::WaitForTasks() {
- 
- void App::Navigate(Page page, bool focus) {
-   // The other screens are being redrawn (old_pages_).
--  if (!IsBoardPage(page) && !old_pages_) return;
-+  if (!IsBoardPage(page) && !old_pages_ && !IsOlderPage(page)) return;
-   if (page == Page::kOnline) page = Page::kGame;  // GXNova's Settings: under General
-   // GXNova's Customize tab: its sections' new homes.
-   if (!old_pages_ && IsModsPage(page)) {
 @@ -547,8 +660,32 @@ void App::Navigate(Page page, bool focus) {
    }
  }
@@ -857,7 +848,15 @@ index 5d2949a..9e8f155 100644
    switch (type) {
      case SDL_GAMEPAD_TYPE_PS3:
        glyph_style_ = ui::GlyphStyle::kPlayStation;
-@@ -644,7 +781,7 @@ void App::FrameContents(ImVec2 size) {
+@@ -600,6 +737,7 @@ void App::BoardPage(ImVec2 size) {
+       if (IsSettingsPage(page_)) SettingsBoard(window);
+       if (IsModsPage(page_)) SettingsBoard(window);
+       if (page_ == Page::kControls) ControlsBoard(window);
++      if (page_ == Page::kCharacters) CharactersBoard(window);
+       if (IsDlcPage(page_)) DlcBoard(window);
+       break;
+   }
+@@ -644,7 +782,7 @@ void App::FrameContents(ImVec2 size) {
      int count = 0;
      SDL_JoystickID* pads = Gamepads(&count);
      if (pads && count > 0) {
@@ -866,7 +865,7 @@ index 5d2949a..9e8f155 100644
        glyphs_chosen_ = false;  // a connected controller's until an input says which
      } else {
        glyph_style_ = ui::GlyphStyle::kKeyboard;
-@@ -661,12 +798,16 @@ void App::FrameContents(ImVec2 size) {
+@@ -661,12 +799,16 @@ void App::FrameContents(ImVec2 size) {
    } else {
      ui::SetGlyphStyle(glyph_style_, view_label_);
    }
@@ -883,7 +882,7 @@ index 5d2949a..9e8f155 100644
    module_->Poll();
    ImGuiViewport* viewport = ImGui::GetMainViewport();
    ImGui::SetNextWindowPos(viewport->Pos);
-@@ -723,6 +864,7 @@ void App::FrameContents(ImVec2 size) {
+@@ -723,6 +865,7 @@ void App::FrameContents(ImVec2 size) {
    // Another page (the Settings tab's categories count as one): it fades in.
    if (int key = IsSettingsPage(page_)  ? int(Page::kDisplay)
                  : IsModsPage(page_)    ? int(Page::kModsImport)
@@ -891,24 +890,15 @@ index 5d2949a..9e8f155 100644
                  : IsCustomPage(page_)  ? int(Page::kCustomCharacters)
                  : IsDlcPage(page_) && page_ != Page::kDlcImportGame && page_ != Page::kDlcCustomCharacters &&
                                         page_ != Page::kDlcCustomSongs ? int(Page::kDlc)
-@@ -767,7 +909,7 @@ void App::FrameContents(ImVec2 size) {
-       }
-       break;
-     case Page::kControls:
--      if (old_pages_) {
-+      if (old_pages_ || IsOlderPage(page_)) {
-         ControlsPage(main);
-       } else {
-         BoardPage(size);
-@@ -791,6 +933,7 @@ void App::FrameContents(ImVec2 size) {
+@@ -791,6 +934,7 @@ void App::FrameContents(ImVec2 size) {
        break;
      case Page::kCustomCharacters:
      case Page::kCustomSongs:
-+    case Page::kControlsGlyphs:  // a PlayStation 4 game's, an older page (IsOlderPage)
++    case Page::kControlsGlyphs:
        SettingsPage(main);
        break;
      case Page::kDisplay:
-@@ -803,6 +946,12 @@ void App::FrameContents(ImVec2 size) {
+@@ -803,6 +947,12 @@ void App::FrameContents(ImVec2 size) {
      case Page::kSaves:
        BoardPage(size);
        break;
@@ -916,12 +906,12 @@ index 5d2949a..9e8f155 100644
 +      ConvertPage(main);
 +      break;
 +    case Page::kCharacters:
-+      CharactersPage(main);
++      BoardPage(size);  // a PlayStation 4 game's Mods tab (page_characters.cpp)
 +      break;
      case Page::kCount:
        break;
    }
-@@ -927,6 +1076,17 @@ void App::FrameContents(ImVec2 size) {
+@@ -927,6 +1077,17 @@ void App::FrameContents(ImVec2 size) {
      profile_notice_ = t_.mod_packs_play_waits;
      profile_notice_error_ = false;
    }
@@ -939,7 +929,7 @@ index 5d2949a..9e8f155 100644
    if (game_running_) {
      StartingOverlay(size);
    }
-@@ -959,7 +1119,7 @@ bool App::OnEvent(const SDL_Event& event) {
+@@ -959,7 +1120,7 @@ bool App::OnEvent(const SDL_Event& event) {
        }
        if ((event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN || crossed) && NavigatesWith(which)) {
          gamepad_used_ = true;
@@ -948,7 +938,7 @@ index 5d2949a..9e8f155 100644
        }
        break;
      }
-@@ -985,11 +1145,51 @@ bool App::OnEvent(const SDL_Event& event) {
+@@ -985,11 +1146,51 @@ bool App::OnEvent(const SDL_Event& event) {
        // A folder dropped on the DLC page: the DLC folder (kFolder), or searched for packages to install (kInstall).
        if (!installing_ && page_ == Page::kDlc && event.drop.data) {
          if constexpr (game::kDlcMode == game::DlcMode::kFolder) {
@@ -1001,7 +991,7 @@ index 5d2949a..9e8f155 100644
        if (!installing_ && page_ == Page::kModsPacks && event.drop.data) {
          AddModPackFrom(event.drop.data, false);
 diff --git a/app.h b/app.h
-index 013357c..553174c 100644
+index 013357c..69473a4 100644
 --- a/app.h
 +++ b/app.h
 @@ -27,6 +27,9 @@
@@ -1026,16 +1016,25 @@ index 013357c..553174c 100644
    // The window, for the file dialog.
    void SetWindow(SDL_Window* window) { window_ = window; }
    const Texts& texts() const { return t_; }
-@@ -269,6 +277,8 @@ class App {
+@@ -269,6 +277,7 @@ class App {
    // A page in GXNova's design; the others are shell.cpp's.
    // The DLC tab in the folder mode (game::kDlcMode) and its sections.
    static bool IsBoardPage(Page page);
 +  // A PlayStation 4 game's pages not redrawn for GXNova yet (shell.cpp): drawn as before, under the older header.
-+  static bool IsOlderPage(Page page);
    // The tab a page is under: the settings' categories are one; the profile's pages none (kCount).
    static Page TabOf(Page page);
    ImGuiID last_page_focus_ = 0;  // page_focus_ as the last frame left it
-@@ -371,7 +381,11 @@ class App {
+@@ -335,6 +344,9 @@ class App {
+   void ChooseControlDevice(const ControlDevice& device);
+   void PadControlRows(const ControlDevice& pad, std::vector<ControlRow>& rows);
+   void KeyControlRows(std::vector<ControlRow>& rows);
++#ifdef GAME_PS4_TITLE_ID
++  void PlayerRows(int player, std::vector<ControlRow>& rows);  // a PlayStation 4 game's player's instrument, auto strum
++#endif
+   void MicControlRows(std::vector<ControlRow>& rows);
+   void ResetControlDevice(const ControlDevice& device);
+   void OpenControlTips(const ControlDevice& device);
+@@ -371,7 +383,11 @@ class App {
    void ClearCalibration(SDL_JoystickID id, bool tilt);
    // The Settings tab's categories (launcher 3.28): Display, Graphics, Effects, Audio, Game, Mods and Online (pages
    // kDisplay to kOnline).
@@ -1048,7 +1047,7 @@ index 013357c..553174c 100644
    // A Settings category's or Mods section's rows (page_settings.cpp), for `o` (the defaults' too: GXNova's reset).
    void SettingsRowsOf(Page page, Options& o, std::vector<OptionRow>& rows);
    // GXNova's Settings (page_settings_board.cpp, Gustavo's 2026-12-11 design): its sections (General is the Game
-@@ -444,7 +458,15 @@ class App {
+@@ -444,7 +460,15 @@ class App {
    std::unordered_map<uint64_t, bool> axes_over_;
    // The buttons' glyphs: the controller or the keyboard used last (ui::SetGlyphStyle); until then, a connected
    // controller's, or the keyboard's.
@@ -1065,7 +1064,7 @@ index 013357c..553174c 100644
    ui::GlyphStyle glyph_style_ = ui::GlyphStyle::kKeyboard;
    const char* view_label_ = "View";
    bool glyphs_chosen_ = false;
-@@ -453,7 +475,7 @@ class App {
+@@ -453,7 +477,7 @@ class App {
    ImGuiID header_focus_ = 0;   // the header's control up from the page reaches: the current tab, or the avatar
    std::vector<ImGuiID> header_items_;  // the header's controls (tabs, Donate, avatar), this frame
    ImGuiID category_focus_ = 0; // the Settings tab's current category button
@@ -1074,7 +1073,7 @@ index 013357c..553174c 100644
    std::string settings_row_id_;  // the id of that row on the page shown (the footer's hints)
    // The folding groups' rows that are open, by their keys (page_settings.cpp's fold_group; a module's lists too).
    std::map<std::string, bool> row_group_open_;
-@@ -543,6 +565,14 @@ class App {
+@@ -543,6 +567,14 @@ class App {
    // The Controls tab's microphone (page_microphone.cpp): chosen among the devices; its recording device heard for the
    // level meter while its rows are drawn (closed in the first frame without them).
    bool microphone_selected_ = false;
@@ -1089,7 +1088,7 @@ index 013357c..553174c 100644
    struct MicMeter {
      SDL_AudioStream* stream = nullptr;
      std::string device;  // the usb_microphone_1 value it was opened for
-@@ -675,6 +705,12 @@ class App {
+@@ -675,6 +707,12 @@ class App {
    // The DLC page (dlc.h), in the game's mode (game::kDlcMode); the folder dialog, or a folder dropped on the window.
    // Both modes list the packages extracted into the game's content folder (ListDlc), each on or off.
    void BrowseDlc();
@@ -1102,7 +1101,7 @@ index 013357c..553174c 100644
    void ListDlc();
    void PollDlc();
    // kFolder (page_dlc.cpp): the player's DLC folder, its packages read by the game where they are, each on or off; and
-@@ -686,6 +722,29 @@ class App {
+@@ -686,6 +724,29 @@ class App {
    void ReadDlcLibrary();
    // "Remove copies": the extracted copies of the folder's packages, deleted once the player confirms (its dialog).
    void DlcFreeDialog();
@@ -1132,7 +1131,7 @@ index 013357c..553174c 100644
    std::shared_ptr<DialogResult> dlc_dialog_ = std::make_shared<DialogResult>();
    std::future<DlcLibrary> dlc_scan_;
    std::optional<DlcLibrary> dlc_library_;
-@@ -732,6 +791,82 @@ class App {
+@@ -732,6 +793,78 @@ class App {
    std::vector<std::string> dlc_installing_names_;  // the folders of the packages being installed
    std::set<std::string> dlc_new_;                  // installed this session: marked "New" in the list
  
@@ -1144,18 +1143,14 @@ index 013357c..553174c 100644
 +    std::vector<std::string> paths;  // UTF-8
 +  };
 +  void ConvertPage(const ImRect& rect);
-+  void ConvertColumn(const ImRect& area, bool dlc_busy);  // a PlayStation 4 game's DLC tab, its left column
-+  void ConvertPanel(const ImRect& area);  // the Convert songs card's list, at the DLC tab's right while open
-+  bool dlc_convert_open_ = false;
-+  // The Clone Hero Songs card's Sources: the library's top-level folders and the source typed for each, at the right.
-+  void CloneHeroSourcesPanel(const ImRect& area);
-+  bool dlc_sources_open_ = false;
-+  std::vector<std::string> clone_hero_folders_;              // read when the panel opens
++  // A PlayStation 4 game's DLC tab, its sections after Add-ons (DlcSections): Clone Hero (Page::kDlcImport: the
++  // library's folder and each top folder's source) and Convert (Page::kDlcCustom: the songs to convert).
++  void CloneHeroBoard(const ImRect& window);
++  void ConvertBoard(const ImRect& window);
++  std::vector<std::string> clone_hero_folders_;              // the library's top folders, read when its folder changes
 +  std::map<std::string, std::string> clone_hero_sources_;    // folder -> source typed (UTF-8)
-+  ImGuiID sources_card_id_ = 0;
-+  ImGuiID sources_panel_first_ = 0;
-+  ImGuiID convert_card_id_ = 0;      // the Convert songs card's Open / Close
-+  ImGuiID convert_panel_first_ = 0;  // the convert list's first control
++  std::string clone_hero_sources_for_;                       // the library folder they were read for (UTF-8)
++  std::string ps4_board_chosen_;  // the row whose panel shows, in those sections and the add-ons' Remove
 +  void PollConvert();
 +  // The Clone Hero library (clone_hero_library.h): read at the start and when its folder changes, its new songs made.
 +  void PollCloneHero();
@@ -1195,7 +1190,7 @@ index 013357c..553174c 100644
 +    bool error = false;
 +    bool rebuild = false;  // a change: build once read
 +  };
-+  void CharactersPage(const ImRect& rect);
++  void CharactersBoard(const ImRect& window);
 +  void PollCharacters();
 +  // Reads the folder again on a thread: `add` (UTF-8 folders) added first; `rebuild` builds once read.
 +  void ReadCharacters(std::vector<std::string> add, bool rebuild);
@@ -1216,31 +1211,32 @@ index 013357c..553174c 100644
    // the launcher opens (a pack updated is off before Play) and after each change; a pack added on a thread (the file
    // dialog, or a zip or a folder dropped on the window), one with patches prepared on another as it is switched on.
 diff --git a/board_shell.cpp b/board_shell.cpp
-index 60e6486..662acfe 100644
+index 60e6486..87ca076 100644
 --- a/board_shell.cpp
 +++ b/board_shell.cpp
-@@ -105,7 +105,12 @@ void App::TopBar(const ImRect& window) {
+@@ -105,13 +105,18 @@ void App::TopBar(const ImRect& window) {
    };
    std::vector<Section> sections = {{t_.nav_home, Page::kPlay}};
    if (game::kHasDlcPage) sections.push_back({t_.nav_dlc, Page::kDlc});
 +#ifdef GAME_PS4_TITLE_ID
-+  // A PlayStation 4 game: no Customize (no mods' rows); its custom characters (an older page, App::IsOlderPage).
++  // A PlayStation 4 game: no Customize (no mods' rows): its custom characters, and its trophies.
 +  sections.push_back({t_.nav_mods, Page::kCharacters});
++  sections.push_back({t_.nav_achievements, Page::kAchievements});
 +#else
    sections.push_back({t_.nav_customize, Page::kModsImport});
 +#endif
    sections.push_back({t_.nav_controls, Page::kControls});
    sections.push_back({t_.nav_settings, Page::kDisplay});
-   auto is_active = [&](Page page) {
-@@ -138,7 +143,7 @@ void App::TopBar(const ImRect& window) {
-     ItemState state;
-     // Home always (from Achievements and the profile's pages); the other sections are not redrawn yet: they open with
-     // --launcher_old_pages only.
--    if (IsBoardPage(section.page) || old_pages_) {
-+    if (IsBoardPage(section.page) || IsOlderPage(section.page) || old_pages_) {
-       ImGui::PushID(int(i));
-       state = Item("##section", tab);
-       header_items_.push_back(ImGui::GetItemID());
+-  auto is_active = [&](Page page) {
+-    return page == Page::kPlay ? page_ == Page::kPlay || page_ == Page::kAchievements
+-                               : page_ != Page::kPlay && page_ != Page::kAchievements && OnTab(page);
+-  };
++  // Achievements are Home's, unless they have a section of their own (a PlayStation 4 game's Trophies).
++  const bool trophies = std::any_of(sections.begin(), sections.end(), [](const Section& s) { return s.page == Page::kAchievements; });
++  auto is_active = [&](Page page) { return page_ == Page::kAchievements && !trophies ? page == Page::kPlay : OnTab(page); };
+   constexpr Type kActive{Font::kUiBold, 18};
+   constexpr Type kOther{Font::kUiSemiBold, 18};
+   const float lb = KeyWidth(PadButton::kLB, KeyStyle::kBumper);
 diff --git a/character_mods.cpp b/character_mods.cpp
 new file mode 100644
 index 0000000..f50dc7d
@@ -7861,12 +7857,12 @@ index 38e29a1..dba08f4 100644
        const std::string date = UnlockDate(a.unlocked);
 diff --git a/page_characters.cpp b/page_characters.cpp
 new file mode 100644
-index 0000000..098b164
+index 0000000..a0a25db
 --- /dev/null
 +++ b/page_characters.cpp
-@@ -0,0 +1,373 @@
+@@ -0,0 +1,399 @@
 +// A PlayStation 4 game's Mods tab (launcher next; character_mods.h): Guitar Hero World Tour character mods, each worn
-+// as a Rock Band 4 costume. A list of the characters at the left, the chosen one's details at the right.
++// as a Rock Band 4 costume. GXNova's board: the characters at the left, the chosen one's panel at the right.
 +
 +#include <SDL3/SDL_dialog.h>
 +
@@ -7881,6 +7877,8 @@ index 0000000..098b164
 +#include "character_mods.h"
 +#include "launcher_log.h"
 +#include "pages.h"
++#include "ui/backdrop.h"
++#include "ui/board.h"
 +
 +namespace launcher {
 +
@@ -7995,36 +7993,36 @@ index 0000000..098b164
 +#endif
 +}
 +
-+void App::CharactersPage(const ImRect& rect) {
-+  // Layout B (launcher next): the title; at the left (56 dp, 380 wide) the characters, a row each with its switch,
-+  // then Add character, the folder's link and what happened last; at the right the chosen character: its name and
-+  // author, Female / Male, its Rock Shop costume, Remove.
++void App::CharactersBoard(const ImRect& window) {
++  // GXNova's board (as the DLC tab's add-ons): the title and its line; a card with Add character, the Characters
++  // folder and what happened last; the characters a row each with its switch; at the right the chosen one's panel:
++  // its gender, its Rock Shop costume, the gender switched (Y) and Remove (X, pressed twice).
++  ImGuiContext& g = *GImGui;
++  ImDrawList* draw = ImGui::GetWindowDrawList();
 +  characters_focus_kind_ = 0;
 +  if (!characters_ && !characters_read_.valid()) ReadCharacters({}, false);
-+  const float page_left = rect.Min.x;
-+  const float page_top = rect.Min.y;
-+  constexpr Type kTitle{Font::kDisplaySemiBold, 44, 0.015f};
-+  constexpr Type kIntro{Font::kRegular, 16};
-+  constexpr Type kSmall{Font::kRegular, 13};
-+  constexpr Type kName{Font::kSemiBold, 16};
-+  constexpr Type kBig{Font::kDisplayMedium, 28, 0.015f};
-+  constexpr Type kLabel{Font::kMedium, 17};
-+  DrawLabel(kTitle, ImVec2(page_left + Px(56.0f), page_top + Px(20.0f)), col::kText, Title(t_.nav_mods),
-+            Px(44.0f * 1.1f));
-+  DrawLabel(kIntro, ImVec2(page_left + Px(56.0f), page_top + Px(74.0f)), col::kTextMuted, t_.chars_subtitle);
-+  const float top = page_top + Px(124.0f);
-+  const float foot = rect.Max.y - Px(28.0f);
++  constexpr float kTop = 150.0f, kBottom = 90.0f, kLeft = 72.0f, kPanelWidth = 550.0f, kMargin = 72.0f, kGap = 40.0f;
++  constexpr Type kTitle{Font::kTitle, 44, -0.02f};
++  constexpr Type kIntro{Font::kUiRegular, 20};
++  constexpr Type kCaps{Font::kMono, 13, 0.16f};
++  constexpr Type kSub{Font::kUiRegular, 16};
++  constexpr ImU32 kRowText = Hex(0xE9E1DC);
++  const float top = window.Min.y + Px(kTop);
++  const float bottom = window.Max.y - Px(kBottom);
++  const float left = window.Min.x + Px(kLeft);
++  const ImRect panel(ImVec2(window.Max.x - Px(kMargin + kPanelWidth), top), ImVec2(window.Max.x - Px(kMargin), bottom));
++  const float right = panel.Min.x - Px(kGap);
++  const bool popup = ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId) || confirm_.open || info_.open ||
++                     text_sheet_.open || game_running_;
 +
 +  const characters::Build::Progress progress = characters_build_.Get();
 +  const bool building = progress.state == characters::Build::State::kRunning;
 +  const bool reading = characters_read_.valid();
 +  const bool busy = building || reading;
-+  std::vector<std::array<ImGuiID, 2>> ids;
-+  ImGuiID first = 0;
 +  bool changed = false;
 +  size_t removed = SIZE_MAX;
 +  const size_t count = characters_ ? characters_->characters.size() : 0;
-+  // The chosen character: the one picked last, else the first.
++  // The chosen character: the one picked last (the focus, the mouse), else the first.
 +  size_t chosen = SIZE_MAX;
 +  for (size_t i = 0; i < count; ++i)
 +    if (characters_->characters[i].folder == characters_selected_) chosen = i;
@@ -8032,57 +8030,46 @@ index 0000000..098b164
 +    chosen = 0;
 +    characters_selected_ = characters_->characters[0].folder;
 +  }
++  const bool mouse_moved = mouse_moved_frame_ >= ImGui::GetFrameCount() - 1 &&
++                           (ImGui::GetIO().MouseDelta.x != 0.0f || ImGui::GetIO().MouseDelta.y != 0.0f);
 +
-+  // --- The left column: the list, then Add character ---
-+  const float list_x = page_left + Px(56.0f);
-+  const float list_w = Px(380.0f);
++  // --- The title and its line ---
++  DrawLabel(kTitle, ImVec2(left, top), col::kText, t_.nav_mods, Px(44.0f * 1.1f));
++  float y = top + Px(44.0f * 1.1f + 8.0f);
++  y += DrawParagraph(kIntro, ImVec2(left, y), right - left, 1.4f, ink::kWarmQuiet, t_.chars_subtitle);
++
++  // --- The card: Add character, Open the folder, what happened last ---
++  std::vector<std::array<ImGuiID, 2>> nav;
++  const ImRect card(ImVec2(left, y + Px(22.0f)), ImVec2(right, y + Px(22.0f + 114.0f)));
 +  {
-+    BeginScroll("##chars_list", ImRect(ImVec2(list_x, top), ImVec2(list_x + list_w + Px(16.0f), foot)));
-+    const ImVec2 origin = ImGui::GetCursorScreenPos();
-+    float y = origin.y;
-+    for (size_t i = 0; i < count; ++i) {
-+      characters::Character& c = characters_->characters[i];
-+      ImRect row(ImVec2(origin.x, y), ImVec2(origin.x + list_w, y + Px(52.0f)));
-+      ImGui::PushID(int(i));
-+      ImGui::SetNextItemAllowOverlap();
-+      ItemState state = Item("##character", row, !busy);
-+      if (!busy) ids.push_back({ImGui::GetItemID(), ImGui::GetItemID()});
-+      if (!first && !busy) first = ImGui::GetItemID();
-+      if (state.focused) {
-+        FocusRow(row, 12.0f);
-+        characters_focus_kind_ = 1;
-+        if (characters_selected_ != c.folder) characters_selected_ = c.folder;
-+      } else {
-+        if (i == chosen) FillRect(row, Fade(col::kFocus, 0.06f), 12.0f);
-+        else if (state.hovered) FillRect(row, Fade(col::kFocus, 0.03f), 12.0f);
-+      }
-+      const ImVec2 toggle(row.Max.x - Px(14.0f) - Px(52.0f), row.GetCenter().y - Px(15.0f));
-+      const ImRect toggle_hit(ImVec2(toggle.x - Px(8.0f), toggle.y - Px(8.0f)), ImVec2(toggle.x + Px(60.0f), toggle.y + Px(38.0f)));
-+      DrawToggle(toggle, c.on, !busy, false, state.hovered && toggle_hit.Contains(ImGui::GetIO().MousePos));
-+      if (state.pressed && !busy) {
-+        characters_selected_ = c.folder;
-+        // A switches it; a click switches it on its switch, else picks it.
-+        if (PressedByNav() || toggle_hit.Contains(ImGui::GetIO().MouseClickedPos[0])) {
-+          c.on = !c.on;
-+          characters_confirm_.clear();
-+          changed = true;
-+        }
-+      }
-+      if (i == chosen && !state.focused) {
-+        ImGui::GetWindowDrawList()->AddCircleFilled(ImVec2(row.Min.x + Px(12.0f), row.GetCenter().y), Px(4.0f),
-+                                                    col::kAccent, 12);
-+      }
-+      const bool failed = c.on && (!c.error.empty() || c.costume.empty());
-+      const float tx = row.Min.x + Px(26.0f);
-+      DrawLabel(kName, ImVec2(tx, row.GetCenter().y - LineHeight(kName) * 0.5f),
-+                failed ? col::kError : c.on ? col::kText : col::kTextMuted,
-+                Ellipsize(kName, c.name, toggle.x - Px(12.0f) - tx));
-+      ImGui::PopID();
-+      y = row.Max.y + Px(2.0f);
++    FillRect(card, Hex(0xFFFFFF, 9), 18.0f);
++    StrokeRect(card, Hex(0xFFFFFF, 22), 18.0f);
++    const float cy = card.GetCenter().y;
++    const ImRect tile(ImVec2(card.Min.x + Px(24.0f), cy - Px(26.0f)), ImVec2(card.Min.x + Px(76.0f), cy + Px(26.0f)));
++    FillRect(tile, Fade(col::kAccent, 0.16f), 12.0f);
++    if (busy) {
++      const ImVec2 c = tile.GetCenter();
++      const float start = float(ImGui::GetTime()) * 5.0f;
++      draw->PathArcTo(c, Px(11.0f), start, start + 4.7f, 32);
++      draw->PathStroke(col::kAccent, ImDrawFlags_None, Px(2.4f));
++    } else {
++      DrawIcon(Icon::kStar, ImVec2(tile.GetCenter().x - Px(13.0f), tile.GetCenter().y - Px(13.0f)), 26.0f, col::kAccent, 1.9f);
 +    }
-+    y += Px(10.0f);
-+    ButtonSpec add_spec{ButtonKind::kGhost, Type{Font::kSemiBold, 15}, 40, 16, 10, Icon::kPlus, 16, 2.2f};
-+    if (Button("##chars_add", ImVec2(origin.x, y), add_spec, t_.chars_add, !busy)) {
++    PillSpec add = count ? SoftPill(PadButton::kA) : MainPill(PadButton::kA, 48.0f, 18.0f);
++    add.has_key = false;
++    add.icon = Icon::kPlus;
++    add.height = 48.0f;
++    add.font = 18.0f;
++    add.pad = 22.0f;
++    PillSpec open = SoftPill(PadButton::kA);
++    open.has_key = false;
++    open.icon = Icon::kFolder;
++    open.height = 48.0f;
++    open.font = 18.0f;
++    open.pad = 22.0f;
++    const ImVec2 open_pos(card.Max.x - Px(22.0f) - PillWidth(open, t_.chars_open_folder_short), cy - Px(24.0f));
++    const ImVec2 add_pos(open_pos.x - Px(12.0f) - PillWidth(add, t_.chars_add), cy - Px(24.0f));
++    if (PillButton("##chars_add", add_pos, add, t_.chars_add, !busy).pressed) {
 +      auto* holder = new std::shared_ptr<PathsDialog>(characters_dialog_);
 +      SDL_ShowOpenFolderDialog(
 +          [](void* userdata, const char* const* folders, int) {
@@ -8095,129 +8082,167 @@ index 0000000..098b164
 +          },
 +          holder, window_, nullptr, true);
 +    }
-+    if (!busy) {
-+      ids.push_back({ImGui::GetItemID(), ImGui::GetItemID()});
-+      if (!first) first = ImGui::GetItemID();
-+    }
-+    y += Px(40.0f) + Px(14.0f);
-+    std::string notice = characters_notice_;
-+    ImU32 color = characters_notice_error_ ? col::kError : col::kSuccess;
-+    if (reading) {
-+      notice = t_.chars_reading;
-+      color = col::kTextMuted;
-+    } else if (building) {
-+      notice = FmtCount(t_.chars_building, progress.current, int(progress.index + 1), int(std::max<size_t>(progress.count, 1)));
-+      color = col::kTextMuted;
-+    } else if (count == 0 && notice.empty()) {
-+      notice = t_.chars_empty_text;
-+      color = col::kTextDim;
-+    }
-+    if (!notice.empty()) y += DrawParagraph(kSmall, ImVec2(origin.x, y), list_w, 1.45f, color, notice) + Px(10.0f);
-+    if (Link("##chars_open", ImVec2(origin.x, y), t_.chars_open_folder, 15.0f)) {
++    const ImGuiID add_id = ImGui::GetItemID();
++    if (PillButton("##chars_open", open_pos, open, t_.chars_open_folder_short).pressed) {
 +      const std::filesystem::path folder = characters::CharactersFolder(exe_dir_);
 +      std::error_code ec;
 +      std::filesystem::create_directories(folder, ec);
 +      OpenFolder(folder);
 +    }
-+    ids.push_back({ImGui::GetItemID(), ImGui::GetItemID()});
-+    y += LineHeight(Type{Font::kSemiBold, 15.0f}) + Px(10.0f);
-+    ImGui::SetCursorScreenPos(origin);
-+    ImGui::Dummy(ImVec2(list_w, y - origin.y + Px(8.0f)));
-+    EndScroll();
++    const ImGuiID open_id = ImGui::GetItemID();
++    nav.push_back({busy ? open_id : add_id, open_id});
++    page_focus_ = busy ? open_id : add_id;
++    // What happened last, or what runs now.
++    std::string notice = characters_notice_;
++    ImU32 dot = characters_notice_error_ ? ink::kRed : ink::kGreen;
++    if (reading) {
++      notice = t_.chars_reading;
++      dot = col::kAccent;
++    } else if (building) {
++      notice = FmtCount(t_.chars_building, progress.current, int(progress.index + 1), int(std::max<size_t>(progress.count, 1)));
++      dot = col::kAccent;
++    } else if (notice.empty()) {
++      notice = count ? Fmt(t_.chars_count, std::to_string(count)) : std::string(t_.chars_empty_text);
++      dot = ink::kWarmOff;
++    }
++    const float tx = tile.Max.x + Px(20.0f);
++    const float tw = add_pos.x - Px(24.0f) - tx;
++    LabelMid(kCaps, tx, card.Min.y + Px(30.0f), ink::kWarmNote, Upper(t_.chars_heading));
++    LabelMid(Type{Font::kUiBold, 19}, tx, card.Min.y + Px(56.0f), col::kText,
++             Ellipsize(Type{Font::kUiBold, 19}, t_.chars_card_title, tw));
++    const float sub_cy = card.Min.y + Px(84.0f);
++    draw->AddCircleFilled(ImVec2(tx + Px(4.0f), sub_cy), Px(4.0f), dot, 16);
++    LabelMid(kSub, tx + Px(16.0f), sub_cy, characters_notice_error_ && !busy ? ink::kRed : ink::kWarmQuiet,
++             Ellipsize(kSub, notice, tw - Px(16.0f)));
 +  }
 +
-+  // --- The right panel: the chosen character ---
-+  const ImRect panel(ImVec2(list_x + list_w + Px(40.0f), top), ImVec2(rect.Max.x - Px(56.0f), foot));
-+  FillRect(panel, Fade(col::kFocus, 0.04f), 14.0f);
-+  if (chosen == SIZE_MAX) {
++  // --- The characters ---
++  y = card.Max.y + Px(30.0f);
++  {
++    const float cy = y + LineHeight(kCaps) * 0.5f;
++    LabelMid(Type{Font::kMonoBold, 13, 0.16f}, left + Px(6.0f), cy, ink::kWarmNote, Upper(t_.chars_heading));
++    LabelMid(kSub, right - Px(6.0f) - MeasureText(kSub, t_.chars_list_note).x, cy, ink::kWarmQuiet, t_.chars_list_note);
++    y += LineHeight(kCaps) + Px(14.0f);
++  }
++  const ImRect area(ImVec2(left, y), ImVec2(right + Px(16.0f), bottom));
++  ImGuiID chosen_id = 0;
++  if (count == 0) {
++    constexpr Type kEmptyTitle{Font::kUiBold, 20};
 +    const char* title = characters_ ? t_.chars_empty_title : "\xE2\x80\xA6";
-+    DrawLabel(Type{Font::kSemiBold, 17}, ImVec2(panel.GetCenter().x - MeasureText(Type{Font::kSemiBold, 17}, title).x * 0.5f,
-+                                               panel.GetCenter().y - Px(10.0f)),
-+              col::kTextSoft, title);
++    const float cy = area.GetCenter().y - Px(20.0f);
++    LabelMid(kEmptyTitle, (left + right) * 0.5f - MeasureText(kEmptyTitle, title).x * 0.5f, cy, ink::kWarm, title);
++    if (characters_) {
++      LabelMid(kSub, (left + right) * 0.5f - MeasureText(kSub, t_.chars_empty_text).x * 0.5f, cy + Px(32.0f), ink::kWarmOff,
++               t_.chars_empty_text);
++    }
++  } else {
++    BeginScroll("##chars_board_list", area);
++    const ImVec2 origin = ImGui::GetCursorScreenPos();
++    const float row_left = origin.x + Px(2.0f);
++    const float row_right = origin.x + (right - left) - Px(2.0f);
++    float ry = origin.y + Px(2.0f);
++    for (size_t i = 0; i < count; ++i) {
++      characters::Character& c = characters_->characters[i];
++      const ImRect r(ImVec2(row_left, ry), ImVec2(row_right, ry + Px(64.0f)));
++      ImGui::PushID(int(i));
++      const ItemState state = Item("##character", r, !busy);
++      const ImGuiID id = ImGui::GetItemID();
++      if (!busy) nav.push_back({id, id});
++      if ((g.NavId == id && g.NavCursorVisible) || (state.hovered && mouse_moved) || state.pressed) characters_selected_ = c.folder;
++      const bool on = characters_selected_ == c.folder;
++      if (on) chosen_id = id;
++      if (on && g.NavCursorVisible && g.NavId == id) {
++        DrawShadow(r, 14.0f, 8.0f, 24.0f, Fade(col::kAccent, 0.12f));
++        FillRect(r, Fade(col::kAccent, 0.12f), 14.0f);
++        StrokeRect(r, col::kAccent, 14.0f, 2.0f);
++      } else {
++        FillRect(r, Hex(0xFFFFFF, on ? 16 : state.hovered ? 12 : 8), 14.0f);
++      }
++      if (state.focused) characters_focus_kind_ = 1;
++      // A switches it; a click on the row too.
++      const float tgx = r.Max.x - Px(20.0f) - Px(52.0f);
++      DrawToggle(ImVec2(tgx, r.GetCenter().y - Px(15.0f)), c.on, !busy, false, state.hovered);
++      if (state.pressed && !busy) {
++        c.on = !c.on;
++        characters_confirm_.clear();
++        changed = true;
++      }
++      const bool failed = c.on && (!c.error.empty() || c.costume.empty());
++      std::string sub = c.male ? t_.chars_male : t_.chars_female;
++      if (!c.on) {
++        sub += std::string(" \xC2\xB7 ") + t_.chars_off_value;
++      } else if (!c.error.empty()) {
++        sub += " \xC2\xB7 " + c.error;
++      } else if (c.costume.empty()) {
++        sub += std::string(" \xC2\xB7 ") + t_.chars_no_costume_value;
++      } else {
++        sub += " \xC2\xB7 " + characters::CostumeDisplayName(c.costume);
++      }
++      DrawIcon(Icon::kStar, ImVec2(r.Min.x + Px(18.0f), r.GetCenter().y - Px(11.0f)), 22.0f,
++               c.on ? col::kAccent : ink::kWarmOff, 1.8f);
++      const float tx = r.Min.x + Px(56.0f);
++      const float tw = tgx - Px(16.0f) - tx;
++      const Type name_type{on ? Font::kUiBold : Font::kUiSemiBold, 18};
++      LabelMid(name_type, tx, r.GetCenter().y - Px(11.0f), c.on ? (on ? col::kText : kRowText) : ink::kWarmQuiet,
++               Ellipsize(name_type, c.name, tw));
++      LabelMid(kSub, tx, r.GetCenter().y + Px(13.0f), failed ? ink::kRed : ink::kWarmQuiet, Ellipsize(kSub, sub, tw));
++      ImGui::PopID();
++      ry = r.Max.y + Px(6.0f);
++    }
++    ImGui::SetCursorScreenPos(origin);
++    ImGui::Dummy(ImVec2(row_right - origin.x, ry - origin.y + Px(40.0f)));
++    FadeScrollEnd(window, area);
++    EndScroll();
++  }
++  ColumnNav(nav);
++  if (chosen_id && GImGui->NavCursorVisible) page_focus_ = chosen_id;
++
++  // --- The panel: the chosen character ---
++  DrawPanel(panel, 24.0f);
++  const ImRect inner(ImVec2(panel.Min.x + Px(36.0f), panel.Min.y + Px(36.0f)),
++                     ImVec2(panel.Max.x - Px(36.0f), panel.Max.y - Px(30.0f)));
++  float py = inner.Min.y;
++  if (chosen == SIZE_MAX) {
++    py = PanelHeading(inner, py, t_.chars_heading, t_.chars_empty_title, t_.chars_text);
 +  } else {
 +    characters::Character& c = characters_->characters[chosen];
-+    const float x = panel.Min.x + Px(28.0f);
-+    const float w = panel.GetWidth() - Px(56.0f);
-+    float y = panel.Min.y + Px(24.0f);
-+    DrawLabel(kBig, ImVec2(x, y), col::kText, Ellipsize(kBig, c.name, w));
-+    y += LineHeight(kBig) + Px(2.0f);
-+    if (!c.author.empty()) {
-+      DrawLabel(kSmall, ImVec2(x, y), col::kTextMuted, Ellipsize(kSmall, "by " + c.author, w));
-+      y += LineHeight(kSmall);
++    py = PanelHeading(inner, py, t_.chars_heading, c.name, c.author.empty() ? std::string() : "by " + c.author);
++    py += PanelFact(inner, py, t_.chars_gender, c.male ? t_.chars_male : t_.chars_female);
++    std::string costume = !c.on              ? std::string(t_.chars_off_value)
++                          : !c.error.empty() ? std::string("\xE2\x80\x94")
++                          : c.costume.empty() ? std::string(t_.chars_no_costume_value)
++                                              : characters::CostumeDisplayName(c.costume);
++    py += PanelFact(inner, py, t_.chars_costume, costume);
++    py += Px(18.0f);
++    if (c.on && !c.error.empty()) {
++      py += PanelNote(inner, py, Icon::kAlert, ink::kRed, Fade(ink::kRed, 0.1f), kRowText, c.error) + Px(12.0f);
++    } else if (c.on && !c.costume.empty()) {
++      py += PanelNote(inner, py, Icon::kInfo, col::kAccent, Fade(col::kAccent, 0.1f), kRowText, t_.chars_shop_note) + Px(12.0f);
 +    }
-+    y += Px(18.0f);
-+    auto line = [&](float at) {
-+      FillRect(ImRect(ImVec2(x, at), ImVec2(x + w, at + Snap(Px(1.0f)))), col::kHairline);
-+    };
-+    // Gender: Female / Male.
-+    line(y);
-+    {
-+      const float h = Px(56.0f);
-+      DrawLabel(kLabel, ImVec2(x, y), col::kTextSoft, t_.chars_gender, h);
-+      ButtonSpec on{ButtonKind::kPrimary, Type{Font::kSemiBold, 14}, 34, 16, 10, Icon::kNone};
-+      ButtonSpec off{ButtonKind::kGhost, Type{Font::kSemiBold, 14}, 34, 16, 10, Icon::kNone};
-+      const float male_w = ButtonWidth(c.male ? on : off, t_.chars_male);
-+      const float female_w = ButtonWidth(c.male ? off : on, t_.chars_female);
-+      const float by = y + (h - Px(34.0f)) * 0.5f;
-+      if (Button("##female", ImVec2(x + w - male_w - Px(8.0f) - female_w, by), c.male ? off : on, t_.chars_female, !busy) && c.male) {
-+        c.male = false;
-+        c.costume.clear();
-+        changed = true;
-+      }
-+      if (!busy) ids.push_back({ImGui::GetItemID(), ImGui::GetItemID()});
-+      if (Button("##male", ImVec2(x + w - male_w, by), c.male ? on : off, t_.chars_male, !busy) && !c.male) {
-+        c.male = true;
-+        c.costume.clear();
-+        changed = true;
-+      }
-+      if (!busy) ids.back()[1] = ImGui::GetItemID();
-+      y += h;
-+    }
-+    // The Rock Shop costume (or why it has none).
-+    line(y);
-+    {
-+      const float h = Px(56.0f);
-+      DrawLabel(kLabel, ImVec2(x, y), col::kTextSoft, t_.chars_costume, h);
-+      std::string value;
-+      ImU32 color = col::kText;
-+      if (!c.on) {
-+        value = t_.chars_off_value;
-+        color = col::kTextMuted;
-+      } else if (!c.error.empty()) {
-+        value = c.error;
-+        color = col::kError;
-+      } else if (c.costume.empty()) {
-+        value = t_.chars_no_costume_value;
-+        color = col::kGlyphY;
-+      } else {
-+        value = characters::CostumeDisplayName(c.costume);
-+        color = col::kAccent;
-+      }
-+      const float vw = w - MeasureText(kLabel, t_.chars_costume).x - Px(24.0f);
-+      value = Ellipsize(kName, value, vw);
-+      DrawLabel(kName, ImVec2(x + w - MeasureText(kName, value).x, y), color, value, h);
-+      y += h;
-+    }
-+    line(y);
-+    y += Px(22.0f);
-+    // Remove, pressed twice.
++    // The other gender (Y) and Remove (X, twice): their pills at the panel's foot.
 +    const bool confirming = characters_confirm_ == c.folder;
-+    ButtonSpec remove_spec{ButtonKind::kDanger, Type{Font::kSemiBold, 14}, 36, 16, 10, Icon::kTrash, 16, 2.0f};
-+    if (Button("##remove", ImVec2(x, y), remove_spec, confirming ? t_.chars_remove_confirm : t_.chars_remove, !busy)) {
++    PillSpec gender = SoftPill(PadButton::kY);
++    gender.height = 48.0f;
++    gender.font = 17.0f;
++    PillSpec remove = SoftPill(PadButton::kX);
++    remove.look = confirming ? PillLook::kDangerSolid : PillLook::kDanger;
++    remove.height = 48.0f;
++    remove.font = 17.0f;
++    const std::string other = Fmt(t_.chars_switch_gender, c.male ? t_.chars_female : t_.chars_male);
++    const float foot_y = inner.Max.y - Px(48.0f);
++    ImGui::PushItemFlag(ImGuiItemFlags_NoNav, true);
++    const bool by_gender = PillButton("##gender", ImVec2(inner.Min.x, foot_y), gender, other, !busy).pressed;
++    const bool by_remove = PillButton("##remove", ImVec2(inner.Min.x + PillWidth(gender, other) + Px(12.0f), foot_y), remove,
++                                      confirming ? t_.chars_remove_confirm : t_.chars_remove, !busy).pressed;
++    ImGui::PopItemFlag();
++    const bool keys = characters_focus_kind_ == 1 && !busy && !popup;
++    if (by_remove || (keys && ButtonPressed(PadButton::kX))) {
 +      if (confirming) removed = chosen;
 +      else characters_confirm_ = c.folder;
-+    }
-+    if (!busy) ids.push_back({ImGui::GetItemID(), ImGui::GetItemID()});
-+    // X on a row of the list: Remove (twice); Y: the other gender.
-+    if (characters_focus_kind_ == 1 && !busy) {
-+      if (ButtonPressed(PadButton::kX)) {
-+        if (confirming) removed = chosen;
-+        else characters_confirm_ = c.folder;
-+      } else if (ButtonPressed(PadButton::kY)) {
-+        c.male = !c.male;
-+        c.costume.clear();
-+        changed = true;
-+      }
++    } else if (by_gender || (keys && ButtonPressed(PadButton::kY))) {
++      c.male = !c.male;
++      c.costume.clear();
++      changed = true;
 +    }
 +  }
 +
@@ -8232,14 +8257,11 @@ index 0000000..098b164
 +    for (const characters::Character& c : characters_->characters) characters::Save(*characters_, c);
 +    ReadCharacters({}, true);
 +  }
-+
-+  ColumnNav(ids);
-+  page_focus_ = first;
 +}
 +
 +}  // namespace launcher
 diff --git a/page_controls.cpp b/page_controls.cpp
-index 350982b..c2eea60 100644
+index 350982b..a4c65e6 100644
 --- a/page_controls.cpp
 +++ b/page_controls.cpp
 @@ -1,7 +1,8 @@
@@ -8362,7 +8384,7 @@ index 350982b..c2eea60 100644
      StartCalibration(id, tilt, axis);
    } else if (!active && assigned && ClearPressed(state)) {
      // Cleared: the SDK's own judgment again.
-@@ -1354,370 +1398,417 @@ float App::AxisRow(ImVec2 origin, float width, SDL_JoystickID id, SDL_JoystickTy
+@@ -1354,370 +1398,423 @@ float App::AxisRow(ImVec2 origin, float width, SDL_JoystickID id, SDL_JoystickTy
    return Px(kMappingRow);
  }
  
@@ -8398,6 +8420,33 @@ index 350982b..c2eea60 100644
 +    if (value == values[j]) return int(j);
 +  }
 +  return -1;
++}
++
++// Each controller's player (1-4, 0 none), by its key: the one given to it here (player<N>_controller), else the first
++// player no controller was given and none connected before it has, as RB4.exe's pad library hands them out.
++std::vector<int> PlayersOf(const std::vector<std::string>& keys, const std::array<std::string, 4>& given) {
++  std::vector<int> player_of(keys.size(), 0);
++  std::array<bool, 4> taken{};
++  for (size_t i = 0; i < keys.size(); ++i) {
++    for (int n = 0; n < 4; ++n) {
++      if (!taken[size_t(n)] && !keys[i].empty() && given[size_t(n)] == keys[i]) {
++        player_of[i] = n + 1;
++        taken[size_t(n)] = true;
++        break;
++      }
++    }
++  }
++  for (size_t i = 0; i < keys.size(); ++i) {
++    if (player_of[i]) continue;
++    for (int n = 0; n < 4; ++n) {
++      if (!taken[size_t(n)] && given[size_t(n)].empty()) {
++        player_of[i] = n + 1;
++        taken[size_t(n)] = true;
++        break;
++      }
++    }
++  }
++  return player_of;
 +}
 +
 +}  // namespace
@@ -8438,30 +8487,9 @@ index 350982b..c2eea60 100644
 +
 +  // Each controller's player: the one given to it here (player<N>_controller, its PadKey), else the first player no
 +  // controller was given and none connected before it has, as RB4Native.exe's pad library hands them out.
-+  std::vector<int> player_of(pads.size(), 0);
-+  {
-+    std::array<bool, 4> taken{};
-+    for (size_t i = 0; i < pads.size(); ++i) {
-+      const std::string& key = PadKey(pads[i].id);
-+      for (int n = 0; n < 4; ++n) {
-+        if (!taken[size_t(n)] && !key.empty() && o.player_controllers[size_t(n)] == key) {
-+          player_of[i] = n + 1;
-+          taken[size_t(n)] = true;
-+          break;
-+        }
-+      }
-+    }
-+    for (size_t i = 0; i < pads.size(); ++i) {
-+      if (player_of[i]) continue;
-+      for (int n = 0; n < 4; ++n) {
-+        if (!taken[size_t(n)] && o.player_controllers[size_t(n)].empty()) {
-+          player_of[i] = n + 1;
-+          taken[size_t(n)] = true;
-+          break;
-+        }
-+      }
-+    }
-+  }
++  std::vector<std::string> pad_keys;
++  for (const Pad& p : pads) pad_keys.push_back(PadKey(p.id));
++  const std::vector<int> player_of = PlayersOf(pad_keys, o.player_controllers);
 +  auto instrument_of = [&](int player) {
 +    const int c = PlayerChoice(player, "instrument");
 +    return c < 0 ? -1 : o.choices[size_t(c)];
@@ -8828,6 +8856,9 @@ index 350982b..c2eea60 100644
 +      FillRect(ImRect(ImVec2(origin.x, row_top), ImVec2(origin.x + width, y)), col::kCardRaised);
 +      (void)panel_top;
 +      dl->ChannelsSetCurrent(1);
++    }
++    if (i + 1 < pads.size()) {
++      FillRect(ImRect(ImVec2(origin.x, y - Snap(Px(1.0f))), ImVec2(origin.x + width, y)), col::kHairline);
      }
 -    // "Connect another guitar…" at the foot, 28 dp over the footer.
 -    constexpr Type kNote{Font::kRegular, 14};
@@ -8835,9 +8866,6 @@ index 350982b..c2eea60 100644
 -    float note_height = DrawParagraph(kNote, ImVec2(0, 0), note_width, 1.45f, 0, t_.connect_more, false);
 -    DrawParagraph(kNote, ImVec2(page_left + Px(56.0f), rect.Max.y - Px(28.0f) - note_height), note_width, 1.45f,
 -                  col::kTextDim, t_.connect_more);
-+    if (i + 1 < pads.size()) {
-+      FillRect(ImRect(ImVec2(origin.x, y - Snap(Px(1.0f))), ImVec2(origin.x + width, y)), col::kHairline);
-+    }
 +    ImGui::PopID();
    }
 +  y += Px(4.0f);
@@ -9013,7 +9041,8 @@ index 350982b..c2eea60 100644
 -        word = word.substr(0, 1) + lower;
 -      }
 +      note = t_.keyboard_status_off;
-+    }
+     }
+-    OpenInfo(word, title, body, std::move(tips));
 +    float ky = top + Px(60.0f);
 +    DrawLabel(kStatus, ImVec2(cx + Px(kTablePad), ky), col::kTextMuted, Ellipsize(kStatus, note, card_w - Px(2 * kTablePad)));
 +    ky += LineHeight(kStatus) + Px(14.0f);
@@ -9022,8 +9051,7 @@ index 350982b..c2eea60 100644
 +      ky += KeyRows(ImVec2(cx + Px(8.0f), ky), card_w - Px(16.0f));
 +      key_rows_without_switch_ = false;
 +      ky += Px(12.0f);
-     }
--    OpenInfo(word, title, body, std::move(tips));
++    }
 +    dl->ChannelsSetCurrent(0);
 +    FillRect(ImRect(ImVec2(cx, top), ImVec2(cx + card_w, ky)), col::kCard, 14.0f);
 +    dl->ChannelsSetCurrent(1);
@@ -9103,12 +9131,142 @@ index 350982b..c2eea60 100644
  }
  
  // --- GXNova's Controls (page_controls_board.cpp draws them) ---
+@@ -1754,6 +1851,57 @@ ControlSlot SlotOf(const Label& label) {
+ 
+ }  // namespace
+ 
++#ifdef GAME_PS4_TITLE_ID
++// A PlayStation 4 game's rows of player `player` (1-4; game.h's rb4_player<N>_instrument and _auto_strum): what it plays
++// in the game, and auto strum while that is a guitar.
++void App::PlayerRows(int player, std::vector<ControlRow>& rows) {
++  Options& o = settings_.o;
++  const game::GameTexts& own = game::GameTextsFor(language_);
++  const int instrument = PlayerChoice(player, "instrument");
++  if (instrument >= 0) {
++    const game::Choice& choice = game::kChoices[size_t(instrument)];
++    ControlRow row;
++    row.kind = ControlRow::Kind::kChoice;
++    row.id = "instrument";
++    row.label = t_.controls_col_instrument;
++    row.desc = Format(t_.controls_instrument_desc, std::to_string(player));
++    for (size_t j = 0; j < choice.values.size(); ++j) {
++      const auto& labels = own.choice_values[size_t(instrument)];
++      row.values.push_back(j < labels.size() && labels[j] ? labels[j] : choice.values[j]);
++    }
++    row.index = o.choices[size_t(instrument)];
++    row.default_index = ValueIndex(instrument, choice.default_value);
++    row.apply = [this, instrument](int index) {
++      settings_.o.choices[size_t(instrument)] = index;
++      Changed();
++    };
++    rows.push_back(std::move(row));
++  }
++  const int strum = PlayerChoice(player, "auto_strum");
++  if (strum >= 0) {
++    const bool guitar = instrument >= 0 && o.choices[size_t(instrument)] == ValueIndex(instrument, "guitar");
++    const int on_value = std::max(0, ValueIndex(strum, "on"));
++    const int off_value = std::max(0, ValueIndex(strum, "off"));
++    ControlRow row;
++    row.kind = ControlRow::Kind::kChoice;
++    row.id = "auto_strum";
++    row.label = t_.controls_col_auto_strum;
++    row.desc = t_.controls_auto_strum_desc;
++    row.values = {t_.off, t_.on};
++    row.index = guitar && o.choices[size_t(strum)] == on_value ? 1 : 0;
++    row.default_index = 0;
++    row.wrap = false;
++    row.locked = !guitar;
++    if (!guitar) row.affects = t_.controls_auto_strum_guitar;
++    row.apply = [this, strum, on_value, off_value](int index) {
++      settings_.o.choices[size_t(strum)] = index ? on_value : off_value;
++      Changed();
++    };
++    rows.push_back(std::move(row));
++  }
++}
++#endif
++
+ std::vector<ControlDevice> App::ControlDevices() {
+   std::vector<Pad> pads = ConnectedPads();
+   // The chosen one: the controller picked while it stays connected, else the first guitar, drum kit or other
+@@ -1778,6 +1926,28 @@ std::vector<ControlDevice> App::ControlDevices() {
+     d.icon = LookOf(p.kind, false).icon;
+     d.dot = col::kSuccess;
+     const std::string key = PadKey(p.id);
++#ifdef GAME_PS4_TITLE_ID
++    // A PlayStation 4 game: its player and what that player plays ("Player 2 · Guitar"), else no free player.
++    {
++      std::vector<std::string> keys;
++      for (const Pad& other : pads) keys.push_back(PadKey(other.id));
++      const int player = PlayersOf(keys, settings_.o.player_controllers)[size_t(&p - pads.data())];
++      const int instrument = player ? PlayerChoice(player, "instrument") : -1;
++      if (!player) {
++        d.status = t_.controls_no_player;
++      } else {
++        d.status = Format(t_.controls_player_n, std::to_string(player));
++        if (instrument >= 0) {
++          const auto& labels = game::GameTextsFor(language_).choice_values[size_t(instrument)];
++          const size_t value = size_t(settings_.o.choices[size_t(instrument)]);
++          const game::Choice& choice = game::kChoices[size_t(instrument)];
++          d.status += std::string(" \xC2\xB7 ") +
++                      (value < labels.size() && labels[value] ? labels[value] : choice.values[value]);
++        }
++      }
++    }
++    if (false)
++#endif
+     // What it plays: a controller playing guitar says its style, or that it sings or plays drums.
+     if (p.kind == SDL_JOYSTICK_TYPE_GAMEPAD && game::kHasMicrophones && Sings(key)) {
+       const game::GameTexts& own = game::GameTextsFor(language_);
+@@ -1886,6 +2056,42 @@ void App::PadControlRows(const ControlDevice& device, std::vector<ControlRow>& r
+     rows.push_back(std::move(row));
+   };
+ 
++#ifdef GAME_PS4_TITLE_ID
++  // A PlayStation 4 game: the controller's player (RB4.exe gives each its own), what that player plays and its auto
++  // strum (PlayerRows), in place of the part this controller plays.
++  {
++    std::vector<Pad> pads = ConnectedPads();
++    std::vector<std::string> keys;
++    for (const Pad& p : pads) keys.push_back(PadKey(p.id));
++    const std::vector<int> players = PlayersOf(keys, settings_.o.player_controllers);
++    int player = 0;
++    for (size_t i = 0; i < pads.size(); ++i) {
++      if (pads[i].id == id) player = players[i];
++    }
++    ControlRow row;
++    row.kind = ControlRow::Kind::kChoice;
++    row.id = "player";
++    row.label = t_.controls_col_player;
++    row.desc = t_.controls_player_desc;
++    const int offset = player ? 0 : 1;  // no player (all four taken): "—" first
++    if (!player) row.values.push_back("\xE2\x80\x94");
++    for (int n = 1; n <= 4; ++n) row.values.push_back(Format(t_.controls_player_n, std::to_string(n)));
++    row.index = player ? player - 1 : 0;
++    row.wrap = false;
++    row.apply = [this, key, offset](int index) {
++      if (index < offset) return;
++      for (std::string& given : settings_.o.player_controllers) {
++        if (given == key) given.clear();
++      }
++      settings_.o.player_controllers[size_t(index - offset)] = key;
++      Changed();
++    };
++    start_group(t_.controls_in_game);
++    push(std::move(row));
++    if (player) PlayerRows(player, rows);
++  }
++  if (false)
++#endif
+   // What it plays (a controller: the instrument, drums or the vocals).
+   if (!real_guitar && !real_kit && (game::kHasMicrophones || game::kHasDrums)) {
+     std::vector<Part> parts = {kPartInstrument};
 diff --git a/page_convert.cpp b/page_convert.cpp
 new file mode 100644
-index 0000000..a3d7f6e
+index 0000000..c51585f
 --- /dev/null
 +++ b/page_convert.cpp
-@@ -0,0 +1,1020 @@
+@@ -0,0 +1,1049 @@
 +// The Convert tab (launcher next; convert.h, game::kHasConvert): Clone Hero songs made into Rock Band 3 packages by
 +// Onyx, into the DLC folder's RB3-Blitz Conversions folder. The DLC page's layout: the title and its line; at the left (56 dp,
 +// 340 wide) what the tab does, where the packages go, the buttons; a hairline at 432; at the right the songs, a row
@@ -9130,6 +9288,8 @@ index 0000000..a3d7f6e
 +#include "game.h"
 +#include "launcher_log.h"
 +#include "pages.h"
++#include "ui/backdrop.h"
++#include "ui/board.h"
 +
 +namespace launcher {
 +
@@ -9188,6 +9348,24 @@ index 0000000..a3d7f6e
 +  return library && !library->folder.empty() ? ConversionsFolder(library->folder) : std::filesystem::path();
 +#endif
 +}
++
++// GXNova's board (page_dlc_board.cpp's columns, dp): the page from 402 to the panel's left less 40; the panel 550 wide
++// 72 from the right; all from 150 to 90 above the bottom.
++constexpr float kBoardTop = 150.0f;
++constexpr float kBoardBottom = 90.0f;
++constexpr float kBoardListLeft = 402.0f;
++constexpr float kBoardPanelWidth = 550.0f;
++constexpr float kBoardMargin = 72.0f;
++constexpr float kBoardPanelGap = 40.0f;
++constexpr Type kBoardTitle{Font::kTitle, 44, -0.02f};
++constexpr Type kBoardIntro{Font::kUiRegular, 20};
++constexpr Type kBoardCaps{Font::kMono, 13, 0.16f};
++constexpr Type kBoardPath{Font::kMonoBold, 19};
++constexpr Type kBoardSub{Font::kUiRegular, 16};
++constexpr Type kBoardNote{Font::kUiRegular, 16};
++constexpr Type kBoardRow{Font::kUiSemiBold, 18};
++constexpr Type kBoardEmpty{Font::kUiRegular, 17};
++constexpr ImU32 kBoardRowText = Hex(0xE9E1DC);
 +
 +}  // namespace
 +
@@ -9732,397 +9910,406 @@ index 0000000..a3d7f6e
 +// The DLC tab's left column (launcher next, option B): three cards, Packages (Install .pkg and the songs folder), Clone
 +// Hero Songs (the library's folder and what it is doing) and Convert songs (Open shows its list at the right, in place
 +// of the add-ons: ConvertPanel); under them, that Clone Hero songs need no converting.
-+void App::ConvertColumn(const ImRect& area, bool dlc_busy) {
-+  constexpr Type kSmall{Font::kRegular, 13};
-+  constexpr Type kPath{Font::kSemiBold, 14};
-+  constexpr Type kCard{Font::kSemiBold, 17};
-+  const Conversion::Progress progress = conversion_.Get();
-+  const bool running = progress.state == Conversion::State::kRunning;
-+  std::vector<std::array<ImGuiID, 2>> ids;
-+  ImGuiID first = 0;
-+  convert_focus_kind_ = 0;
-+
-+  BeginScroll("##dlc_add", ImRect(area.Min, ImVec2(area.Max.x + Px(16.0f), area.Max.y)));
-+  const ImVec2 origin = ImGui::GetCursorScreenPos();
++// A PlayStation 4 game's DLC > Clone Hero (GXNova's board, as the add-ons' section): the library's folder in a card
++// (Choose folder…, what its last reading or making did), its top folders a row each with the source their songs go
++// under (typed in place; empty: Clone Hero), the chosen row's panel at the right. A source is kept when its field is
++// left, and the library read again: that folder's songs are made again under it.
++void App::CloneHeroBoard(const ImRect& window) {
++  ImGuiContext& g = *GImGui;
 +  ImDrawList* draw = ImGui::GetWindowDrawList();
-+  const float card_x = origin.x;
-+  const float card_w = area.GetWidth();
-+  const float x = card_x + Px(16.0f);
-+  const float width = card_w - Px(32.0f);
-+  float y = origin.y;
-+  ButtonSpec small{ButtonKind::kGhost, Type{Font::kSemiBold, 13}, 30, 12, 8, Icon::kNone};
-+  // A card: its title and a control at its right, its lines (drawn on the draw list's top channel), its background
-+  // drawn under them once their height is known.
-+  auto card = [&](const char* title, auto&& header_control, auto&& body) {
-+    const float top = y;
-+    draw->ChannelsSplit(2);
-+    draw->ChannelsSetCurrent(1);
-+    y += Px(14.0f);
-+    DrawLabel(kCard, ImVec2(x, y + Px(4.0f)), col::kText, title);
-+    header_control(top + Px(10.0f));
-+    y += Px(34.0f);
-+    body();
-+    y += Px(10.0f);
-+    draw->ChannelsSetCurrent(0);
-+    FillRect(ImRect(ImVec2(card_x, top), ImVec2(card_x + card_w, y)), Fade(col::kFocus, 0.04f), 14.0f);
-+    draw->ChannelsMerge();
-+    y += Px(12.0f);
-+  };
-+  auto path_line = [&](const char* label, const std::filesystem::path& path, const char* id, bool has, auto&& choose) {
-+    DrawLabel(kSmall, ImVec2(x, y), col::kTextDim, label);
-+    y += LineHeight(kSmall) + Px(2.0f);
-+    const char* change = has ? t_.dlc_change_folder : t_.dlc_choose_folder;
-+    // Its words and its arrow (ui.cpp's Link), so it ends where the card's buttons do.
-+    const float link_w = MeasureText(Type{Font::kSemiBold, 14.0f}, change).x + Px(4.0f) + Px(14.0f * 0.95f);
-+    const std::string text = has ? Utf8Of(path) : std::string("\xE2\x80\x94");
-+    DrawLabel(kPath, ImVec2(x, y), has ? col::kText : col::kTextDim, FitPath(kPath, text, width - link_w - Px(16.0f)));
-+    if (Link(id, ImVec2(x + width - link_w, y + Px(1.0f)), change, 14.0f)) choose();
-+    ids.push_back({ImGui::GetItemID(), ImGui::GetItemID()});
-+    y += LineHeight(kPath) + Px(6.0f);
-+  };
-+  auto note_line = [&](const std::string& note) {
-+    if (!note.empty()) y += DrawParagraph(kSmall, ImVec2(x, y), width, 1.4f, col::kTextMuted, note) + Px(4.0f);
-+  };
-+
-+  // Packages: Install .pkg, what the install is doing or did, and the songs folder read where it is.
-+  card(
-+      t_.dlc_card_packages,
-+      [&](float top) {
-+        const float bw = ButtonWidth(small, t_.dlc_install_pkg);
-+        if (Button("##dlc_install_pkg", ImVec2(x + width - bw, top), small, t_.dlc_install_pkg, !dlc_busy)) {
-+          BrowseDlcPackages();
-+        }
-+        first = ImGui::GetItemID();
-+        ids.push_back({first, first});
-+      },
-+      [&] {
-+        const DlcInstall::Progress install = dlc_install_.Get();
-+        std::string state;
-+        if (install.state == DlcInstall::State::kRunning) {
-+          const int percent = install.total ? int(install.done * 100 / install.total) : 0;
-+          char text[512];
-+          std::snprintf(text, sizeof(text), t_.dlc_pkg_installing, int(install.index + 1), int(install.count),
-+                        install.current.c_str(), percent);
-+          state = text;
-+        } else if (dlc_search_.valid()) {
-+          state = t_.dlc_pkg_reading;
-+        } else {
-+          state = dlc_install_note_;
-+        }
-+        note_line(state);
-+        if (install.state == DlcInstall::State::kRunning && install.total) {
-+          Progress(ImRect(ImVec2(x, y), ImVec2(x + width, y + Px(6.0f))),
-+                   float(double(install.done) / double(install.total)), col::kChip, col::kAccent);
-+          y += Px(14.0f);
-+        }
-+        const bool has = dlc_library_ && !dlc_library_->folder.empty();
-+        path_line(t_.dlc_library_title, has ? dlc_library_->folder : std::filesystem::path(), "##dlc_choose", has,
-+                  [&] { BrowseDlc(); });
-+      });
-+
-+  // Clone Hero Songs: Sources (each top folder's source, at the right), the library's folder, what it is doing.
-+  card(
-+      t_.clone_hero_title,
-+      [&](float top) {
-+        const char* label = dlc_sources_open_ ? t_.convert_close : t_.clone_hero_sources;
-+        const float bw = ButtonWidth(small, label);
-+        if (Button("##clone_hero_sources", ImVec2(x + width - bw, top), small, label)) {
-+          dlc_sources_open_ = !dlc_sources_open_;
-+          dlc_convert_open_ = false;
-+          if (dlc_sources_open_) {
-+            clone_hero_folders_ = CloneHeroTopFolders(exe_dir_);
-+            clone_hero_sources_ = CloneHeroSources(exe_dir_);
-+          }
-+        }
-+        ids.push_back({ImGui::GetItemID(), ImGui::GetItemID()});
-+        sources_card_id_ = ImGui::GetItemID();
-+      },
-+      [&] {
-+        const bool has = !clone_hero_folder_.empty();
-+        path_line(t_.clone_hero_folder, clone_hero_folder_, "##clone_hero_choose", has, [&] { BrowseCloneHero(); });
-+        const Conversion::Progress making = clone_hero_conversion_.Get();
-+        std::string note = has ? clone_hero_note_ : std::string(t_.clone_hero_none);
-+        if (making.state == Conversion::State::kRunning) {
-+          size_t at = 0;
-+          while (at < making.songs.size() && making.songs[at].state != Conversion::SongState::kWaiting &&
-+                 making.songs[at].state != Conversion::SongState::kBuilding) {
-+            ++at;
-+          }
-+          const std::string name = at < making.songs.size() ? making.songs[at].source.Label() : std::string();
-+          char text[512];
-+          std::snprintf(text, sizeof(text), t_.clone_hero_making, int(std::min(at + 1, making.songs.size())),
-+                        int(making.songs.size()), name.c_str());
-+          note = text;
-+        }
-+        note_line(note);
-+      });
-+
-+  // Convert songs: Open (or Close) its list at the right; a line of what it holds or is doing.
-+  card(
-+      t_.dlc_card_convert,
-+      [&](float top) {
-+        const char* label = dlc_convert_open_ ? t_.convert_close : t_.convert_open;
-+        const float bw = ButtonWidth(small, label);
-+        if (Button("##convert_open", ImVec2(x + width - bw, top), small, label)) {
-+          dlc_convert_open_ = !dlc_convert_open_;
-+          dlc_sources_open_ = false;
-+          if (dlc_convert_open_ && convert_panel_first_) RequestFocus(convert_panel_first_);
-+        }
-+        ids.push_back({ImGui::GetItemID(), ImGui::GetItemID()});
-+        convert_card_id_ = ImGui::GetItemID();
-+      },
-+      [&] {
-+        std::string line = t_.convert_card_line;
-+        if (running) {
-+          line = Format(t_.convert_card_running, int(progress.songs.size()));
-+        } else if (!convert_list_.empty()) {
-+          line = Format(t_.convert_card_count, int(convert_list_.size()));
-+        }
-+        note_line(line);
-+      });
-+
-+  // Under the cards: Clone Hero songs need no converting.
-+  y += Px(4.0f);
-+  y += DrawParagraph(kSmall, ImVec2(card_x, y), card_w, 1.45f, col::kTextDim, t_.dlc_clone_hero_note) + Px(8.0f);
-+
-+  ImGui::SetCursorScreenPos(origin);
-+  ImGui::Dummy(ImVec2(card_w, y - origin.y + Px(8.0f)));
-+  ColumnNav(ids);
-+  // Right from the column: the convert list while it is open, else the add-ons (ImGui would not reach their rows).
-+  ImGuiContext& g = *GImGui;
-+  const ImGuiID right_target = dlc_convert_open_   ? convert_panel_first_
-+                               : dlc_sources_open_ ? sources_panel_first_
-+                                                   : dlc_list_entry_;
-+  if (right_target && g.NavMoveSubmitted && g.NavMoveDir == ImGuiDir_Right &&
-+      std::any_of(ids.begin(), ids.end(), [&](const auto& id) { return id[0] == g.NavId || id[1] == g.NavId; })) {
-+    RequestFocus(right_target);
-+    ImGui::NavMoveRequestCancel();
++  const float top = window.Min.y + Px(kBoardTop);
++  const float bottom = window.Max.y - Px(kBoardBottom);
++  const float left = window.Min.x + Px(kBoardListLeft);
++  const ImRect panel(ImVec2(window.Max.x - Px(kBoardMargin + kBoardPanelWidth), top),
++                     ImVec2(window.Max.x - Px(kBoardMargin), bottom));
++  const float right = panel.Min.x - Px(kBoardPanelGap);
++  const bool has = !clone_hero_folder_.empty();
++  const std::string folder_text = has ? Utf8Of(clone_hero_folder_) : std::string();
++  // The top folders and their sources: read again when the library's folder changes.
++  if (clone_hero_sources_for_ != folder_text) {
++    clone_hero_folders_ = has ? CloneHeroTopFolders(exe_dir_) : std::vector<std::string>();
++    clone_hero_sources_ = CloneHeroSources(exe_dir_);
++    clone_hero_sources_for_ = folder_text;
 +  }
-+  EndScroll();
-+  page_focus_ = first;
-+}
-+
-+// The Clone Hero Songs card's Sources, at the right of the DLC tab while open: a row for each of the library's top
-+// folders, its name and the source typed for it (empty: Clone Hero). Leaving a field changed keeps it and reads the
-+// library again: that folder's songs are made again under their new source.
-+void App::CloneHeroSourcesPanel(const ImRect& area) {
-+  constexpr Type kHeading{Font::kDisplayMedium, 26, 0.015f};
-+  constexpr Type kSmall{Font::kRegular, 13};
-+  constexpr Type kName{Font::kSemiBold, 15};
-+  std::vector<std::array<ImGuiID, 2>> ids;
-+  const float x = area.Min.x;
-+  const float width = area.GetWidth();
-+  DrawLabel(kHeading, ImVec2(x, area.Min.y), col::kText, t_.clone_hero_sources);
-+  const float back_w = MeasureText(Type{Font::kSemiBold, 14.0f}, t_.dlc_back_to_list).x + Px(4.0f) + Px(14.0f * 0.95f);
-+  if (Link("##sources_back", ImVec2(area.Max.x - back_w, area.Min.y + Px(8.0f)), t_.dlc_back_to_list, 14.0f)) {
-+    dlc_sources_open_ = false;
-+    if (sources_card_id_) RequestFocus(sources_card_id_);
++  const Conversion::Progress making = clone_hero_conversion_.Get();
++  const bool running = making.state == Conversion::State::kRunning;
++  const bool reading = clone_hero_scan_.valid();
++  std::string state = has ? clone_hero_note_ : std::string(t_.gx_dlc_no_folder);
++  if (reading) state = t_.clone_hero_reading;
++  if (running) {
++    size_t at = 0;
++    while (at < making.songs.size() && making.songs[at].state != Conversion::SongState::kWaiting &&
++           making.songs[at].state != Conversion::SongState::kBuilding) {
++      ++at;
++    }
++    const std::string name = at < making.songs.size() ? making.songs[at].source.Label() : std::string();
++    char text[512];
++    std::snprintf(text, sizeof(text), t_.clone_hero_making, int(std::min(at + 1, making.songs.size())),
++                  int(making.songs.size()), name.c_str());
++    state = text;
 +  }
-+  const ImGuiID back_id = ImGui::GetItemID();
-+  float top = area.Min.y + LineHeight(kHeading) + Px(6.0f);
-+  top += DrawParagraph(kSmall, ImVec2(x, top), width, 1.4f, col::kTextMuted,
-+                       clone_hero_folder_.empty() ? t_.clone_hero_sources_empty : t_.clone_hero_sources_intro) +
-+         Px(10.0f);
-+  FillRect(ImRect(ImVec2(x, top), ImVec2(area.Max.x, top + Snap(Px(1.0f)))), col::kHairline);
++  std::string& chosen = ps4_board_chosen_;
++  ImGuiID chosen_id = 0;
++  auto choose = [&](const std::string& key, bool hovered, ImGuiID id) {
++    if ((g.NavId == id && g.NavCursorVisible) || hovered) chosen = key;
++    if (chosen == key) chosen_id = id;
++  };
 +
-+  BeginScroll("##sources_panel", ImRect(ImVec2(x, top + Px(8.0f)), ImVec2(area.Max.x + Px(16.0f), area.Max.y)));
-+  const ImVec2 origin = ImGui::GetCursorScreenPos();
-+  float y = origin.y;
-+  const float field_w = std::min(Px(260.0f), width * 0.5f);
++  // --- The title and its line ---
++  DrawLabel(kBoardTitle, ImVec2(left, top), col::kText, t_.clone_hero_title, Px(44.0f * 1.1f));
++  float y = top + Px(44.0f * 1.1f + 8.0f);
++  y += DrawParagraph(kBoardIntro, ImVec2(left, y), right - left, 1.4f, ink::kWarmQuiet, t_.clone_hero_intro);
++
++  // --- The library's card ---
++  std::vector<std::array<ImGuiID, 2>> nav;
++  const ImRect card(ImVec2(left, y + Px(22.0f)), ImVec2(right, y + Px(22.0f + 114.0f)));
++  {
++    FillRect(card, Hex(0xFFFFFF, 9), 18.0f);
++    StrokeRect(card, Hex(0xFFFFFF, 22), 18.0f);
++    const float cy = card.GetCenter().y;
++    const ImRect tile(ImVec2(card.Min.x + Px(24.0f), cy - Px(26.0f)), ImVec2(card.Min.x + Px(76.0f), cy + Px(26.0f)));
++    FillRect(tile, Fade(col::kAccent, 0.16f), 12.0f);
++    if (running || reading) {
++      const ImVec2 c = tile.GetCenter();
++      const float start = float(ImGui::GetTime()) * 5.0f;
++      draw->PathArcTo(c, Px(11.0f), start, start + 4.7f, 32);
++      draw->PathStroke(col::kAccent, ImDrawFlags_None, Px(2.4f));
++    } else {
++      DrawIcon(Icon::kFolder, ImVec2(tile.GetCenter().x - Px(13.0f), tile.GetCenter().y - Px(13.0f)), 26.0f,
++               col::kAccent, 1.9f);
++    }
++    PillSpec spec = SoftPill(PadButton::kA);
++    spec.has_key = false;
++    spec.icon = Icon::kFolder;
++    spec.height = 48.0f;
++    spec.font = 18.0f;
++    spec.pad = 22.0f;
++    const char* label = has ? t_.dlc_change_folder : t_.dlc_choose_folder;
++    const ImVec2 pos(card.Max.x - Px(22.0f) - PillWidth(spec, label), cy - Px(24.0f));
++    const ItemState pill = PillButton("##clone_hero_choose", pos, spec, label);
++    const ImGuiID pill_id = ImGui::GetItemID();
++    nav.push_back({pill_id, pill_id});
++    if (pill.pressed) BrowseCloneHero();
++    choose("f", pill.hovered, pill_id);
++    page_focus_ = pill_id;
++    const float tx = tile.Max.x + Px(20.0f);
++    const float tw = pos.x - Px(24.0f) - tx;
++    LabelMid(kBoardCaps, tx, card.Min.y + Px(30.0f), ink::kWarmNote, Upper(t_.clone_hero_folder));
++    LabelMid(kBoardPath, tx, card.Min.y + Px(56.0f), has ? col::kText : ink::kWarmQuiet,
++             FitPath(kBoardPath, has ? folder_text : std::string(t_.gx_dlc_no_folder), tw));
++    const float sub_cy = card.Min.y + Px(84.0f);
++    draw->AddCircleFilled(ImVec2(tx + Px(4.0f), sub_cy), Px(4.0f), running || reading ? col::kAccent : has ? ink::kGreen : ink::kWarmOff, 16);
++    LabelMid(kBoardSub, tx + Px(16.0f), sub_cy, ink::kWarmQuiet, Ellipsize(kBoardSub, state, tw - Px(16.0f)));
++  }
++
++  // --- The top folders' sources ---
++  y = card.Max.y + Px(30.0f);
++  {
++    const float cy = y + LineHeight(kBoardCaps) * 0.5f;
++    LabelMid(kBoardCaps, left + Px(6.0f), cy, ink::kWarmNote, Upper(t_.clone_hero_sources));
++    LabelMid(kBoardNote, right - Px(6.0f) - MeasureText(kBoardNote, t_.clone_hero_sources_empty_is).x, cy,
++             ink::kWarmQuiet, t_.clone_hero_sources_empty_is);
++    y += LineHeight(kBoardCaps) + Px(14.0f);
++  }
++  const ImRect area(ImVec2(left, y), ImVec2(right + Px(16.0f), bottom));
 +  bool changed = false;
-+  for (const std::string& folder : clone_hero_folders_) {
-+    ImGui::PushID(folder.c_str());
-+    const ImRect row(ImVec2(x, y), ImVec2(x + width, y + Px(48.0f)));
-+    DrawLabel(kName, ImVec2(x, row.GetCenter().y - LineHeight(kName) * 0.5f), col::kText,
-+              Ellipsize(kName, folder, width - field_w - Px(16.0f)));
-+    std::string& value = clone_hero_sources_[folder];
-+    TextField("##source", ImRect(ImVec2(row.Max.x - field_w, row.Min.y + Px(4.0f)), ImVec2(row.Max.x, row.Max.y - Px(4.0f))),
-+              &value, 40, "Clone Hero");
-+    if (ImGui::IsItemDeactivatedAfterEdit()) changed = true;
-+    ids.push_back({ImGui::GetItemID(), ImGui::GetItemID()});
-+    FillRect(ImRect(ImVec2(row.Min.x, row.Max.y - Snap(Px(1.0f))), row.Max), col::kHairline);
-+    ImGui::PopID();
-+    y = row.Max.y;
++  if (clone_hero_folders_.empty()) {
++    const char* text = has ? t_.clone_hero_no_folders : t_.clone_hero_sources_empty;
++    LabelMid(kBoardEmpty, (left + right) * 0.5f - MeasureText(kBoardEmpty, text).x * 0.5f, area.GetCenter().y - Px(20.0f),
++             ink::kWarmOff, text);
++  } else {
++    BeginScroll("##clone_hero_sources", area);
++    const ImVec2 origin = ImGui::GetCursorScreenPos();
++    const float row_left = origin.x + Px(2.0f);
++    const float row_right = origin.x + (right - left) - Px(2.0f);
++    float ry = origin.y + Px(2.0f);
++    const float field_w = std::min(Px(320.0f), (row_right - row_left) * 0.5f);
++    for (const std::string& folder : clone_hero_folders_) {
++      ImGui::PushID(folder.c_str());
++      const ImRect r(ImVec2(row_left, ry), ImVec2(row_right, ry + Px(64.0f)));
++      const std::string key = "s" + folder;
++      const bool on = chosen == key;
++      FillRect(r, Hex(0xFFFFFF, on ? 16 : 8), 14.0f);
++      std::string& value = clone_hero_sources_[folder];
++      BoardField("##source", ImRect(ImVec2(r.Max.x - Px(10.0f) - field_w, r.Min.y + Px(8.0f)), ImVec2(r.Max.x - Px(10.0f), r.Max.y - Px(8.0f))),
++                 &value, 40, "Clone Hero");
++      if (ImGui::IsItemDeactivatedAfterEdit()) changed = true;
++      const ImGuiID id = ImGui::GetItemID();
++      nav.push_back({id, id});
++      choose(key, ImGui::IsMouseHoveringRect(r.Min, r.Max), id);
++      DrawIcon(Icon::kFolder, ImVec2(r.Min.x + Px(18.0f), r.GetCenter().y - Px(10.0f)), 20.0f, ink::kWarmQuiet, 1.8f);
++      LabelMid(kBoardRow, r.Min.x + Px(52.0f), r.GetCenter().y, kBoardRowText,
++               Ellipsize(kBoardRow, folder, r.Max.x - Px(26.0f) - field_w - (r.Min.x + Px(52.0f))));
++      ImGui::PopID();
++      ry = r.Max.y + Px(6.0f);
++    }
++    ImGui::SetCursorScreenPos(origin);
++    ImGui::Dummy(ImVec2(row_right - origin.x, ry - origin.y + Px(40.0f)));
++    FadeScrollEnd(window, area);
++    EndScroll();
 +  }
-+  ImGui::SetCursorScreenPos(origin);
-+  ImGui::Dummy(ImVec2(width, y - origin.y + Px(8.0f)));
-+  sources_panel_first_ = ids.empty() ? back_id : ids.front()[0];
-+  ColumnNav(ids);
-+  ImGuiContext& g = *GImGui;
-+  if (g.NavMoveSubmitted && g.NavMoveDir == ImGuiDir_Left &&
-+      std::any_of(ids.begin(), ids.end(), [&](const auto& id) { return id[0] == g.NavId; })) {
-+    if (sources_card_id_) RequestFocus(sources_card_id_);
-+    ImGui::NavMoveRequestCancel();
-+  }
-+  back_focus_ = sources_card_id_;
-+  EndScroll();
++  ColumnNav(nav);
++  if (chosen_id) page_focus_ = chosen_id;
++  if (!chosen_id) chosen = "f";
 +  if (changed) {
 +    SaveCloneHeroSources(exe_dir_, clone_hero_sources_);
 +    Log("clone hero: the folders' sources changed: reading the library again");
 +    StartCloneHeroScan();
 +  }
++
++  // --- The panel: the library, or the chosen folder's source ---
++  DrawPanel(panel, 24.0f);
++  const ImRect inner(ImVec2(panel.Min.x + Px(36.0f), panel.Min.y + Px(36.0f)),
++                     ImVec2(panel.Max.x - Px(36.0f), panel.Max.y - Px(30.0f)));
++  float py = inner.Min.y;
++  if (chosen.size() > 1 && chosen[0] == 's') {
++    const std::string folder = chosen.substr(1);
++    const std::string& source = clone_hero_sources_[folder];
++    py = PanelHeading(inner, py, t_.clone_hero_sources, folder, t_.clone_hero_sources_intro);
++    py += PanelFact(inner, py, t_.dlc_change_sources_hint, source.empty() ? std::string("Clone Hero") : source);
++  } else {
++    py = PanelHeading(inner, py, t_.clone_hero_title, has ? std::string(t_.clone_hero_folder) : std::string(t_.gx_dlc_no_folder),
++                           t_.clone_hero_none);
++    if (has) py += PanelFact(inner, py, t_.gx_dlc_file, folder_text, true);
++    if (!clone_hero_note_.empty()) PanelNote(inner, py + Px(18.0f), Icon::kInfo, col::kAccent, Fade(col::kAccent, 0.1f), kBoardRowText, clone_hero_note_);
++  }
 +}
 +
-+// The Convert songs card's list, at the right of the DLC tab while it is open: the source, the two ways to add songs,
-+// the songs and their states, Convert (or Stop), what happened, Clear; Back to your add-ons closes it.
-+void App::ConvertPanel(const ImRect& area) {
-+  constexpr Type kHeading{Font::kDisplayMedium, 26, 0.015f};
-+  constexpr Type kSmall{Font::kRegular, 13};
-+  constexpr Type kPath{Font::kSemiBold, 15};
-+  constexpr Type kName{Font::kSemiBold, 15};
++// A PlayStation 4 game's DLC > Convert: the source the songs go under and the two ways to add songs (a folder searched
++// for songs, files) in a card, the songs a row each (X takes one out before converting), Convert (or Stop) at the foot
++// with what happened, and the chosen song's panel. Rock Band 3 packages (.rb3con), or a song wanted fully converted,
++// made into a Rock Band 4 add-on by ForgeTool (convert.h).
++void App::ConvertBoard(const ImRect& window) {
++  ImGuiContext& g = *GImGui;
++  const float top = window.Min.y + Px(kBoardTop);
++  const float bottom = window.Max.y - Px(kBoardBottom);
++  const float left = window.Min.x + Px(kBoardListLeft);
++  const ImRect panel(ImVec2(window.Max.x - Px(kBoardMargin + kBoardPanelWidth), top),
++                     ImVec2(window.Max.x - Px(kBoardMargin), bottom));
++  const float right = panel.Min.x - Px(kBoardPanelGap);
 +  const Conversion::Progress progress = conversion_.Get();
 +  const bool running = progress.state == Conversion::State::kRunning;
 +  const bool ended = progress.state == Conversion::State::kDone || progress.state == Conversion::State::kCancelled;
 +  const bool scanning = convert_scan_.valid();
 +  const std::filesystem::path onyx = OnyxProgram(exe_dir_);
-+  std::vector<std::array<ImGuiID, 2>> ids;
++  const bool popup = ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId) || confirm_.open || info_.open ||
++                     text_sheet_.open || game_running_;
++  convert_focus_kind_ = 0;
++  std::string& chosen = ps4_board_chosen_;
++  ImGuiID chosen_id = 0;
++  auto choose = [&](const std::string& key, bool hovered, ImGuiID id) {
++    if ((g.NavId == id && g.NavCursorVisible) || hovered) chosen = key;
++    if (chosen == key) chosen_id = id;
++  };
 +
-+  const float x = area.Min.x;
-+  const float width = area.GetWidth();
-+  DrawLabel(kHeading, ImVec2(x, area.Min.y), col::kText, t_.dlc_card_convert);
-+  const float back_w = MeasureText(Type{Font::kSemiBold, 14.0f}, t_.dlc_back_to_list).x;
-+  if (Link("##convert_back", ImVec2(area.Max.x - back_w, area.Min.y + Px(8.0f)), t_.dlc_back_to_list, 14.0f)) {
-+    dlc_convert_open_ = false;
-+    if (convert_card_id_) RequestFocus(convert_card_id_);
-+  }
-+  const ImGuiID back_id = ImGui::GetItemID();
-+  const float top = area.Min.y + LineHeight(kHeading) + Px(18.0f);
-+  FillRect(ImRect(ImVec2(x, top), ImVec2(area.Max.x, top + Snap(Px(1.0f)))), col::kHairline);
++  // --- The title and its line ---
++  DrawLabel(kBoardTitle, ImVec2(left, top), col::kText, t_.dlc_card_convert, Px(44.0f * 1.1f));
++  float y = top + Px(44.0f * 1.1f + 8.0f);
++  y += DrawParagraph(kBoardIntro, ImVec2(left, y), right - left, 1.4f, ink::kWarmQuiet, t_.convert_card_line);
 +
-+  BeginScroll("##convert_panel", ImRect(ImVec2(x, top + Px(14.0f)), ImVec2(area.Max.x + Px(16.0f), area.Max.y)));
-+  const ImVec2 origin = ImGui::GetCursorScreenPos();
-+  float y = origin.y;
-+  // Songs to convert: the source, the two ways to add some.
-+  if (onyx.empty()) {
-+    y += DrawParagraph(kSmall, ImVec2(x, y), width, 1.45f, col::kTextSoft, t_.convert_no_onyx) + Px(10.0f);
++  // --- The card: the source, Add folder… and Add files… ---
++  std::vector<std::array<ImGuiID, 2>> nav;
++  const ImRect card(ImVec2(left, y + Px(22.0f)), ImVec2(right, y + Px(22.0f + 114.0f)));
++  {
++    FillRect(card, Hex(0xFFFFFF, 9), 18.0f);
++    StrokeRect(card, Hex(0xFFFFFF, 22), 18.0f);
++    PillSpec spec = SoftPill(PadButton::kA);
++    spec.has_key = false;
++    spec.icon = Icon::kPlus;
++    spec.height = 48.0f;
++    spec.font = 18.0f;
++    spec.pad = 22.0f;
++    const float files_w = PillWidth(spec, t_.convert_add_files);
++    const float folder_w = PillWidth(spec, t_.convert_add_folder);
++    const float pill_y = card.Max.y - Px(22.0f) - Px(48.0f);
++    const ImVec2 files_pos(card.Max.x - Px(22.0f) - files_w, pill_y);
++    const ImVec2 folder_pos(files_pos.x - Px(12.0f) - folder_w, pill_y);
++    const ItemState add_folder = PillButton("##convert_folder", folder_pos, spec, t_.convert_add_folder, !running);
++    const ImGuiID folder_id = ImGui::GetItemID();
++    if (add_folder.pressed) BrowseConvertFolder();
++    const ItemState add_files = PillButton("##convert_files", files_pos, spec, t_.convert_add_files, !running);
++    const ImGuiID files_id = ImGui::GetItemID();
++    if (add_files.pressed) BrowseConvertFiles();
++    // The source: typed in place (empty: each song's own).
++    const float fx = card.Min.x + Px(24.0f);
++    LabelMid(kBoardCaps, fx, card.Min.y + Px(30.0f), ink::kWarmNote, Upper(t_.convert_source));
++    const ImRect field(ImVec2(fx, pill_y), ImVec2(folder_pos.x - Px(20.0f), pill_y + Px(48.0f)));
++    ImGuiID field_id = 0;
++    if (running) {
++      LabelMid(kBoardRow, fx, field.GetCenter().y, kBoardRowText,
++               convert_source_.empty() ? std::string(t_.convert_source_hint) : convert_source_);
++    } else {
++      BoardField("##convert_source", field, &convert_source_, 40, t_.convert_source_hint);
++      field_id = ImGui::GetItemID();
++      choose("f", ImGui::IsMouseHoveringRect(field.Min, field.Max), field_id);
++    }
++    choose("f", add_folder.hovered, folder_id);
++    choose("f", add_files.hovered, files_id);
++    if (!running) nav.push_back({field_id, files_id});
++    page_focus_ = running ? 0 : folder_id;
 +  }
-+  DrawLabel(kSmall, ImVec2(x, y), col::kTextDim, t_.convert_source);
-+  y += LineHeight(kSmall) + Px(6.0f);
-+  if (!running) {
-+    TextField("##convert_source", ImRect(ImVec2(x, y), ImVec2(x + width, y + Px(40.0f))), &convert_source_, 40,
-+              t_.convert_source_hint);
-+    ids.push_back({ImGui::GetItemID(), ImGui::GetItemID()});
-+  } else {
-+    DrawLabel(kPath, ImVec2(x, y + Px(9.0f)), col::kText,
-+              convert_source_.empty() ? std::string(t_.convert_source_hint) : convert_source_);
-+  }
-+  y += Px(40.0f) + Px(10.0f);
-+  ButtonSpec add_spec{ButtonKind::kGhost, Type{Font::kSemiBold, 14}, 36, 14, 10, Icon::kPlus, 16, 2.2f};
-+  const float folder_width = ButtonWidth(add_spec, t_.convert_add_folder);
-+  if (Button("##convert_folder", ImVec2(x, y), add_spec, t_.convert_add_folder, !running)) BrowseConvertFolder();
-+  const ImGuiID folder_id = ImGui::GetItemID();
-+  if (Button("##convert_files", ImVec2(x + folder_width + Px(8.0f), y), add_spec, t_.convert_add_files, !running)) {
-+    BrowseConvertFiles();
-+  }
-+  if (!running) ids.push_back({folder_id, ImGui::GetItemID()});
-+  y += Px(36.0f) + Px(10.0f);
 +
-+  // The songs: a row each (44 dp), its name and its state; X (or its trash) removes one before converting.
++  // --- The songs ---
++  y = card.Max.y + Px(30.0f);
 +  const bool show_progress = progress.state != Conversion::State::kIdle;
 +  const size_t count = show_progress ? progress.songs.size() : convert_list_.size();
++  {
++    const float cy = y + LineHeight(kBoardCaps) * 0.5f;
++    LabelMid(kBoardCaps, left + Px(6.0f), cy, ink::kWarmNote, Upper(t_.convert_songs));
++    const std::string n = Format(count == 1 ? t_.convert_songs_one : t_.convert_songs_count, int(count));
++    LabelMid(kBoardNote, right - Px(6.0f) - MeasureText(kBoardNote, n).x, cy, ink::kWarmQuiet, n);
++    y += LineHeight(kBoardCaps) + Px(14.0f);
++  }
++  // The foot: Convert (or Stop), Clear once done, and what happened.
++  const float foot_h = Px(56.0f);
++  const ImRect area(ImVec2(left, y), ImVec2(right + Px(16.0f), bottom - foot_h - Px(18.0f)));
 +  size_t removed = SIZE_MAX;
-+  for (size_t i = 0; i < count; ++i) {
-+    const ConvertSource& source = show_progress ? progress.songs[i].source : convert_list_[i];
-+    const Conversion::Song* song = show_progress ? &progress.songs[i] : nullptr;
-+    ImRect row(ImVec2(x, y), ImVec2(x + width, y + Px(44.0f)));
-+    ImGui::PushID(int(i));
-+    ImGui::SetNextItemAllowOverlap();
-+    ItemState state = Item("##song", row);
-+    ids.push_back({ImGui::GetItemID(), ImGui::GetItemID()});
-+    if (state.focused) {
-+      FocusRow(row, 10.0f);
-+      convert_focus_kind_ = show_progress ? 2 : 1;
-+    } else {
-+      FillRect(ImRect(ImVec2(row.Min.x, row.Max.y - Snap(Px(1.0f))), row.Max), col::kHairline);
-+    }
-+    float right = row.Max.x - Px(8.0f);
-+    std::string line;
-+    ImU32 color = col::kTextDim;
-+    if (!song) {
-+      ButtonSpec trash{ButtonKind::kDanger, Type{Font::kSemiBold, 13}, 28, 8, 6, Icon::kTrash, 14, 2.0f};
-+      const float tw = ButtonWidth(trash, "");
-+      ImGui::PushItemFlag(ImGuiItemFlags_NoNav, true);
-+      const bool pressed = Button("##remove", ImVec2(right - tw, row.GetCenter().y - Px(14.0f)), trash, "");
-+      ImGui::PopItemFlag();
-+      if (pressed || (state.focused && ButtonPressed(PadButton::kX))) removed = i;
-+      right -= tw + Px(8.0f);
-+      line = source.con ? t_.convert_kind_con : source.sng ? t_.convert_kind_sng : t_.convert_kind_folder;
-+    } else {
-+      switch (song->state) {
-+        case Conversion::SongState::kWaiting: line = t_.convert_waiting; break;
-+        case Conversion::SongState::kImporting: line = t_.convert_importing; color = col::kTextMuted; break;
-+        case Conversion::SongState::kBuilding: line = t_.convert_building; color = col::kTextMuted; break;
-+        case Conversion::SongState::kDone: line = Format(t_.convert_done, song->output); color = col::kSuccess; break;
-+        case Conversion::SongState::kFailed: line = Format(t_.convert_failed, song->error); color = col::kError; break;
-+        case Conversion::SongState::kSkipped: line = t_.convert_skipped; break;
++  if (count == 0) {
++    const char* text = onyx.empty() ? t_.convert_no_onyx : scanning ? t_.convert_searching : t_.dlc_add_hint;
++    const float w = right - left - Px(80.0f);
++    const float h = DrawParagraph(kBoardEmpty, ImVec2(0, 0), w, 1.4f, 0, text, false);
++    DrawParagraph(kBoardEmpty, ImVec2(left + Px(40.0f), area.GetCenter().y - h * 0.5f), w, 1.4f,
++                  onyx.empty() ? ink::kRed : ink::kWarmOff, text);
++  } else {
++    BeginScroll("##convert_songs", area);
++    const ImVec2 origin = ImGui::GetCursorScreenPos();
++    const float row_left = origin.x + Px(2.0f);
++    const float row_right = origin.x + (right - left) - Px(2.0f);
++    float ry = origin.y + Px(2.0f);
++    for (size_t i = 0; i < count; ++i) {
++      const ConvertSource& source = show_progress ? progress.songs[i].source : convert_list_[i];
++      const Conversion::Song* song = show_progress ? &progress.songs[i] : nullptr;
++      const ImRect r(ImVec2(row_left, ry), ImVec2(row_right, ry + Px(64.0f)));
++      ImGui::PushID(int(i));
++      ImGui::SetNextItemAllowOverlap();
++      const ItemState state = Item("##song", r);
++      const ImGuiID id = ImGui::GetItemID();
++      nav.push_back({id, id});
++      const std::string key = "c" + std::to_string(i);
++      choose(key, state.hovered, id);
++      const bool on = chosen == key;
++      if (on && g.NavCursorVisible && g.NavId == id) {
++        FillRect(r, Fade(col::kAccent, 0.12f), 14.0f);
++        StrokeRect(r, col::kAccent, 14.0f, 2.0f);
++      } else {
++        FillRect(r, Hex(0xFFFFFF, on ? 16 : state.hovered ? 12 : 8), 14.0f);
 +      }
++      if (state.focused) convert_focus_kind_ = song ? 2 : 1;
++      float text_right = r.Max.x - Px(20.0f);
++      std::string line;
++      ImU32 color = ink::kWarmQuiet;
++      if (!song) {
++        // Its trash: the mouse's; X on the row does the same.
++        const ImRect trash(ImVec2(text_right - Px(36.0f), r.GetCenter().y - Px(18.0f)), ImVec2(text_right, r.GetCenter().y + Px(18.0f)));
++        ImGui::PushItemFlag(ImGuiItemFlags_NoNav, true);
++        const ItemState bin = Item("##remove", trash);
++        ImGui::PopItemFlag();
++        if (bin.hovered) FillRect(trash, Fade(ink::kRed, 0.16f), 10.0f);
++        DrawIcon(Icon::kTrash, ImVec2(trash.GetCenter().x - Px(9.0f), trash.GetCenter().y - Px(9.0f)), 18.0f,
++                 bin.hovered ? ink::kRed : ink::kWarmQuiet, 2.0f);
++        if (bin.pressed || (state.focused && !popup && ButtonPressed(PadButton::kX))) removed = i;
++        text_right = trash.Min.x - Px(12.0f);
++        line = source.con ? t_.convert_kind_con : source.sng ? t_.convert_kind_sng : t_.convert_kind_folder;
++      } else {
++        switch (song->state) {
++          case Conversion::SongState::kWaiting: line = t_.convert_waiting; break;
++          case Conversion::SongState::kImporting: line = t_.convert_importing; color = col::kAccent; break;
++          case Conversion::SongState::kBuilding: line = t_.convert_building; color = col::kAccent; break;
++          case Conversion::SongState::kDone: line = Format(t_.convert_done, song->output); color = ink::kGreen; break;
++          case Conversion::SongState::kFailed: line = Format(t_.convert_failed, song->error); color = ink::kRed; break;
++          case Conversion::SongState::kSkipped: line = t_.convert_skipped; break;
++        }
++      }
++      DrawIconSvg("note", "<path d='M9 18V5l11-2v13'/><circle cx='6' cy='18' r='3'/><circle cx='17' cy='16' r='3'/>",
++                  ImVec2(r.Min.x + Px(18.0f), r.GetCenter().y - Px(11.0f)), 22.0f, ink::kWarmQuiet, 1.75f);
++      const float tx = r.Min.x + Px(56.0f);
++      const float tw = std::max(Px(40.0f), text_right - tx);
++      const Type name_type{on ? Font::kUiBold : Font::kUiSemiBold, 18};
++      LabelMid(name_type, tx, r.GetCenter().y - Px(11.0f), on ? col::kText : kBoardRowText, Ellipsize(name_type, source.Label(), tw));
++      LabelMid(kBoardSub, tx, r.GetCenter().y + Px(13.0f), color, Ellipsize(kBoardSub, line, tw));
++      ImGui::PopID();
++      ry = r.Max.y + Px(6.0f);
 +    }
-+    const float tx = row.Min.x + Px(10.0f);
-+    const float tw = std::max(Px(40.0f), right - tx);
-+    const float ty = row.GetCenter().y - (LineHeight(kName) + LineHeight(kSmall)) * 0.5f;
-+    DrawLabel(kName, ImVec2(tx, ty), col::kText, Ellipsize(kName, source.Label(), tw));
-+    DrawLabel(kSmall, ImVec2(tx, ty + LineHeight(kName)), color, Ellipsize(kSmall, line, tw));
-+    ImGui::PopID();
-+    y = row.Max.y;
++    ImGui::SetCursorScreenPos(origin);
++    ImGui::Dummy(ImVec2(row_right - origin.x, ry - origin.y + Px(40.0f)));
++    FadeScrollEnd(window, area);
++    EndScroll();
 +  }
-+  if (count) y += Px(12.0f);
++  {
++    const float cy = bottom - foot_h * 0.5f;
++    float x = left;
++    if (running) {
++      PillSpec stop = MainPill(PadButton::kA, 52.0f, 18.0f);
++      stop.look = PillLook::kDanger;
++      stop.has_key = false;
++      if (PillButton("##convert_stop", ImVec2(x, cy - Px(26.0f)), stop, t_.convert_stop).pressed) conversion_.Cancel();
++      nav.push_back({ImGui::GetItemID(), ImGui::GetItemID()});
++      x += PillWidth(stop, t_.convert_stop) + Px(20.0f);
++    } else if (!convert_list_.empty() && !ended) {
++      const int waiting = int(convert_list_.size());
++      const std::string label = waiting == 1 ? std::string(t_.convert_start_one) : Format(t_.convert_start, waiting);
++      const bool can = !onyx.empty() && !scanning;
++      PillSpec go = MainPill(PadButton::kA, 52.0f, 18.0f);
++      go.has_key = false;
++      go.icon = Icon::kArrowRight;
++      if (PillButton("##convert_start", ImVec2(x, cy - Px(26.0f)), go, label, can).pressed) StartConversion();
++      if (can) nav.push_back({ImGui::GetItemID(), ImGui::GetItemID()});
++      x += PillWidth(go, label) + Px(20.0f);
++    } else if (ended) {
++      PillSpec clear = SoftPill(PadButton::kA);
++      clear.has_key = false;
++      clear.icon = Icon::kReset;
++      clear.height = 48.0f;
++      clear.font = 17.0f;
++      clear.pad = 22.0f;
++      if (PillButton("##convert_clear", ImVec2(x, cy - Px(24.0f)), clear, t_.convert_clear).pressed) {
++        conversion_.Reset();
++        convert_list_.clear();
++        convert_notice_.clear();
++      }
++      nav.push_back({ImGui::GetItemID(), ImGui::GetItemID()});
++      x += PillWidth(clear, t_.convert_clear) + Px(20.0f);
++    }
++    std::string notice = convert_notice_;
++    ImU32 notice_color = convert_notice_error_ ? ink::kRed : ink::kGreen;
++    if (scanning) {
++      notice = t_.convert_searching;
++      notice_color = ink::kWarmQuiet;
++    } else if (ended) {
++      int made = 0, failed = 0;
++      for (const Conversion::Song& song : progress.songs) {
++        made += song.state == Conversion::SongState::kDone;
++        failed += song.state == Conversion::SongState::kFailed;
++      }
++      notice = Format(t_.convert_summary, made, int(progress.songs.size()));
++      notice_color = failed ? ink::kYellow : ink::kGreen;
++    }
++    if (!notice.empty()) LabelMid(kBoardSub, x, cy, notice_color, Ellipsize(kBoardSub, notice, right - x));
++  }
++  ColumnNav(nav);
++  if (chosen_id) page_focus_ = chosen_id;
++  if (!chosen_id) chosen = "f";
 +
-+  // Convert (once there are songs), or Stop while it runs; then what happened, and Clear.
-+  ButtonSpec main_spec{ButtonKind::kPrimary, Type{Font::kSemiBold, 15}, 42, 18, 10, Icon::kArrowRight, 16, 2.2f};
-+  main_spec.icon_after = true;
-+  if (running) {
-+    ButtonSpec stop{ButtonKind::kDanger, Type{Font::kSemiBold, 15}, 42, 18, 10, Icon::kNone};
-+    if (Button("##convert_stop", ImVec2(x, y), stop, t_.convert_stop)) conversion_.Cancel();
-+    ids.push_back({ImGui::GetItemID(), ImGui::GetItemID()});
-+    y += Px(42.0f) + Px(12.0f);
-+  } else if (!convert_list_.empty() && !ended) {
-+    const int waiting = int(convert_list_.size());
-+    const std::string label = waiting == 1 ? std::string(t_.convert_start_one) : Format(t_.convert_start, waiting);
-+    const bool can = !onyx.empty() && !scanning;
-+    if (Button("##convert_start", ImVec2(x, y), main_spec, label, can)) StartConversion();
-+    if (can) ids.push_back({ImGui::GetItemID(), ImGui::GetItemID()});
-+    y += Px(42.0f) + Px(12.0f);
-+  }
-+  std::string notice = convert_notice_;
-+  ImU32 notice_color = convert_notice_error_ ? col::kError : col::kSuccess;
-+  if (scanning) {
-+    notice = t_.convert_searching;
-+    notice_color = col::kTextMuted;
-+  } else if (ended) {
-+    int made = 0, failed = 0;
-+    for (const Conversion::Song& song : progress.songs) {
-+      made += song.state == Conversion::SongState::kDone;
-+      failed += song.state == Conversion::SongState::kFailed;
++  // --- The panel: the chosen song, or where the songs go ---
++  DrawPanel(panel, 24.0f);
++  const ImRect inner(ImVec2(panel.Min.x + Px(36.0f), panel.Min.y + Px(36.0f)),
++                     ImVec2(panel.Max.x - Px(36.0f), panel.Max.y - Px(30.0f)));
++  float py = inner.Min.y;
++  const size_t at = chosen.size() > 1 && chosen[0] == 'c' ? size_t(std::stoul(chosen.substr(1))) : SIZE_MAX;
++  if (at < count) {
++    const ConvertSource& source = show_progress ? progress.songs[at].source : convert_list_[at];
++    py = PanelHeading(inner, py, t_.dlc_card_convert, source.Label(),
++                           source.con ? t_.convert_kind_con : source.sng ? t_.convert_kind_sng : t_.convert_kind_folder);
++    if (!source.artist.empty()) py += PanelFact(inner, py, t_.convert_artist, source.artist);
++    py += PanelFact(inner, py, t_.convert_source, convert_source_.empty() ? std::string(t_.convert_source_hint) : convert_source_);
++    if (show_progress && progress.songs[at].state == Conversion::SongState::kFailed) {
++      PanelNote(inner, py + Px(18.0f), Icon::kAlert, ink::kRed, Fade(ink::kRed, 0.1f), kBoardRowText, progress.songs[at].error);
 +    }
-+    notice = Format(t_.convert_summary, made, int(progress.songs.size()));
-+    notice_color = failed ? col::kGlyphY : col::kSuccess;
-+  } else if (count == 0 && notice.empty()) {
-+    notice = t_.dlc_add_hint;
-+    notice_color = col::kTextDim;
++  } else {
++    py = PanelHeading(inner, py, t_.dlc_card_convert, t_.convert_heading, t_.convert_text);
++    py += PanelFact(inner, py, t_.convert_output, Utf8Of(ConvertOutput(exe_dir_, dlc_library_)), true);
++    if (onyx.empty()) PanelNote(inner, py + Px(18.0f), Icon::kAlert, ink::kRed, Fade(ink::kRed, 0.1f), kBoardRowText, t_.convert_no_onyx);
 +  }
-+  if (!notice.empty()) y += DrawParagraph(kSmall, ImVec2(x, y), width, 1.45f, notice_color, notice) + Px(10.0f);
-+  if (!running && ended) {
-+    if (Link("##convert_clear", ImVec2(x, y), t_.convert_clear, 15.0f)) {
-+      conversion_.Reset();
-+      convert_list_.clear();
-+      convert_notice_.clear();
-+    }
-+    ids.push_back({ImGui::GetItemID(), ImGui::GetItemID()});
-+    y += LineHeight(Type{Font::kSemiBold, 15.0f}) + Px(10.0f);
-+  }
-+  ImGui::SetCursorScreenPos(origin);
-+  ImGui::Dummy(ImVec2(width, y - origin.y + Px(8.0f)));
-+  convert_panel_first_ = ids.empty() ? back_id : ids.front()[0];
-+  ColumnNav(ids);
-+  // Left from the list: back to the card's Close; up from its first control: Back to your add-ons.
-+  ImGuiContext& g = *GImGui;
-+  if (g.NavMoveSubmitted && g.NavMoveDir == ImGuiDir_Left &&
-+      std::any_of(ids.begin(), ids.end(), [&](const auto& id) { return id[0] == g.NavId || id[1] == g.NavId; })) {
-+    if (convert_card_id_) RequestFocus(convert_card_id_);
-+    ImGui::NavMoveRequestCancel();
-+  }
-+  back_focus_ = convert_card_id_;
-+  EndScroll();
 +  if (removed != SIZE_MAX && removed < convert_list_.size()) {
 +    convert_list_.erase(convert_list_.begin() + ptrdiff_t(removed));
 +  }
@@ -10130,7 +10317,7 @@ index 0000000..a3d7f6e
 +
 +}  // namespace launcher
 diff --git a/page_dlc.cpp b/page_dlc.cpp
-index 78b3a42..dc4520e 100644
+index 78b3a42..362333a 100644
 --- a/page_dlc.cpp
 +++ b/page_dlc.cpp
 @@ -3,9 +3,15 @@
@@ -10279,22 +10466,7 @@ index 78b3a42..dc4520e 100644
    if (dlc_scan_.valid() && dlc_scan_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
      dlc_library_ = dlc_scan_.get();
      Log("DLC folder: %s, %d packages, %d for this game", Utf8(dlc_library_->folder.wstring()).c_str(),
-@@ -232,6 +334,14 @@ void App::DlcFolderPage(const ImRect& rect) {
-   ImGuiID choose_id = 0;
-   std::vector<ImGuiID> rightmost;  // the folder column's controls right from which is the list
- 
-+#ifdef GAME_PS4_TITLE_ID
-+  // Launcher next: a PlayStation 4 game's DLC tab holds the Convert tab's songs too. Its left column adds songs:
-+  // .pkg packages, the songs folder, songs to convert (page_convert.cpp, ConvertColumn); the list at the right.
-+  ConvertColumn(ImRect(ImVec2(page_left + Px(56.0f), columns_top), ImVec2(page_left + Px(56.0f) + Px(356.0f), foot)),
-+                dlc_install_.Get().state == DlcInstall::State::kRunning || dlc_search_.valid());
-+  choose_id = page_focus_;  // left from the list: back to Install .pkg
-+  if (false)
-+#endif
-   // The DLC folder: its heading, two sentences, the folder (or the place to drop one) and what it holds, the extracted
-   // copies of its packages; at the foot Choose (or Change) and Open the DLC folder.
-   {
-@@ -332,6 +442,36 @@ void App::DlcFolderPage(const ImRect& rect) {
+@@ -332,6 +434,36 @@ void App::DlcFolderPage(const ImRect& rect) {
      // Choose a folder… (the main action while there is none; Change folder… an outline once there is) and the folder in
      // Explorer (the DLC folder, else the content folder of the extracted).
      float buttons_y = foot - Px(40.0f) - Px(48.0f);
@@ -10331,23 +10503,16 @@ index 78b3a42..dc4520e 100644
      ButtonSpec choose_spec{has_folder ? ButtonKind::kGhost : ButtonKind::kPrimary, Type{Font::kSemiBold, 16}, 48, 20, 12};
      const char* choose_label = has_folder ? t_.dlc_change_folder : t_.dlc_choose_folder;
      if (Button("##dlc_choose", ImVec2(x, buttons_y), choose_spec, choose_label, !scanning)) {
-@@ -363,7 +503,14 @@ void App::DlcFolderPage(const ImRect& rect) {
+@@ -363,7 +495,7 @@ void App::DlcFolderPage(const ImRect& rect) {
  
    // The game's DLC, grouped by the game each package was made for (the extracted copies apart): each group a row that
    // folds open or shut (A), with how many are on and a switch for all of it (X); under an open one, each package a row
 -  // with its switch (A).
 +  // with its switch (A). The Convert songs card's list takes its place while open.
-+#ifdef GAME_PS4_TITLE_ID
-+  if (dlc_convert_open_) {
-+    ConvertPanel(ImRect(ImVec2(page_left + Px(472.0f), columns_top), ImVec2(rect.Max.x - Px(56.0f), foot)));
-+  } else if (dlc_sources_open_) {
-+    CloneHeroSourcesPanel(ImRect(ImVec2(page_left + Px(472.0f), columns_top), ImVec2(rect.Max.x - Px(56.0f), foot)));
-+  } else
-+#endif
    {
      const float x = page_left + Px(472.0f);
      const float right = rect.Max.x - Px(56.0f);
-@@ -445,10 +592,50 @@ void App::DlcFolderPage(const ImRect& rect) {
+@@ -445,10 +577,50 @@ void App::DlcFolderPage(const ImRect& rect) {
      DrawLabel(kHeading, ImVec2(x, y), col::kText, t_.dlc_list_title);
      char count[64];
      std::snprintf(count, sizeof(count), total == 1 ? t_.dlc_count_one : t_.dlc_count, int(total));
@@ -10399,7 +10564,7 @@ index 78b3a42..dc4520e 100644
      // Where the game shows the songs: a line under the title.
      if (const char* where = game::GameTextsFor(language_).dlc_where) {
        DrawLabel(kSmall, ImVec2(x, y), col::kTextDim, Ellipsize(kSmall, where, width));
-@@ -678,7 +865,211 @@ void App::DlcFolderPage(const ImRect& rect) {
+@@ -678,7 +850,211 @@ void App::DlcFolderPage(const ImRect& rect) {
    if (dlc_free_confirm_) {
      DlcFreeDialog();
    }
@@ -10611,8 +10776,214 @@ index 78b3a42..dc4520e 100644
  
  void App::DlcFreeDialog() {
    constexpr const char* kPopup = "##dlc_free";
+diff --git a/page_dlc_board.cpp b/page_dlc_board.cpp
+index a94e49a..1e949c1 100644
+--- a/page_dlc_board.cpp
++++ b/page_dlc_board.cpp
+@@ -91,8 +91,14 @@ void App::DlcSections(const ImRect& window) {
+     Icon icon;
+   };
+   std::vector<Section> sections = {{Page::kDlc, t_.gx_dlc_official, Icon::kPackage}};
++#ifdef GAME_PS4_TITLE_ID
++  // A PlayStation 4 game: its Clone Hero songs and its songs to convert, in the pages a module would have.
++  sections.push_back({Page::kDlcImport, t_.clone_hero_title, Icon::kFolder});
++  sections.push_back({Page::kDlcCustom, t_.dlc_card_convert, Icon::kSparkles});
++#else
+   if (module_->HasPage(Page::kDlcImport)) sections.push_back({Page::kDlcImport, t_.gx_dlc_import, Icon::kDownload});
+   if (module_->HasPage(Page::kDlcCustom)) sections.push_back({Page::kDlcCustom, t_.gx_dlc_custom, Icon::kSparkles});
++#endif
+   const float top = window.Min.y + Px(kTop);
+   // "LT SECTIONS RT", as Settings'.
+   {
+@@ -156,6 +162,12 @@ void App::DlcBoard(const ImRect& window) {
+   DlcSections(window);
+   if (page_ == Page::kDlc) {
+     OfficialDlcBoard(window);
++#ifdef GAME_PS4_TITLE_ID
++  } else if (page_ == Page::kDlcImport) {
++    CloneHeroBoard(window);
++  } else if (page_ == Page::kDlcCustom) {
++    ConvertBoard(window);
++#endif
+   } else if (!module_->DrawBoard(page_, window)) {
+     Navigate(Page::kDlc, false);
+   }
+@@ -203,6 +215,25 @@ void App::OfficialDlcBoard(const ImRect& window) {
+ 
+   // --- The folder's card ---
+   std::vector<std::array<ImGuiID, 2>> nav;
++  // A PlayStation 4 game's packages being installed: the card's line says how far.
++  std::string install_line;
++#ifdef GAME_PS4_TITLE_ID
++  const DlcInstall::Progress install = dlc_install_.Get();
++  const bool installing = install.state == DlcInstall::State::kRunning || dlc_search_.valid();
++  if (install.state == DlcInstall::State::kRunning) {
++    char text[512];
++    std::snprintf(text, sizeof(text), t_.dlc_pkg_installing, int(install.index + 1), int(install.count),
++                  install.current.c_str(), install.total ? int(install.done * 100 / install.total) : 0);
++    install_line = text;
++  } else if (dlc_search_.valid()) {
++    install_line = t_.dlc_pkg_reading;
++  }
++  // What Change Song Sources did, once it is done (the list read again).
++  if (source_applying_.valid() && source_applying_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
++    source_applied_note_ = source_applying_.get();
++    ListDlc();
++  }
++#endif
+   const ImRect card(ImVec2(left, y + Px(22.0f)), ImVec2(right, y + Px(22.0f + 114.0f)));
+   {
+     FillRect(card, Hex(0xFFFFFF, 9), 18.0f);
+@@ -231,16 +262,31 @@ void App::OfficialDlcBoard(const ImRect& window) {
+     const ImVec2 pill_pos(card.Max.x - Px(22.0f) - pill_w, card.Min.y + Px(20.0f));
+     const ItemState pill = PillButton("##dlc_choose", pill_pos, spec, choose_label, !scanning);
+     const ImGuiID pill_id = ImGui::GetItemID();
+-    if (!scanning) nav.push_back({pill_id, pill_id});
++    ImGuiID left_id = pill_id;
++    float pills_left = pill_pos.x;
++#ifdef GAME_PS4_TITLE_ID
++    // A PlayStation 4 game's add-on packages (.pkg): installed into its addcont folder, one after another.
++    {
++      PillSpec pkg = spec;
++      pkg.icon = Icon::kDownload;
++      pills_left -= Px(12.0f) + PillWidth(pkg, t_.dlc_install_pkg);
++      const ItemState state = PillButton("##dlc_install_pkg", ImVec2(pills_left, pill_pos.y), pkg, t_.dlc_install_pkg,
++                                         !installing);
++      left_id = ImGui::GetItemID();
++      if (state.pressed) BrowseDlcPackages();
++      choose("f", state, left_id);
++    }
++#endif
++    if (!scanning) nav.push_back({left_id, pill_id});
+     if (pill.pressed) BrowseDlc();
+     choose("f", pill, pill_id);
+-    page_focus_ = pill_id;
++    page_focus_ = left_id;
+     constexpr Type kDrop{Font::kUiRegular, 15};
+     LabelMid(kDrop, card.Max.x - Px(22.0f) - MeasureText(kDrop, t_.gx_dlc_drop_short).x, card.Min.y + Px(90.0f),
+              ink::kWarmOff, t_.gx_dlc_drop_short);
+     // The folder and what it holds.
+     const float tx = tile.Max.x + Px(20.0f);
+-    const float tw = pill_pos.x - Px(24.0f) - tx;
++    const float tw = pills_left - Px(24.0f) - tx;
+     constexpr Type kSmallCaps{Font::kMono, 13, 0.16f};
+     constexpr Type kPath{Font::kMonoBold, 19};
+     constexpr Type kSub{Font::kUiRegular, 16};
+@@ -250,7 +296,10 @@ void App::OfficialDlcBoard(const ImRect& window) {
+     LabelMid(kPath, tx, card.Min.y + Px(56.0f), has_folder ? col::kText : ink::kWarmQuiet, Ellipsize(kPath, folder, tw));
+     std::string sub;
+     ImU32 dot = ink::kWarmOff;
+-    if (scanning) {
++    if (!install_line.empty()) {
++      sub = install_line;
++      dot = col::kAccent;
++    } else if (scanning) {
+       sub = t_.dlc_searching_short;
+     } else if (!has_folder) {
+       sub = t_.dlc_drop_or;
+@@ -342,8 +391,53 @@ void App::OfficialDlcBoard(const ImRect& window) {
+     constexpr Type kNote{Font::kUiRegular, 16};
+     const float cy = y + LineHeight(kLabel) * 0.5f;
+     LabelMid(kLabel, left + Px(6.0f), cy, ink::kWarmNote, Upper(t_.dlc_list_title));
++#ifdef GAME_PS4_TITLE_ID
++    // Change Song Sources at the right (its dialog), the count left of it; under them what was done last.
++    {
++      PillSpec spec = SoftPill(PadButton::kA);
++      spec.has_key = false;
++      spec.icon = Icon::kPencil;
++      spec.height = 40.0f;
++      spec.font = 16.0f;
++      spec.pad = 18.0f;
++      const float w = PillWidth(spec, t_.dlc_change_sources);
++      const bool can = total > 0 && !source_applying_.valid();
++      const ItemState state = PillButton("##dlc_change_sources", ImVec2(right - w, cy - Px(20.0f)), spec,
++                                         t_.dlc_change_sources, can);
++      if (can) nav.push_back({ImGui::GetItemID(), ImGui::GetItemID()});
++      if (state.pressed) {
++        source_choices_.clear();
++        source_choice_text_.clear();
++        if (dlc_installed_) {
++          for (const InstalledDlc& d : *dlc_installed_) {
++            const std::filesystem::path relative(std::u8string(d.folder.begin(), d.folder.end()));
++            source_choices_.push_back({d.display_name,
++                                       (d.on ? DlcFolder(exe_dir_) : DisabledDlcFolder(exe_dir_)) / relative,
++                                       Utf8Path(relative.filename())});
++          }
++        }
++        if (dlc_library_) {
++          for (const LibraryDlc& d : dlc_library_->packages) source_choices_.push_back({d.display_name, d.path, {}});
++        }
++        std::sort(source_choices_.begin(), source_choices_.end(),
++                  [](const SourceChoice& a, const SourceChoice& b) { return a.name < b.name; });
++        dlc_sources_dialog_ = true;
++      }
++      char count[64];
++      std::snprintf(count, sizeof(count), total == 1 ? t_.dlc_count_one : t_.dlc_count, int(total));
++      LabelMid(kNote, right - w - Px(16.0f) - MeasureText(kNote, count).x, cy, ink::kWarmQuiet, count);
++      y += Px(20.0f) + Px(14.0f);
++      std::string done = source_applying_.valid() ? std::string("\xE2\x80\xA6") : source_applied_note_;
++      if (done.empty()) done = dlc_install_note_;
++      if (!done.empty()) {
++        LabelMid(kNote, left + Px(6.0f), y, ink::kGreen, Ellipsize(kNote, done, right - left - Px(12.0f)));
++        y += LineHeight(kNote);
++      }
++    }
++#else
+     LabelMid(kNote, right - Px(6.0f) - MeasureText(kNote, t_.gx_dlc_grouped).x, cy, ink::kWarmQuiet, t_.gx_dlc_grouped);
+     y += LineHeight(kLabel) + Px(14.0f);
++#endif
+   }
+   // The extracted copies' card at the foot, while there are copies (or one being deleted, or what was freed).
+   const size_t copy_count = dlc_library_ ? dlc_library_->Copies() : 0;
+@@ -579,7 +673,35 @@ void App::OfficialDlcBoard(const ImRect& window) {
+       std::replace(file.begin(), file.end(), '/', '\\');
+       py += PanelFact(inner, py, t_.gx_dlc_file, file, true);
+     } else if (!p.library && dlc_installed_ && p.index < dlc_installed_->size()) {
+-      py += PanelFact(inner, py, t_.gx_dlc_file, (*dlc_installed_)[p.index].folder, true);
++      const std::string& folder = (*dlc_installed_)[p.index].folder;
++      py += PanelFact(inner, py, t_.gx_dlc_file, folder, true);
++#ifdef GAME_PS4_TITLE_ID
++      // An installed add-on (never the songs folder's, the player's own files): Remove, pressed twice (or X twice).
++      const bool confirming = dlc_confirm_ == folder;
++      PillSpec spec = SoftPill(PadButton::kX);
++      spec.look = confirming ? PillLook::kDangerSolid : PillLook::kDanger;
++      spec.icon = Icon::kTrash;
++      spec.has_key = false;
++      spec.height = 46.0f;
++      spec.font = 17.0f;
++      spec.pad = 22.0f;
++      py += Px(18.0f);
++      ImGui::PushItemFlag(ImGuiItemFlags_NoNav, true);
++      const bool pressed = PillButton("##dlc_remove", ImVec2(inner.Min.x, py), spec,
++                                      confirming ? t_.dlc_remove_confirm : t_.dlc_remove).pressed;
++      ImGui::PopItemFlag();
++      py += Px(46.0f);
++      if (pressed || (dlc_focus_kind_ == 3 && !popup && ButtonPressed(PadButton::kX))) {
++        if (confirming) {
++          RemoveDlc(exe_dir_, folder);
++          dlc_confirm_.clear();
++          ListDlc();
++          ReadDlcLibrary();
++        } else {
++          dlc_confirm_ = folder;
++        }
++      }
++#endif
+     }
+     py += Px(22.0f);
+     std::string note;
+@@ -671,6 +793,9 @@ void App::OfficialDlcBoard(const ImRect& window) {
+   }
+   if (relist) ListDlc();
+   if (dlc_free_confirm_) DlcFreeDialog();
++#ifdef GAME_PS4_TITLE_ID
++  if (dlc_sources_dialog_) DlcSourcesDialog();
++#endif
+ }
+ 
+ }  // namespace launcher
 diff --git a/page_dlc_install.cpp b/page_dlc_install.cpp
-index e28e9e3..e36d580 100644
+index e28e9e3..b184de5 100644
 --- a/page_dlc_install.cpp
 +++ b/page_dlc_install.cpp
 @@ -3,7 +3,11 @@
@@ -10643,21 +11014,6 @@ index e28e9e3..e36d580 100644
  }
  
  // "1,4 GB", or "350 MB" below a gigabyte.
-@@ -148,6 +156,14 @@ void App::DlcInstallPage(const ImRect& rect) {
-   bool busy = running || dlc_search_.valid();
-   ImGuiID choose_id = 0;
- 
-+  // Launcher next, a PlayStation 4 game: one DLC tab, with the Convert tab's songs at the left, the packages' install
-+  // above them (page_convert.cpp, ConvertColumn), the songs installed at the right.
-+#ifdef GAME_PS4_TITLE_ID
-+  ConvertColumn(ImRect(ImVec2(page_left + Px(56.0f), columns_top), ImVec2(page_left + Px(56.0f) + Px(356.0f), foot)),
-+                busy);
-+  choose_id = page_focus_;  // left from the list: back to Install .pkg
-+  if (false)
-+#endif
-   // Installing: the folder chosen (or dropped on the window) is searched, and what it holds installed.
-   {
-     const float x = page_left + Px(56.0f);
 diff --git a/page_install.cpp b/page_install.cpp
 index aba8d39..1d6a33a 100644
 --- a/page_install.cpp
@@ -10716,7 +11072,7 @@ index aba8d39..1d6a33a 100644
              detected = t_.detected_none;
              break;
 diff --git a/page_keyboard.cpp b/page_keyboard.cpp
-index 00514b5..e17b9e1 100644
+index 00514b5..281fd44 100644
 --- a/page_keyboard.cpp
 +++ b/page_keyboard.cpp
 @@ -498,7 +498,8 @@ float App::KeyRows(ImVec2 origin, float width) {
@@ -10767,6 +11123,22 @@ index 00514b5..e17b9e1 100644
  
    if (changed) {
      Changed();
+@@ -740,6 +745,15 @@ void App::KeyControlRows(std::vector<ControlRow>& rows) {
+   const bool sings = game::kHasMicrophones && Sings(kKeyboardKey);
+   const bool keyboard_guitar = !drums && !sings;
+   const bool gh3 = game::kHasGh3PadLayout && keyboard_guitar && o.gh3_keyboard;
++#ifdef GAME_PS4_TITLE_ID
++  // A PlayStation 4 game: the keyboard is player 1's; what player 1 plays (page_controls.cpp).
++  {
++    const size_t first = rows.size();
++    PlayerRows(1, rows);
++    if (rows.size() > first) rows[first].group = t_.controls_in_game;
++  }
++  if (false)
++#endif
+   // What it plays (the instrument, drums or the vocals); a drum kit's lanes.
+   if (game::kHasMicrophones || game::kHasDrums) {
+     std::vector<Part> parts = {kPartInstrument};
 diff --git a/page_mod_packs.cpp b/page_mod_packs.cpp
 index ba83256..c76bd40 100644
 --- a/page_mod_packs.cpp
@@ -13331,10 +13703,10 @@ index 013eec8..88ddbc5 100644
    Size EffectiveScale() const;
    // After the monitor changed: its window sizes, and a size it does not offer becomes 1280x720.
 diff --git a/shell.cpp b/shell.cpp
-index 9bea38c..3a94fb8 100644
+index 9bea38c..cfdd980 100644
 --- a/shell.cpp
 +++ b/shell.cpp
-@@ -29,11 +29,24 @@ constexpr const char* kDonateUrl = "https://ko-fi.com/elguslml";
+@@ -29,11 +29,31 @@ constexpr const char* kDonateUrl = "https://ko-fi.com/elguslml";
  // Achievements, Mods (opening on its first section with rows), Controls, Settings (opening on Display; Updates its
  // last category).
  // GHWoRRecomp 2026-12-10: Custom after Mods, the community's content, where the module has it.
@@ -13345,11 +13717,18 @@ index 9bea38c..3a94fb8 100644
 +constexpr Page kTabs[] = {Page::kPlay,          Page::kDlc,        Page::kCharacters,       Page::kConvert,
 +                          Page::kAchievements,  Page::kModsImport, Page::kCustomCharacters, Page::kControls,
 +                          Page::kDisplay};
++
++// A PlayStation 4 game's Trophies are a section of the top bar (board_shell.cpp); the others' Achievements are Home's.
++#ifdef GAME_PS4_TITLE_ID
++constexpr bool kTrophiesTab = true;
++#else
++constexpr bool kTrophiesTab = false;
++#endif
  
  // The Custom tab is the module's (module.h).
  bool HasPage(const Module& module, Page page) {
 +#ifdef GAME_PS4_TITLE_ID
-+  // A PlayStation 4 game: its Convert tab is part of the DLC tab (page_convert.cpp, ConvertColumn), and no Customize
++  // A PlayStation 4 game: its Convert tab is a section of the DLC tab (page_convert.cpp, ConvertBoard), and no Customize
 +  // tab (its only rows, the debug keys, are the Xbox recompilation's). Its Controls tab: each controller's layout and
 +  // whammy calibration, applied by the game (src/rb4/controller_remap.cpp), and the players' instruments. Its trophies
 +  // are on the Achievements tab, named Trophies (texts.cpp, ForPs4).
@@ -13361,28 +13740,16 @@ index 9bea38c..3a94fb8 100644
    if (page == Page::kDlc) return game::kHasDlcPage;
    if (IsCustomPage(page)) return module.HasPage(page);
    return true;
-@@ -41,7 +54,20 @@ bool HasPage(const Module& module, Page page) {
- 
+@@ -42,7 +62,7 @@ bool HasPage(const Module& module, Page page) {
  }  // namespace
  
-+// A PlayStation 4 game's pages not redrawn for GXNova yet: its DLC tab (the add-ons, their sources and the
-+// conversions), Controls (the players' instruments) and Characters, drawn as before (shell.cpp's header).
-+bool App::IsOlderPage(Page page) {
-+#ifdef GAME_PS4_TITLE_ID
-+  return IsDlcPage(page) || page == Page::kConvert || page == Page::kControls || page == Page::kControlsGlyphs ||
-+         page == Page::kCharacters;
-+#else
-+  (void)page;
-+  return false;
-+#endif
-+}
-+
  bool App::IsBoardPage(Page page) {
-+  if (IsOlderPage(page)) return false;
-   return page == Page::kPlay || page == Page::kAchievements || page == Page::kControls || IsSettingsPage(page) ||
+-  return page == Page::kPlay || page == Page::kAchievements || page == Page::kControls || IsSettingsPage(page) ||
++  return page == Page::kPlay || page == Page::kCharacters || page == Page::kAchievements || page == Page::kControls || IsSettingsPage(page) ||
           IsModsPage(page) ||
           (page >= Page::kProfiles && page < Page::kCount && !IsDlcPage(page)) ||
-@@ -69,6 +95,8 @@ Page App::TabOf(Page page) {
+          (IsDlcPage(page) && game::kDlcMode == game::DlcMode::kFolder);
+@@ -69,6 +89,8 @@ Page App::TabOf(Page page) {
      case Page::kModsCharacters:
      case Page::kModsInstruments:
        return Page::kModsImport;
@@ -13391,16 +13758,16 @@ index 9bea38c..3a94fb8 100644
      case Page::kCustomSongs:
        return Page::kCustomCharacters;
      case Page::kDlcImport:
-@@ -118,7 +146,7 @@ void App::NextTab(int step) {
+@@ -118,7 +140,7 @@ void App::NextTab(int step) {
      i = (i + count + step) % count;
      // The screens not redrawn yet open with --launcher_old_pages only; Achievements is Home's.
    } while (!HasPage(*module_, kTabs[i]) ||
 -           (!old_pages_ && (!IsBoardPage(kTabs[i]) || kTabs[i] == Page::kAchievements)));
-+           (!old_pages_ && ((!IsBoardPage(kTabs[i]) && !IsOlderPage(kTabs[i])) || kTabs[i] == Page::kAchievements)));
++           (!old_pages_ && (!IsBoardPage(kTabs[i]) || (kTabs[i] == Page::kAchievements && !kTrophiesTab))));
    Navigate(kTabs[i] == Page::kDisplay ? settings_last_ : kTabs[i], true);
  }
  
-@@ -305,8 +333,8 @@ void App::Header(const ImRect& rect) {
+@@ -305,8 +327,8 @@ void App::Header(const ImRect& rect) {
  
    // The tabs, in the window's middle (not left of the brand's block), between LB and RB; the profile's pages have no
    // bumpers (LB and RB change their sections there).
@@ -13411,7 +13778,7 @@ index 9bea38c..3a94fb8 100644
    static_assert(std::size(labels) == std::size(kTabs));
    constexpr Type kTab{Font::kDisplayMedium, 18, 0.02f};
    constexpr float kPill = 22.0f;
-@@ -568,6 +596,7 @@ std::vector<App::Hint> App::PageHints() const {
+@@ -568,6 +590,7 @@ std::vector<App::Hint> App::PageHints() const {
      case Page::kModsStage:
      case Page::kModsSound:
      case Page::kModsTools:
@@ -13419,34 +13786,63 @@ index 9bea38c..3a94fb8 100644
      case Page::kDisplay:
      case Page::kGraphics:
      case Page::kEffects:
-@@ -646,12 +675,21 @@ std::vector<App::Hint> App::PageHints() const {
+@@ -646,12 +669,31 @@ std::vector<App::Hint> App::PageHints() const {
          }
        }
        if (AnyRowEditing()) return {{HintKey::kArrows, t_.hint_change}, {HintKey::kA, t_.hint_done}};
 -      if (game::kHasMicrophones && microphone_selected_) {
 -        return {{HintKey::kA, t_.hint_change}, {HintKey::kX, t_.hint_clear}, {HintKey::kY, t_.tips},
+-                {HintKey::kB, t_.hint_back}};
 +      return {{HintKey::kA, t_.hint_select}, {HintKey::kX, t_.hint_clear}, {HintKey::kB, t_.hint_back}};
 +    case Page::kConvert:
 +      // Launcher next: a song to convert can be removed (X); the buttons and a song converted are pressed or read.
 +      if (convert_focus_kind_ == 1) {
 +        return {{HintKey::kX, t_.convert_remove}, {HintKey::kB, t_.hint_back}};
-+      }
+       }
+-      return {{HintKey::kA, t_.hint_reassign}, {HintKey::kX, t_.hint_clear}, {HintKey::kY, t_.tips},
+-              {HintKey::kB, t_.hint_back}};
 +      if (convert_focus_kind_ == 2) return {{HintKey::kB, t_.hint_back}};
 +      return {{HintKey::kA, t_.hint_select}, {HintKey::kB, t_.hint_back}};
 +    case Page::kCharacters:
 +      // Launcher next: a character's row switches it (A), removes it (X) or changes its gender (Y).
 +      if (characters_focus_kind_ == 1) {
-+        return {{HintKey::kA, t_.dlc_hint_toggle}, {HintKey::kX, t_.chars_remove}, {HintKey::kY, t_.chars_hint_gender},
-                 {HintKey::kB, t_.hint_back}};
-       }
--      return {{HintKey::kA, t_.hint_reassign}, {HintKey::kX, t_.hint_clear}, {HintKey::kY, t_.tips},
--              {HintKey::kB, t_.hint_back}};
-+      return {{HintKey::kA, t_.hint_select}, {HintKey::kB, t_.hint_back}};
++        return {{HintKey::kUpDown, t_.hint_navigate}, {HintKey::kA, t_.dlc_hint_toggle}, {HintKey::kX, t_.chars_remove},
++                {HintKey::kY, t_.chars_hint_gender}, {HintKey::kB, t_.hint_back}};
++      }
++      return {{HintKey::kUpDown, t_.hint_navigate}, {HintKey::kA, t_.hint_select}, {HintKey::kB, t_.hint_back}};
++#ifdef GAME_PS4_TITLE_ID
++    // A PlayStation 4 game's DLC sections (page_convert.cpp): Clone Hero's sources typed in place, the songs to convert.
++    case Page::kDlcImport:
++      return {{HintKey::kUpDown, t_.hint_navigate}, {HintKey::kA, t_.hint_select}, {HintKey::kB, t_.hint_back}};
++    case Page::kDlcCustom:
++      if (convert_focus_kind_ == 1) {
++        return {{HintKey::kUpDown, t_.hint_navigate}, {HintKey::kX, t_.convert_remove}, {HintKey::kB, t_.hint_back}};
++      }
++      return {{HintKey::kUpDown, t_.hint_navigate}, {HintKey::kA, t_.hint_select}, {HintKey::kB, t_.hint_back}};
++#endif
      case Page::kDlc: {
        // The folder mode's page has "More info" (Y); the extracting mode's, its installed rows only.
        constexpr bool folder = game::kDlcMode == game::DlcMode::kFolder;
+@@ -663,9 +705,17 @@ std::vector<App::Hint> App::PageHints() const {
+                     {HintKey::kX, dlc_focus_all_on_ ? t_.dlc_hint_all_off : t_.dlc_hint_all_on},
+                     {HintKey::kY, t_.more_info}, {HintKey::kB, t_.hint_back}};
+           case 2:
++            return {{HintKey::kUpDown, t_.hint_navigate}, {HintKey::kA, t_.hint_change}, {HintKey::kY, t_.more_info},
++                    {HintKey::kB, t_.hint_back}};
+           case 3:
++#ifdef GAME_PS4_TITLE_ID
++            // An installed add-on: X removes it (twice).
++            return {{HintKey::kUpDown, t_.hint_navigate}, {HintKey::kA, t_.hint_change}, {HintKey::kX, t_.dlc_remove},
++                    {HintKey::kY, t_.more_info}, {HintKey::kB, t_.hint_back}};
++#else
+             return {{HintKey::kUpDown, t_.hint_navigate}, {HintKey::kA, t_.hint_change}, {HintKey::kY, t_.more_info},
+                     {HintKey::kB, t_.hint_back}};
++#endif
+           default:
+             return {{HintKey::kUpDown, t_.hint_navigate}, {HintKey::kA, t_.hint_select}, {HintKey::kY, t_.more_info},
+                     {HintKey::kB, t_.hint_back}};
 diff --git a/texts.cpp b/texts.cpp
-index df25801..21081f6 100644
+index df25801..2020620 100644
 --- a/texts.cpp
 +++ b/texts.cpp
 @@ -2,10 +2,19 @@
@@ -14117,7 +14513,7 @@ index df25801..21081f6 100644
  }
  
  uint32_t TextsLanguage(uint32_t chosen) {
-@@ -5782,11 +5976,170 @@ const char* LauncherLanguageName(uint32_t id) {
+@@ -5782,11 +5976,181 @@ const char* LauncherLanguageName(uint32_t id) {
    return "English";
  }
  
@@ -14267,6 +14663,17 @@ index df25801..21081f6 100644
 +  t.dlc_empty_text = "Choose the folder with your custom songs to start.";
 +  t.dlc_library_found = "%d add-ons, %d for this game";
 +  t.dlc_foreign_unused = "Not an add-on of this game: it adds nothing here.";
++  // GXNova's DLC board (page_dlc_board.cpp): its first section is the add-ons.
++  t.gx_dlc_official = "Add-ons";
++  t.gx_dlc_official_intro =
++      "Your add-ons and custom songs. The game reads them from your songs folder, without copying anything.";
++  t.gx_dlc_package = "Add-on";
++  t.gx_dlc_package_game = "Add-on's game";
++  t.gx_dlc_group_text = "%d of %d add-ons on. X turns them all on or off; A shows or hides them.";
++  t.gx_dlc_other_note = "Add-ons of another game come switched off and say \xC2\xAB%s\xC2\xBB. You can turn them on, but they may not work.";
++  t.gx_dlc_folder_foot = "The folder is read with its subfolders: add-on folders (sce_sys\\param.sfo) and custom songs.";
++  t.gx_dlc_more_folder = "More about your songs folder";
++  t.gx_dlc_copies_text = "%d add-ons copied by an earlier launcher take %s.";
 +  return t;
 +}
 +#endif
@@ -14288,7 +14695,7 @@ index df25801..21081f6 100644
    switch (language) {
      case 3:
        return kGermanComplete;
-@@ -5797,7 +6150,7 @@ const Texts& TextsFor(uint32_t language) {
+@@ -5797,7 +6161,7 @@ const Texts& TextsFor(uint32_t language) {
      case 6:
        return kItalianComplete;
      default:
@@ -14298,7 +14705,7 @@ index df25801..21081f6 100644
  }
  
 diff --git a/texts.h b/texts.h
-index c8d33fb..5c553d9 100644
+index c8d33fb..3f69727 100644
 --- a/texts.h
 +++ b/texts.h
 @@ -286,6 +286,22 @@ struct Texts {
@@ -14369,7 +14776,7 @@ index c8d33fb..5c553d9 100644
    const char* part;  // a controller's row: what it plays
    const char* part_instrument;  // game.cpp's word first
    const char* part_vocals;  // game.cpp's word first
-@@ -883,6 +930,118 @@ struct Texts {
+@@ -883,6 +930,142 @@ struct Texts {
    const char* mod_packs_broken_large;   // %s: the patch's file
    const char* mod_packs_broken_folder;
    const char* mod_packs_unavailable;
@@ -14466,6 +14873,30 @@ index c8d33fb..5c553d9 100644
 +  const char* chars_switch_gender = "Switch to %s";
 +  const char* chars_remove = "Remove";
 +  const char* chars_gender = "Gender";
++  // A PlayStation 4 game's DLC sections, Clone Hero and Convert (GXNova's board, page_convert.cpp).
++  const char* clone_hero_intro =
++      "Your Clone Hero songs, added to the game as they are: their audio is not converted. New songs are added each "
++      "time the launcher starts.";
++  const char* clone_hero_sources_empty_is = "Empty: Clone Hero";
++  const char* clone_hero_no_folders = "No folders in your Clone Hero folder yet.";
++  const char* convert_songs = "Songs to convert";
++  const char* convert_songs_one = "1 song";
++  const char* convert_songs_count = "%d songs";
++  const char* convert_artist = "Artist";
++  // The Mods tab's board (page_characters.cpp).
++  const char* chars_open_folder_short = "Open folder";
++  const char* chars_card_title = "Guitar Hero World Tour character mods";
++  const char* chars_count = "%s characters";
++  const char* chars_list_note = "A switches one on or off";
++  // The Controls board's rows of a PlayStation 4 game (page_controls.cpp, PlayerRows).
++  const char* controls_in_game = "In the game";
++  const char* controls_player_n = "Player %s";
++  const char* controls_player_desc =
++      "Which player this controller is in the game. Giving it a player another controller had moves that one to the "
++      "next free player.";
++  const char* controls_instrument_desc = "What player %s plays in the game: Vocals (a controller), Guitar or Drums.";
++  const char* controls_auto_strum_desc = "On, pressing a fret plays the note: no strumming needed.";
++  const char* controls_auto_strum_guitar = "Only for a player who plays Guitar.";
 +  // A PlayStation 4 game's DLC tab, its left column (page_convert.cpp, ConvertColumn).
 +  const char* dlc_add_title = "Add songs";
 +  const char* dlc_install_pkg = "Install .pkg";
@@ -14488,6 +14919,42 @@ index c8d33fb..5c553d9 100644
    // The names and intros of the module's sections (the rest of their texts: guitar_hero/gh_texts.h).
    const char* group_characters;
    const char* mods_intro_characters;
+diff --git a/ui/board.cpp b/ui/board.cpp
+index dd75914..b22216c 100644
+--- a/ui/board.cpp
++++ b/ui/board.cpp
+@@ -416,6 +416,17 @@ float PanelNote(const ImRect& area, float y, Icon icon, ImU32 icon_color, ImU32
+   return h;
+ }
+ 
++float PanelHeading(const ImRect& area, float y, std::string_view kicker, std::string_view title, std::string_view text) {
++  constexpr Type kKicker{Font::kMonoBold, 13, 0.16f};
++  constexpr Type kTitle{Font::kTitle, 32, -0.01f};
++  constexpr Type kText{Font::kUiRegular, 20};
++  DrawLabel(kKicker, ImVec2(area.Min.x, y), col::kAccent, Ellipsize(kKicker, Upper(kicker), area.GetWidth()));
++  y += LineHeight(kKicker) + Px(12.0f);
++  y += DrawParagraph(kTitle, ImVec2(area.Min.x, y), area.GetWidth(), 1.15f, col::kText, title) + Px(14.0f);
++  if (!text.empty()) y += DrawParagraph(kText, ImVec2(area.Min.x, y), area.GetWidth(), 1.45f, Hex(0xD8CEC8), text);
++  return y + Px(22.0f);
++}
++
+ float PanelFact(const ImRect& area, float y, std::string_view name, std::string_view value, bool path) {
+   constexpr Type kName{Font::kUiRegular, 18};
+   constexpr Type kValue{Font::kUiBold, 18};
+diff --git a/ui/board.h b/ui/board.h
+index 88558b7..54e690d 100644
+--- a/ui/board.h
++++ b/ui/board.h
+@@ -129,6 +129,9 @@ bool BoardField(const char* id, const ImRect& rect, std::string* value, size_t m
+ // `area` wide from `y`. Returns its height; draws only when `draw`.
+ float PanelNote(const ImRect& area, float y, Icon icon, ImU32 icon_color, ImU32 fill, ImU32 text_color,
+                 std::string_view text, bool draw = true);
++// A panel's heading from `y`: its kicker (the accent's capitals), its title (32 dp) and its text; where what follows
++// starts.
++float PanelHeading(const ImRect& area, float y, std::string_view kicker, std::string_view title, std::string_view text);
+ // A fact of a panel: its name at the left, its value at the right (ellipsized from its start when `path`), a hairline
+ // under it; the row's height (48 dp).
+ float PanelFact(const ImRect& area, float y, std::string_view name, std::string_view value, bool path = false);
 diff --git a/ui/gfx.h b/ui/gfx.h
 index cb4cdbe..4b2f9aa 100644
 --- a/ui/gfx.h

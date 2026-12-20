@@ -19,6 +19,8 @@
 #include "game.h"
 #include "launcher_log.h"
 #include "pages.h"
+#include "ui/backdrop.h"
+#include "ui/board.h"
 
 namespace launcher {
 
@@ -77,6 +79,24 @@ std::filesystem::path ConvertOutput(const std::filesystem::path& exe_dir, const 
   return library && !library->folder.empty() ? ConversionsFolder(library->folder) : std::filesystem::path();
 #endif
 }
+
+// GXNova's board (page_dlc_board.cpp's columns, dp): the page from 402 to the panel's left less 40; the panel 550 wide
+// 72 from the right; all from 150 to 90 above the bottom.
+constexpr float kBoardTop = 150.0f;
+constexpr float kBoardBottom = 90.0f;
+constexpr float kBoardListLeft = 402.0f;
+constexpr float kBoardPanelWidth = 550.0f;
+constexpr float kBoardMargin = 72.0f;
+constexpr float kBoardPanelGap = 40.0f;
+constexpr Type kBoardTitle{Font::kTitle, 44, -0.02f};
+constexpr Type kBoardIntro{Font::kUiRegular, 20};
+constexpr Type kBoardCaps{Font::kMono, 13, 0.16f};
+constexpr Type kBoardPath{Font::kMonoBold, 19};
+constexpr Type kBoardSub{Font::kUiRegular, 16};
+constexpr Type kBoardNote{Font::kUiRegular, 16};
+constexpr Type kBoardRow{Font::kUiSemiBold, 18};
+constexpr Type kBoardEmpty{Font::kUiRegular, 17};
+constexpr ImU32 kBoardRowText = Hex(0xE9E1DC);
 
 }  // namespace
 
@@ -621,397 +641,406 @@ void App::ConvertPage(const ImRect& rect) {
 // The DLC tab's left column (launcher next, option B): three cards, Packages (Install .pkg and the songs folder), Clone
 // Hero Songs (the library's folder and what it is doing) and Convert songs (Open shows its list at the right, in place
 // of the add-ons: ConvertPanel); under them, that Clone Hero songs need no converting.
-void App::ConvertColumn(const ImRect& area, bool dlc_busy) {
-  constexpr Type kSmall{Font::kRegular, 13};
-  constexpr Type kPath{Font::kSemiBold, 14};
-  constexpr Type kCard{Font::kSemiBold, 17};
-  const Conversion::Progress progress = conversion_.Get();
-  const bool running = progress.state == Conversion::State::kRunning;
-  std::vector<std::array<ImGuiID, 2>> ids;
-  ImGuiID first = 0;
-  convert_focus_kind_ = 0;
-
-  BeginScroll("##dlc_add", ImRect(area.Min, ImVec2(area.Max.x + Px(16.0f), area.Max.y)));
-  const ImVec2 origin = ImGui::GetCursorScreenPos();
+// A PlayStation 4 game's DLC > Clone Hero (GXNova's board, as the add-ons' section): the library's folder in a card
+// (Choose folder…, what its last reading or making did), its top folders a row each with the source their songs go
+// under (typed in place; empty: Clone Hero), the chosen row's panel at the right. A source is kept when its field is
+// left, and the library read again: that folder's songs are made again under it.
+void App::CloneHeroBoard(const ImRect& window) {
+  ImGuiContext& g = *GImGui;
   ImDrawList* draw = ImGui::GetWindowDrawList();
-  const float card_x = origin.x;
-  const float card_w = area.GetWidth();
-  const float x = card_x + Px(16.0f);
-  const float width = card_w - Px(32.0f);
-  float y = origin.y;
-  ButtonSpec small{ButtonKind::kGhost, Type{Font::kSemiBold, 13}, 30, 12, 8, Icon::kNone};
-  // A card: its title and a control at its right, its lines (drawn on the draw list's top channel), its background
-  // drawn under them once their height is known.
-  auto card = [&](const char* title, auto&& header_control, auto&& body) {
-    const float top = y;
-    draw->ChannelsSplit(2);
-    draw->ChannelsSetCurrent(1);
-    y += Px(14.0f);
-    DrawLabel(kCard, ImVec2(x, y + Px(4.0f)), col::kText, title);
-    header_control(top + Px(10.0f));
-    y += Px(34.0f);
-    body();
-    y += Px(10.0f);
-    draw->ChannelsSetCurrent(0);
-    FillRect(ImRect(ImVec2(card_x, top), ImVec2(card_x + card_w, y)), Fade(col::kFocus, 0.04f), 14.0f);
-    draw->ChannelsMerge();
-    y += Px(12.0f);
-  };
-  auto path_line = [&](const char* label, const std::filesystem::path& path, const char* id, bool has, auto&& choose) {
-    DrawLabel(kSmall, ImVec2(x, y), col::kTextDim, label);
-    y += LineHeight(kSmall) + Px(2.0f);
-    const char* change = has ? t_.dlc_change_folder : t_.dlc_choose_folder;
-    // Its words and its arrow (ui.cpp's Link), so it ends where the card's buttons do.
-    const float link_w = MeasureText(Type{Font::kSemiBold, 14.0f}, change).x + Px(4.0f) + Px(14.0f * 0.95f);
-    const std::string text = has ? Utf8Of(path) : std::string("\xE2\x80\x94");
-    DrawLabel(kPath, ImVec2(x, y), has ? col::kText : col::kTextDim, FitPath(kPath, text, width - link_w - Px(16.0f)));
-    if (Link(id, ImVec2(x + width - link_w, y + Px(1.0f)), change, 14.0f)) choose();
-    ids.push_back({ImGui::GetItemID(), ImGui::GetItemID()});
-    y += LineHeight(kPath) + Px(6.0f);
-  };
-  auto note_line = [&](const std::string& note) {
-    if (!note.empty()) y += DrawParagraph(kSmall, ImVec2(x, y), width, 1.4f, col::kTextMuted, note) + Px(4.0f);
-  };
-
-  // Packages: Install .pkg, what the install is doing or did, and the songs folder read where it is.
-  card(
-      t_.dlc_card_packages,
-      [&](float top) {
-        const float bw = ButtonWidth(small, t_.dlc_install_pkg);
-        if (Button("##dlc_install_pkg", ImVec2(x + width - bw, top), small, t_.dlc_install_pkg, !dlc_busy)) {
-          BrowseDlcPackages();
-        }
-        first = ImGui::GetItemID();
-        ids.push_back({first, first});
-      },
-      [&] {
-        const DlcInstall::Progress install = dlc_install_.Get();
-        std::string state;
-        if (install.state == DlcInstall::State::kRunning) {
-          const int percent = install.total ? int(install.done * 100 / install.total) : 0;
-          char text[512];
-          std::snprintf(text, sizeof(text), t_.dlc_pkg_installing, int(install.index + 1), int(install.count),
-                        install.current.c_str(), percent);
-          state = text;
-        } else if (dlc_search_.valid()) {
-          state = t_.dlc_pkg_reading;
-        } else {
-          state = dlc_install_note_;
-        }
-        note_line(state);
-        if (install.state == DlcInstall::State::kRunning && install.total) {
-          Progress(ImRect(ImVec2(x, y), ImVec2(x + width, y + Px(6.0f))),
-                   float(double(install.done) / double(install.total)), col::kChip, col::kAccent);
-          y += Px(14.0f);
-        }
-        const bool has = dlc_library_ && !dlc_library_->folder.empty();
-        path_line(t_.dlc_library_title, has ? dlc_library_->folder : std::filesystem::path(), "##dlc_choose", has,
-                  [&] { BrowseDlc(); });
-      });
-
-  // Clone Hero Songs: Sources (each top folder's source, at the right), the library's folder, what it is doing.
-  card(
-      t_.clone_hero_title,
-      [&](float top) {
-        const char* label = dlc_sources_open_ ? t_.convert_close : t_.clone_hero_sources;
-        const float bw = ButtonWidth(small, label);
-        if (Button("##clone_hero_sources", ImVec2(x + width - bw, top), small, label)) {
-          dlc_sources_open_ = !dlc_sources_open_;
-          dlc_convert_open_ = false;
-          if (dlc_sources_open_) {
-            clone_hero_folders_ = CloneHeroTopFolders(exe_dir_);
-            clone_hero_sources_ = CloneHeroSources(exe_dir_);
-          }
-        }
-        ids.push_back({ImGui::GetItemID(), ImGui::GetItemID()});
-        sources_card_id_ = ImGui::GetItemID();
-      },
-      [&] {
-        const bool has = !clone_hero_folder_.empty();
-        path_line(t_.clone_hero_folder, clone_hero_folder_, "##clone_hero_choose", has, [&] { BrowseCloneHero(); });
-        const Conversion::Progress making = clone_hero_conversion_.Get();
-        std::string note = has ? clone_hero_note_ : std::string(t_.clone_hero_none);
-        if (making.state == Conversion::State::kRunning) {
-          size_t at = 0;
-          while (at < making.songs.size() && making.songs[at].state != Conversion::SongState::kWaiting &&
-                 making.songs[at].state != Conversion::SongState::kBuilding) {
-            ++at;
-          }
-          const std::string name = at < making.songs.size() ? making.songs[at].source.Label() : std::string();
-          char text[512];
-          std::snprintf(text, sizeof(text), t_.clone_hero_making, int(std::min(at + 1, making.songs.size())),
-                        int(making.songs.size()), name.c_str());
-          note = text;
-        }
-        note_line(note);
-      });
-
-  // Convert songs: Open (or Close) its list at the right; a line of what it holds or is doing.
-  card(
-      t_.dlc_card_convert,
-      [&](float top) {
-        const char* label = dlc_convert_open_ ? t_.convert_close : t_.convert_open;
-        const float bw = ButtonWidth(small, label);
-        if (Button("##convert_open", ImVec2(x + width - bw, top), small, label)) {
-          dlc_convert_open_ = !dlc_convert_open_;
-          dlc_sources_open_ = false;
-          if (dlc_convert_open_ && convert_panel_first_) RequestFocus(convert_panel_first_);
-        }
-        ids.push_back({ImGui::GetItemID(), ImGui::GetItemID()});
-        convert_card_id_ = ImGui::GetItemID();
-      },
-      [&] {
-        std::string line = t_.convert_card_line;
-        if (running) {
-          line = Format(t_.convert_card_running, int(progress.songs.size()));
-        } else if (!convert_list_.empty()) {
-          line = Format(t_.convert_card_count, int(convert_list_.size()));
-        }
-        note_line(line);
-      });
-
-  // Under the cards: Clone Hero songs need no converting.
-  y += Px(4.0f);
-  y += DrawParagraph(kSmall, ImVec2(card_x, y), card_w, 1.45f, col::kTextDim, t_.dlc_clone_hero_note) + Px(8.0f);
-
-  ImGui::SetCursorScreenPos(origin);
-  ImGui::Dummy(ImVec2(card_w, y - origin.y + Px(8.0f)));
-  ColumnNav(ids);
-  // Right from the column: the convert list while it is open, else the add-ons (ImGui would not reach their rows).
-  ImGuiContext& g = *GImGui;
-  const ImGuiID right_target = dlc_convert_open_   ? convert_panel_first_
-                               : dlc_sources_open_ ? sources_panel_first_
-                                                   : dlc_list_entry_;
-  if (right_target && g.NavMoveSubmitted && g.NavMoveDir == ImGuiDir_Right &&
-      std::any_of(ids.begin(), ids.end(), [&](const auto& id) { return id[0] == g.NavId || id[1] == g.NavId; })) {
-    RequestFocus(right_target);
-    ImGui::NavMoveRequestCancel();
+  const float top = window.Min.y + Px(kBoardTop);
+  const float bottom = window.Max.y - Px(kBoardBottom);
+  const float left = window.Min.x + Px(kBoardListLeft);
+  const ImRect panel(ImVec2(window.Max.x - Px(kBoardMargin + kBoardPanelWidth), top),
+                     ImVec2(window.Max.x - Px(kBoardMargin), bottom));
+  const float right = panel.Min.x - Px(kBoardPanelGap);
+  const bool has = !clone_hero_folder_.empty();
+  const std::string folder_text = has ? Utf8Of(clone_hero_folder_) : std::string();
+  // The top folders and their sources: read again when the library's folder changes.
+  if (clone_hero_sources_for_ != folder_text) {
+    clone_hero_folders_ = has ? CloneHeroTopFolders(exe_dir_) : std::vector<std::string>();
+    clone_hero_sources_ = CloneHeroSources(exe_dir_);
+    clone_hero_sources_for_ = folder_text;
   }
-  EndScroll();
-  page_focus_ = first;
-}
-
-// The Clone Hero Songs card's Sources, at the right of the DLC tab while open: a row for each of the library's top
-// folders, its name and the source typed for it (empty: Clone Hero). Leaving a field changed keeps it and reads the
-// library again: that folder's songs are made again under their new source.
-void App::CloneHeroSourcesPanel(const ImRect& area) {
-  constexpr Type kHeading{Font::kDisplayMedium, 26, 0.015f};
-  constexpr Type kSmall{Font::kRegular, 13};
-  constexpr Type kName{Font::kSemiBold, 15};
-  std::vector<std::array<ImGuiID, 2>> ids;
-  const float x = area.Min.x;
-  const float width = area.GetWidth();
-  DrawLabel(kHeading, ImVec2(x, area.Min.y), col::kText, t_.clone_hero_sources);
-  const float back_w = MeasureText(Type{Font::kSemiBold, 14.0f}, t_.dlc_back_to_list).x + Px(4.0f) + Px(14.0f * 0.95f);
-  if (Link("##sources_back", ImVec2(area.Max.x - back_w, area.Min.y + Px(8.0f)), t_.dlc_back_to_list, 14.0f)) {
-    dlc_sources_open_ = false;
-    if (sources_card_id_) RequestFocus(sources_card_id_);
+  const Conversion::Progress making = clone_hero_conversion_.Get();
+  const bool running = making.state == Conversion::State::kRunning;
+  const bool reading = clone_hero_scan_.valid();
+  std::string state = has ? clone_hero_note_ : std::string(t_.gx_dlc_no_folder);
+  if (reading) state = t_.clone_hero_reading;
+  if (running) {
+    size_t at = 0;
+    while (at < making.songs.size() && making.songs[at].state != Conversion::SongState::kWaiting &&
+           making.songs[at].state != Conversion::SongState::kBuilding) {
+      ++at;
+    }
+    const std::string name = at < making.songs.size() ? making.songs[at].source.Label() : std::string();
+    char text[512];
+    std::snprintf(text, sizeof(text), t_.clone_hero_making, int(std::min(at + 1, making.songs.size())),
+                  int(making.songs.size()), name.c_str());
+    state = text;
   }
-  const ImGuiID back_id = ImGui::GetItemID();
-  float top = area.Min.y + LineHeight(kHeading) + Px(6.0f);
-  top += DrawParagraph(kSmall, ImVec2(x, top), width, 1.4f, col::kTextMuted,
-                       clone_hero_folder_.empty() ? t_.clone_hero_sources_empty : t_.clone_hero_sources_intro) +
-         Px(10.0f);
-  FillRect(ImRect(ImVec2(x, top), ImVec2(area.Max.x, top + Snap(Px(1.0f)))), col::kHairline);
+  std::string& chosen = ps4_board_chosen_;
+  ImGuiID chosen_id = 0;
+  auto choose = [&](const std::string& key, bool hovered, ImGuiID id) {
+    if ((g.NavId == id && g.NavCursorVisible) || hovered) chosen = key;
+    if (chosen == key) chosen_id = id;
+  };
 
-  BeginScroll("##sources_panel", ImRect(ImVec2(x, top + Px(8.0f)), ImVec2(area.Max.x + Px(16.0f), area.Max.y)));
-  const ImVec2 origin = ImGui::GetCursorScreenPos();
-  float y = origin.y;
-  const float field_w = std::min(Px(260.0f), width * 0.5f);
+  // --- The title and its line ---
+  DrawLabel(kBoardTitle, ImVec2(left, top), col::kText, t_.clone_hero_title, Px(44.0f * 1.1f));
+  float y = top + Px(44.0f * 1.1f + 8.0f);
+  y += DrawParagraph(kBoardIntro, ImVec2(left, y), right - left, 1.4f, ink::kWarmQuiet, t_.clone_hero_intro);
+
+  // --- The library's card ---
+  std::vector<std::array<ImGuiID, 2>> nav;
+  const ImRect card(ImVec2(left, y + Px(22.0f)), ImVec2(right, y + Px(22.0f + 114.0f)));
+  {
+    FillRect(card, Hex(0xFFFFFF, 9), 18.0f);
+    StrokeRect(card, Hex(0xFFFFFF, 22), 18.0f);
+    const float cy = card.GetCenter().y;
+    const ImRect tile(ImVec2(card.Min.x + Px(24.0f), cy - Px(26.0f)), ImVec2(card.Min.x + Px(76.0f), cy + Px(26.0f)));
+    FillRect(tile, Fade(col::kAccent, 0.16f), 12.0f);
+    if (running || reading) {
+      const ImVec2 c = tile.GetCenter();
+      const float start = float(ImGui::GetTime()) * 5.0f;
+      draw->PathArcTo(c, Px(11.0f), start, start + 4.7f, 32);
+      draw->PathStroke(col::kAccent, ImDrawFlags_None, Px(2.4f));
+    } else {
+      DrawIcon(Icon::kFolder, ImVec2(tile.GetCenter().x - Px(13.0f), tile.GetCenter().y - Px(13.0f)), 26.0f,
+               col::kAccent, 1.9f);
+    }
+    PillSpec spec = SoftPill(PadButton::kA);
+    spec.has_key = false;
+    spec.icon = Icon::kFolder;
+    spec.height = 48.0f;
+    spec.font = 18.0f;
+    spec.pad = 22.0f;
+    const char* label = has ? t_.dlc_change_folder : t_.dlc_choose_folder;
+    const ImVec2 pos(card.Max.x - Px(22.0f) - PillWidth(spec, label), cy - Px(24.0f));
+    const ItemState pill = PillButton("##clone_hero_choose", pos, spec, label);
+    const ImGuiID pill_id = ImGui::GetItemID();
+    nav.push_back({pill_id, pill_id});
+    if (pill.pressed) BrowseCloneHero();
+    choose("f", pill.hovered, pill_id);
+    page_focus_ = pill_id;
+    const float tx = tile.Max.x + Px(20.0f);
+    const float tw = pos.x - Px(24.0f) - tx;
+    LabelMid(kBoardCaps, tx, card.Min.y + Px(30.0f), ink::kWarmNote, Upper(t_.clone_hero_folder));
+    LabelMid(kBoardPath, tx, card.Min.y + Px(56.0f), has ? col::kText : ink::kWarmQuiet,
+             FitPath(kBoardPath, has ? folder_text : std::string(t_.gx_dlc_no_folder), tw));
+    const float sub_cy = card.Min.y + Px(84.0f);
+    draw->AddCircleFilled(ImVec2(tx + Px(4.0f), sub_cy), Px(4.0f), running || reading ? col::kAccent : has ? ink::kGreen : ink::kWarmOff, 16);
+    LabelMid(kBoardSub, tx + Px(16.0f), sub_cy, ink::kWarmQuiet, Ellipsize(kBoardSub, state, tw - Px(16.0f)));
+  }
+
+  // --- The top folders' sources ---
+  y = card.Max.y + Px(30.0f);
+  {
+    const float cy = y + LineHeight(kBoardCaps) * 0.5f;
+    LabelMid(kBoardCaps, left + Px(6.0f), cy, ink::kWarmNote, Upper(t_.clone_hero_sources));
+    LabelMid(kBoardNote, right - Px(6.0f) - MeasureText(kBoardNote, t_.clone_hero_sources_empty_is).x, cy,
+             ink::kWarmQuiet, t_.clone_hero_sources_empty_is);
+    y += LineHeight(kBoardCaps) + Px(14.0f);
+  }
+  const ImRect area(ImVec2(left, y), ImVec2(right + Px(16.0f), bottom));
   bool changed = false;
-  for (const std::string& folder : clone_hero_folders_) {
-    ImGui::PushID(folder.c_str());
-    const ImRect row(ImVec2(x, y), ImVec2(x + width, y + Px(48.0f)));
-    DrawLabel(kName, ImVec2(x, row.GetCenter().y - LineHeight(kName) * 0.5f), col::kText,
-              Ellipsize(kName, folder, width - field_w - Px(16.0f)));
-    std::string& value = clone_hero_sources_[folder];
-    TextField("##source", ImRect(ImVec2(row.Max.x - field_w, row.Min.y + Px(4.0f)), ImVec2(row.Max.x, row.Max.y - Px(4.0f))),
-              &value, 40, "Clone Hero");
-    if (ImGui::IsItemDeactivatedAfterEdit()) changed = true;
-    ids.push_back({ImGui::GetItemID(), ImGui::GetItemID()});
-    FillRect(ImRect(ImVec2(row.Min.x, row.Max.y - Snap(Px(1.0f))), row.Max), col::kHairline);
-    ImGui::PopID();
-    y = row.Max.y;
+  if (clone_hero_folders_.empty()) {
+    const char* text = has ? t_.clone_hero_no_folders : t_.clone_hero_sources_empty;
+    LabelMid(kBoardEmpty, (left + right) * 0.5f - MeasureText(kBoardEmpty, text).x * 0.5f, area.GetCenter().y - Px(20.0f),
+             ink::kWarmOff, text);
+  } else {
+    BeginScroll("##clone_hero_sources", area);
+    const ImVec2 origin = ImGui::GetCursorScreenPos();
+    const float row_left = origin.x + Px(2.0f);
+    const float row_right = origin.x + (right - left) - Px(2.0f);
+    float ry = origin.y + Px(2.0f);
+    const float field_w = std::min(Px(320.0f), (row_right - row_left) * 0.5f);
+    for (const std::string& folder : clone_hero_folders_) {
+      ImGui::PushID(folder.c_str());
+      const ImRect r(ImVec2(row_left, ry), ImVec2(row_right, ry + Px(64.0f)));
+      const std::string key = "s" + folder;
+      const bool on = chosen == key;
+      FillRect(r, Hex(0xFFFFFF, on ? 16 : 8), 14.0f);
+      std::string& value = clone_hero_sources_[folder];
+      BoardField("##source", ImRect(ImVec2(r.Max.x - Px(10.0f) - field_w, r.Min.y + Px(8.0f)), ImVec2(r.Max.x - Px(10.0f), r.Max.y - Px(8.0f))),
+                 &value, 40, "Clone Hero");
+      if (ImGui::IsItemDeactivatedAfterEdit()) changed = true;
+      const ImGuiID id = ImGui::GetItemID();
+      nav.push_back({id, id});
+      choose(key, ImGui::IsMouseHoveringRect(r.Min, r.Max), id);
+      DrawIcon(Icon::kFolder, ImVec2(r.Min.x + Px(18.0f), r.GetCenter().y - Px(10.0f)), 20.0f, ink::kWarmQuiet, 1.8f);
+      LabelMid(kBoardRow, r.Min.x + Px(52.0f), r.GetCenter().y, kBoardRowText,
+               Ellipsize(kBoardRow, folder, r.Max.x - Px(26.0f) - field_w - (r.Min.x + Px(52.0f))));
+      ImGui::PopID();
+      ry = r.Max.y + Px(6.0f);
+    }
+    ImGui::SetCursorScreenPos(origin);
+    ImGui::Dummy(ImVec2(row_right - origin.x, ry - origin.y + Px(40.0f)));
+    FadeScrollEnd(window, area);
+    EndScroll();
   }
-  ImGui::SetCursorScreenPos(origin);
-  ImGui::Dummy(ImVec2(width, y - origin.y + Px(8.0f)));
-  sources_panel_first_ = ids.empty() ? back_id : ids.front()[0];
-  ColumnNav(ids);
-  ImGuiContext& g = *GImGui;
-  if (g.NavMoveSubmitted && g.NavMoveDir == ImGuiDir_Left &&
-      std::any_of(ids.begin(), ids.end(), [&](const auto& id) { return id[0] == g.NavId; })) {
-    if (sources_card_id_) RequestFocus(sources_card_id_);
-    ImGui::NavMoveRequestCancel();
-  }
-  back_focus_ = sources_card_id_;
-  EndScroll();
+  ColumnNav(nav);
+  if (chosen_id) page_focus_ = chosen_id;
+  if (!chosen_id) chosen = "f";
   if (changed) {
     SaveCloneHeroSources(exe_dir_, clone_hero_sources_);
     Log("clone hero: the folders' sources changed: reading the library again");
     StartCloneHeroScan();
   }
+
+  // --- The panel: the library, or the chosen folder's source ---
+  DrawPanel(panel, 24.0f);
+  const ImRect inner(ImVec2(panel.Min.x + Px(36.0f), panel.Min.y + Px(36.0f)),
+                     ImVec2(panel.Max.x - Px(36.0f), panel.Max.y - Px(30.0f)));
+  float py = inner.Min.y;
+  if (chosen.size() > 1 && chosen[0] == 's') {
+    const std::string folder = chosen.substr(1);
+    const std::string& source = clone_hero_sources_[folder];
+    py = PanelHeading(inner, py, t_.clone_hero_sources, folder, t_.clone_hero_sources_intro);
+    py += PanelFact(inner, py, t_.dlc_change_sources_hint, source.empty() ? std::string("Clone Hero") : source);
+  } else {
+    py = PanelHeading(inner, py, t_.clone_hero_title, has ? std::string(t_.clone_hero_folder) : std::string(t_.gx_dlc_no_folder),
+                           t_.clone_hero_none);
+    if (has) py += PanelFact(inner, py, t_.gx_dlc_file, folder_text, true);
+    if (!clone_hero_note_.empty()) PanelNote(inner, py + Px(18.0f), Icon::kInfo, col::kAccent, Fade(col::kAccent, 0.1f), kBoardRowText, clone_hero_note_);
+  }
 }
 
-// The Convert songs card's list, at the right of the DLC tab while it is open: the source, the two ways to add songs,
-// the songs and their states, Convert (or Stop), what happened, Clear; Back to your add-ons closes it.
-void App::ConvertPanel(const ImRect& area) {
-  constexpr Type kHeading{Font::kDisplayMedium, 26, 0.015f};
-  constexpr Type kSmall{Font::kRegular, 13};
-  constexpr Type kPath{Font::kSemiBold, 15};
-  constexpr Type kName{Font::kSemiBold, 15};
+// A PlayStation 4 game's DLC > Convert: the source the songs go under and the two ways to add songs (a folder searched
+// for songs, files) in a card, the songs a row each (X takes one out before converting), Convert (or Stop) at the foot
+// with what happened, and the chosen song's panel. Rock Band 3 packages (.rb3con), or a song wanted fully converted,
+// made into a Rock Band 4 add-on by ForgeTool (convert.h).
+void App::ConvertBoard(const ImRect& window) {
+  ImGuiContext& g = *GImGui;
+  const float top = window.Min.y + Px(kBoardTop);
+  const float bottom = window.Max.y - Px(kBoardBottom);
+  const float left = window.Min.x + Px(kBoardListLeft);
+  const ImRect panel(ImVec2(window.Max.x - Px(kBoardMargin + kBoardPanelWidth), top),
+                     ImVec2(window.Max.x - Px(kBoardMargin), bottom));
+  const float right = panel.Min.x - Px(kBoardPanelGap);
   const Conversion::Progress progress = conversion_.Get();
   const bool running = progress.state == Conversion::State::kRunning;
   const bool ended = progress.state == Conversion::State::kDone || progress.state == Conversion::State::kCancelled;
   const bool scanning = convert_scan_.valid();
   const std::filesystem::path onyx = OnyxProgram(exe_dir_);
-  std::vector<std::array<ImGuiID, 2>> ids;
+  const bool popup = ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId) || confirm_.open || info_.open ||
+                     text_sheet_.open || game_running_;
+  convert_focus_kind_ = 0;
+  std::string& chosen = ps4_board_chosen_;
+  ImGuiID chosen_id = 0;
+  auto choose = [&](const std::string& key, bool hovered, ImGuiID id) {
+    if ((g.NavId == id && g.NavCursorVisible) || hovered) chosen = key;
+    if (chosen == key) chosen_id = id;
+  };
 
-  const float x = area.Min.x;
-  const float width = area.GetWidth();
-  DrawLabel(kHeading, ImVec2(x, area.Min.y), col::kText, t_.dlc_card_convert);
-  const float back_w = MeasureText(Type{Font::kSemiBold, 14.0f}, t_.dlc_back_to_list).x;
-  if (Link("##convert_back", ImVec2(area.Max.x - back_w, area.Min.y + Px(8.0f)), t_.dlc_back_to_list, 14.0f)) {
-    dlc_convert_open_ = false;
-    if (convert_card_id_) RequestFocus(convert_card_id_);
-  }
-  const ImGuiID back_id = ImGui::GetItemID();
-  const float top = area.Min.y + LineHeight(kHeading) + Px(18.0f);
-  FillRect(ImRect(ImVec2(x, top), ImVec2(area.Max.x, top + Snap(Px(1.0f)))), col::kHairline);
+  // --- The title and its line ---
+  DrawLabel(kBoardTitle, ImVec2(left, top), col::kText, t_.dlc_card_convert, Px(44.0f * 1.1f));
+  float y = top + Px(44.0f * 1.1f + 8.0f);
+  y += DrawParagraph(kBoardIntro, ImVec2(left, y), right - left, 1.4f, ink::kWarmQuiet, t_.convert_card_line);
 
-  BeginScroll("##convert_panel", ImRect(ImVec2(x, top + Px(14.0f)), ImVec2(area.Max.x + Px(16.0f), area.Max.y)));
-  const ImVec2 origin = ImGui::GetCursorScreenPos();
-  float y = origin.y;
-  // Songs to convert: the source, the two ways to add some.
-  if (onyx.empty()) {
-    y += DrawParagraph(kSmall, ImVec2(x, y), width, 1.45f, col::kTextSoft, t_.convert_no_onyx) + Px(10.0f);
+  // --- The card: the source, Add folder… and Add files… ---
+  std::vector<std::array<ImGuiID, 2>> nav;
+  const ImRect card(ImVec2(left, y + Px(22.0f)), ImVec2(right, y + Px(22.0f + 114.0f)));
+  {
+    FillRect(card, Hex(0xFFFFFF, 9), 18.0f);
+    StrokeRect(card, Hex(0xFFFFFF, 22), 18.0f);
+    PillSpec spec = SoftPill(PadButton::kA);
+    spec.has_key = false;
+    spec.icon = Icon::kPlus;
+    spec.height = 48.0f;
+    spec.font = 18.0f;
+    spec.pad = 22.0f;
+    const float files_w = PillWidth(spec, t_.convert_add_files);
+    const float folder_w = PillWidth(spec, t_.convert_add_folder);
+    const float pill_y = card.Max.y - Px(22.0f) - Px(48.0f);
+    const ImVec2 files_pos(card.Max.x - Px(22.0f) - files_w, pill_y);
+    const ImVec2 folder_pos(files_pos.x - Px(12.0f) - folder_w, pill_y);
+    const ItemState add_folder = PillButton("##convert_folder", folder_pos, spec, t_.convert_add_folder, !running);
+    const ImGuiID folder_id = ImGui::GetItemID();
+    if (add_folder.pressed) BrowseConvertFolder();
+    const ItemState add_files = PillButton("##convert_files", files_pos, spec, t_.convert_add_files, !running);
+    const ImGuiID files_id = ImGui::GetItemID();
+    if (add_files.pressed) BrowseConvertFiles();
+    // The source: typed in place (empty: each song's own).
+    const float fx = card.Min.x + Px(24.0f);
+    LabelMid(kBoardCaps, fx, card.Min.y + Px(30.0f), ink::kWarmNote, Upper(t_.convert_source));
+    const ImRect field(ImVec2(fx, pill_y), ImVec2(folder_pos.x - Px(20.0f), pill_y + Px(48.0f)));
+    ImGuiID field_id = 0;
+    if (running) {
+      LabelMid(kBoardRow, fx, field.GetCenter().y, kBoardRowText,
+               convert_source_.empty() ? std::string(t_.convert_source_hint) : convert_source_);
+    } else {
+      BoardField("##convert_source", field, &convert_source_, 40, t_.convert_source_hint);
+      field_id = ImGui::GetItemID();
+      choose("f", ImGui::IsMouseHoveringRect(field.Min, field.Max), field_id);
+    }
+    choose("f", add_folder.hovered, folder_id);
+    choose("f", add_files.hovered, files_id);
+    if (!running) nav.push_back({field_id, files_id});
+    page_focus_ = running ? 0 : folder_id;
   }
-  DrawLabel(kSmall, ImVec2(x, y), col::kTextDim, t_.convert_source);
-  y += LineHeight(kSmall) + Px(6.0f);
-  if (!running) {
-    TextField("##convert_source", ImRect(ImVec2(x, y), ImVec2(x + width, y + Px(40.0f))), &convert_source_, 40,
-              t_.convert_source_hint);
-    ids.push_back({ImGui::GetItemID(), ImGui::GetItemID()});
-  } else {
-    DrawLabel(kPath, ImVec2(x, y + Px(9.0f)), col::kText,
-              convert_source_.empty() ? std::string(t_.convert_source_hint) : convert_source_);
-  }
-  y += Px(40.0f) + Px(10.0f);
-  ButtonSpec add_spec{ButtonKind::kGhost, Type{Font::kSemiBold, 14}, 36, 14, 10, Icon::kPlus, 16, 2.2f};
-  const float folder_width = ButtonWidth(add_spec, t_.convert_add_folder);
-  if (Button("##convert_folder", ImVec2(x, y), add_spec, t_.convert_add_folder, !running)) BrowseConvertFolder();
-  const ImGuiID folder_id = ImGui::GetItemID();
-  if (Button("##convert_files", ImVec2(x + folder_width + Px(8.0f), y), add_spec, t_.convert_add_files, !running)) {
-    BrowseConvertFiles();
-  }
-  if (!running) ids.push_back({folder_id, ImGui::GetItemID()});
-  y += Px(36.0f) + Px(10.0f);
 
-  // The songs: a row each (44 dp), its name and its state; X (or its trash) removes one before converting.
+  // --- The songs ---
+  y = card.Max.y + Px(30.0f);
   const bool show_progress = progress.state != Conversion::State::kIdle;
   const size_t count = show_progress ? progress.songs.size() : convert_list_.size();
+  {
+    const float cy = y + LineHeight(kBoardCaps) * 0.5f;
+    LabelMid(kBoardCaps, left + Px(6.0f), cy, ink::kWarmNote, Upper(t_.convert_songs));
+    const std::string n = Format(count == 1 ? t_.convert_songs_one : t_.convert_songs_count, int(count));
+    LabelMid(kBoardNote, right - Px(6.0f) - MeasureText(kBoardNote, n).x, cy, ink::kWarmQuiet, n);
+    y += LineHeight(kBoardCaps) + Px(14.0f);
+  }
+  // The foot: Convert (or Stop), Clear once done, and what happened.
+  const float foot_h = Px(56.0f);
+  const ImRect area(ImVec2(left, y), ImVec2(right + Px(16.0f), bottom - foot_h - Px(18.0f)));
   size_t removed = SIZE_MAX;
-  for (size_t i = 0; i < count; ++i) {
-    const ConvertSource& source = show_progress ? progress.songs[i].source : convert_list_[i];
-    const Conversion::Song* song = show_progress ? &progress.songs[i] : nullptr;
-    ImRect row(ImVec2(x, y), ImVec2(x + width, y + Px(44.0f)));
-    ImGui::PushID(int(i));
-    ImGui::SetNextItemAllowOverlap();
-    ItemState state = Item("##song", row);
-    ids.push_back({ImGui::GetItemID(), ImGui::GetItemID()});
-    if (state.focused) {
-      FocusRow(row, 10.0f);
-      convert_focus_kind_ = show_progress ? 2 : 1;
-    } else {
-      FillRect(ImRect(ImVec2(row.Min.x, row.Max.y - Snap(Px(1.0f))), row.Max), col::kHairline);
-    }
-    float right = row.Max.x - Px(8.0f);
-    std::string line;
-    ImU32 color = col::kTextDim;
-    if (!song) {
-      ButtonSpec trash{ButtonKind::kDanger, Type{Font::kSemiBold, 13}, 28, 8, 6, Icon::kTrash, 14, 2.0f};
-      const float tw = ButtonWidth(trash, "");
-      ImGui::PushItemFlag(ImGuiItemFlags_NoNav, true);
-      const bool pressed = Button("##remove", ImVec2(right - tw, row.GetCenter().y - Px(14.0f)), trash, "");
-      ImGui::PopItemFlag();
-      if (pressed || (state.focused && ButtonPressed(PadButton::kX))) removed = i;
-      right -= tw + Px(8.0f);
-      line = source.con ? t_.convert_kind_con : source.sng ? t_.convert_kind_sng : t_.convert_kind_folder;
-    } else {
-      switch (song->state) {
-        case Conversion::SongState::kWaiting: line = t_.convert_waiting; break;
-        case Conversion::SongState::kImporting: line = t_.convert_importing; color = col::kTextMuted; break;
-        case Conversion::SongState::kBuilding: line = t_.convert_building; color = col::kTextMuted; break;
-        case Conversion::SongState::kDone: line = Format(t_.convert_done, song->output); color = col::kSuccess; break;
-        case Conversion::SongState::kFailed: line = Format(t_.convert_failed, song->error); color = col::kError; break;
-        case Conversion::SongState::kSkipped: line = t_.convert_skipped; break;
+  if (count == 0) {
+    const char* text = onyx.empty() ? t_.convert_no_onyx : scanning ? t_.convert_searching : t_.dlc_add_hint;
+    const float w = right - left - Px(80.0f);
+    const float h = DrawParagraph(kBoardEmpty, ImVec2(0, 0), w, 1.4f, 0, text, false);
+    DrawParagraph(kBoardEmpty, ImVec2(left + Px(40.0f), area.GetCenter().y - h * 0.5f), w, 1.4f,
+                  onyx.empty() ? ink::kRed : ink::kWarmOff, text);
+  } else {
+    BeginScroll("##convert_songs", area);
+    const ImVec2 origin = ImGui::GetCursorScreenPos();
+    const float row_left = origin.x + Px(2.0f);
+    const float row_right = origin.x + (right - left) - Px(2.0f);
+    float ry = origin.y + Px(2.0f);
+    for (size_t i = 0; i < count; ++i) {
+      const ConvertSource& source = show_progress ? progress.songs[i].source : convert_list_[i];
+      const Conversion::Song* song = show_progress ? &progress.songs[i] : nullptr;
+      const ImRect r(ImVec2(row_left, ry), ImVec2(row_right, ry + Px(64.0f)));
+      ImGui::PushID(int(i));
+      ImGui::SetNextItemAllowOverlap();
+      const ItemState state = Item("##song", r);
+      const ImGuiID id = ImGui::GetItemID();
+      nav.push_back({id, id});
+      const std::string key = "c" + std::to_string(i);
+      choose(key, state.hovered, id);
+      const bool on = chosen == key;
+      if (on && g.NavCursorVisible && g.NavId == id) {
+        FillRect(r, Fade(col::kAccent, 0.12f), 14.0f);
+        StrokeRect(r, col::kAccent, 14.0f, 2.0f);
+      } else {
+        FillRect(r, Hex(0xFFFFFF, on ? 16 : state.hovered ? 12 : 8), 14.0f);
       }
+      if (state.focused) convert_focus_kind_ = song ? 2 : 1;
+      float text_right = r.Max.x - Px(20.0f);
+      std::string line;
+      ImU32 color = ink::kWarmQuiet;
+      if (!song) {
+        // Its trash: the mouse's; X on the row does the same.
+        const ImRect trash(ImVec2(text_right - Px(36.0f), r.GetCenter().y - Px(18.0f)), ImVec2(text_right, r.GetCenter().y + Px(18.0f)));
+        ImGui::PushItemFlag(ImGuiItemFlags_NoNav, true);
+        const ItemState bin = Item("##remove", trash);
+        ImGui::PopItemFlag();
+        if (bin.hovered) FillRect(trash, Fade(ink::kRed, 0.16f), 10.0f);
+        DrawIcon(Icon::kTrash, ImVec2(trash.GetCenter().x - Px(9.0f), trash.GetCenter().y - Px(9.0f)), 18.0f,
+                 bin.hovered ? ink::kRed : ink::kWarmQuiet, 2.0f);
+        if (bin.pressed || (state.focused && !popup && ButtonPressed(PadButton::kX))) removed = i;
+        text_right = trash.Min.x - Px(12.0f);
+        line = source.con ? t_.convert_kind_con : source.sng ? t_.convert_kind_sng : t_.convert_kind_folder;
+      } else {
+        switch (song->state) {
+          case Conversion::SongState::kWaiting: line = t_.convert_waiting; break;
+          case Conversion::SongState::kImporting: line = t_.convert_importing; color = col::kAccent; break;
+          case Conversion::SongState::kBuilding: line = t_.convert_building; color = col::kAccent; break;
+          case Conversion::SongState::kDone: line = Format(t_.convert_done, song->output); color = ink::kGreen; break;
+          case Conversion::SongState::kFailed: line = Format(t_.convert_failed, song->error); color = ink::kRed; break;
+          case Conversion::SongState::kSkipped: line = t_.convert_skipped; break;
+        }
+      }
+      DrawIconSvg("note", "<path d='M9 18V5l11-2v13'/><circle cx='6' cy='18' r='3'/><circle cx='17' cy='16' r='3'/>",
+                  ImVec2(r.Min.x + Px(18.0f), r.GetCenter().y - Px(11.0f)), 22.0f, ink::kWarmQuiet, 1.75f);
+      const float tx = r.Min.x + Px(56.0f);
+      const float tw = std::max(Px(40.0f), text_right - tx);
+      const Type name_type{on ? Font::kUiBold : Font::kUiSemiBold, 18};
+      LabelMid(name_type, tx, r.GetCenter().y - Px(11.0f), on ? col::kText : kBoardRowText, Ellipsize(name_type, source.Label(), tw));
+      LabelMid(kBoardSub, tx, r.GetCenter().y + Px(13.0f), color, Ellipsize(kBoardSub, line, tw));
+      ImGui::PopID();
+      ry = r.Max.y + Px(6.0f);
     }
-    const float tx = row.Min.x + Px(10.0f);
-    const float tw = std::max(Px(40.0f), right - tx);
-    const float ty = row.GetCenter().y - (LineHeight(kName) + LineHeight(kSmall)) * 0.5f;
-    DrawLabel(kName, ImVec2(tx, ty), col::kText, Ellipsize(kName, source.Label(), tw));
-    DrawLabel(kSmall, ImVec2(tx, ty + LineHeight(kName)), color, Ellipsize(kSmall, line, tw));
-    ImGui::PopID();
-    y = row.Max.y;
+    ImGui::SetCursorScreenPos(origin);
+    ImGui::Dummy(ImVec2(row_right - origin.x, ry - origin.y + Px(40.0f)));
+    FadeScrollEnd(window, area);
+    EndScroll();
   }
-  if (count) y += Px(12.0f);
+  {
+    const float cy = bottom - foot_h * 0.5f;
+    float x = left;
+    if (running) {
+      PillSpec stop = MainPill(PadButton::kA, 52.0f, 18.0f);
+      stop.look = PillLook::kDanger;
+      stop.has_key = false;
+      if (PillButton("##convert_stop", ImVec2(x, cy - Px(26.0f)), stop, t_.convert_stop).pressed) conversion_.Cancel();
+      nav.push_back({ImGui::GetItemID(), ImGui::GetItemID()});
+      x += PillWidth(stop, t_.convert_stop) + Px(20.0f);
+    } else if (!convert_list_.empty() && !ended) {
+      const int waiting = int(convert_list_.size());
+      const std::string label = waiting == 1 ? std::string(t_.convert_start_one) : Format(t_.convert_start, waiting);
+      const bool can = !onyx.empty() && !scanning;
+      PillSpec go = MainPill(PadButton::kA, 52.0f, 18.0f);
+      go.has_key = false;
+      go.icon = Icon::kArrowRight;
+      if (PillButton("##convert_start", ImVec2(x, cy - Px(26.0f)), go, label, can).pressed) StartConversion();
+      if (can) nav.push_back({ImGui::GetItemID(), ImGui::GetItemID()});
+      x += PillWidth(go, label) + Px(20.0f);
+    } else if (ended) {
+      PillSpec clear = SoftPill(PadButton::kA);
+      clear.has_key = false;
+      clear.icon = Icon::kReset;
+      clear.height = 48.0f;
+      clear.font = 17.0f;
+      clear.pad = 22.0f;
+      if (PillButton("##convert_clear", ImVec2(x, cy - Px(24.0f)), clear, t_.convert_clear).pressed) {
+        conversion_.Reset();
+        convert_list_.clear();
+        convert_notice_.clear();
+      }
+      nav.push_back({ImGui::GetItemID(), ImGui::GetItemID()});
+      x += PillWidth(clear, t_.convert_clear) + Px(20.0f);
+    }
+    std::string notice = convert_notice_;
+    ImU32 notice_color = convert_notice_error_ ? ink::kRed : ink::kGreen;
+    if (scanning) {
+      notice = t_.convert_searching;
+      notice_color = ink::kWarmQuiet;
+    } else if (ended) {
+      int made = 0, failed = 0;
+      for (const Conversion::Song& song : progress.songs) {
+        made += song.state == Conversion::SongState::kDone;
+        failed += song.state == Conversion::SongState::kFailed;
+      }
+      notice = Format(t_.convert_summary, made, int(progress.songs.size()));
+      notice_color = failed ? ink::kYellow : ink::kGreen;
+    }
+    if (!notice.empty()) LabelMid(kBoardSub, x, cy, notice_color, Ellipsize(kBoardSub, notice, right - x));
+  }
+  ColumnNav(nav);
+  if (chosen_id) page_focus_ = chosen_id;
+  if (!chosen_id) chosen = "f";
 
-  // Convert (once there are songs), or Stop while it runs; then what happened, and Clear.
-  ButtonSpec main_spec{ButtonKind::kPrimary, Type{Font::kSemiBold, 15}, 42, 18, 10, Icon::kArrowRight, 16, 2.2f};
-  main_spec.icon_after = true;
-  if (running) {
-    ButtonSpec stop{ButtonKind::kDanger, Type{Font::kSemiBold, 15}, 42, 18, 10, Icon::kNone};
-    if (Button("##convert_stop", ImVec2(x, y), stop, t_.convert_stop)) conversion_.Cancel();
-    ids.push_back({ImGui::GetItemID(), ImGui::GetItemID()});
-    y += Px(42.0f) + Px(12.0f);
-  } else if (!convert_list_.empty() && !ended) {
-    const int waiting = int(convert_list_.size());
-    const std::string label = waiting == 1 ? std::string(t_.convert_start_one) : Format(t_.convert_start, waiting);
-    const bool can = !onyx.empty() && !scanning;
-    if (Button("##convert_start", ImVec2(x, y), main_spec, label, can)) StartConversion();
-    if (can) ids.push_back({ImGui::GetItemID(), ImGui::GetItemID()});
-    y += Px(42.0f) + Px(12.0f);
-  }
-  std::string notice = convert_notice_;
-  ImU32 notice_color = convert_notice_error_ ? col::kError : col::kSuccess;
-  if (scanning) {
-    notice = t_.convert_searching;
-    notice_color = col::kTextMuted;
-  } else if (ended) {
-    int made = 0, failed = 0;
-    for (const Conversion::Song& song : progress.songs) {
-      made += song.state == Conversion::SongState::kDone;
-      failed += song.state == Conversion::SongState::kFailed;
+  // --- The panel: the chosen song, or where the songs go ---
+  DrawPanel(panel, 24.0f);
+  const ImRect inner(ImVec2(panel.Min.x + Px(36.0f), panel.Min.y + Px(36.0f)),
+                     ImVec2(panel.Max.x - Px(36.0f), panel.Max.y - Px(30.0f)));
+  float py = inner.Min.y;
+  const size_t at = chosen.size() > 1 && chosen[0] == 'c' ? size_t(std::stoul(chosen.substr(1))) : SIZE_MAX;
+  if (at < count) {
+    const ConvertSource& source = show_progress ? progress.songs[at].source : convert_list_[at];
+    py = PanelHeading(inner, py, t_.dlc_card_convert, source.Label(),
+                           source.con ? t_.convert_kind_con : source.sng ? t_.convert_kind_sng : t_.convert_kind_folder);
+    if (!source.artist.empty()) py += PanelFact(inner, py, t_.convert_artist, source.artist);
+    py += PanelFact(inner, py, t_.convert_source, convert_source_.empty() ? std::string(t_.convert_source_hint) : convert_source_);
+    if (show_progress && progress.songs[at].state == Conversion::SongState::kFailed) {
+      PanelNote(inner, py + Px(18.0f), Icon::kAlert, ink::kRed, Fade(ink::kRed, 0.1f), kBoardRowText, progress.songs[at].error);
     }
-    notice = Format(t_.convert_summary, made, int(progress.songs.size()));
-    notice_color = failed ? col::kGlyphY : col::kSuccess;
-  } else if (count == 0 && notice.empty()) {
-    notice = t_.dlc_add_hint;
-    notice_color = col::kTextDim;
+  } else {
+    py = PanelHeading(inner, py, t_.dlc_card_convert, t_.convert_heading, t_.convert_text);
+    py += PanelFact(inner, py, t_.convert_output, Utf8Of(ConvertOutput(exe_dir_, dlc_library_)), true);
+    if (onyx.empty()) PanelNote(inner, py + Px(18.0f), Icon::kAlert, ink::kRed, Fade(ink::kRed, 0.1f), kBoardRowText, t_.convert_no_onyx);
   }
-  if (!notice.empty()) y += DrawParagraph(kSmall, ImVec2(x, y), width, 1.45f, notice_color, notice) + Px(10.0f);
-  if (!running && ended) {
-    if (Link("##convert_clear", ImVec2(x, y), t_.convert_clear, 15.0f)) {
-      conversion_.Reset();
-      convert_list_.clear();
-      convert_notice_.clear();
-    }
-    ids.push_back({ImGui::GetItemID(), ImGui::GetItemID()});
-    y += LineHeight(Type{Font::kSemiBold, 15.0f}) + Px(10.0f);
-  }
-  ImGui::SetCursorScreenPos(origin);
-  ImGui::Dummy(ImVec2(width, y - origin.y + Px(8.0f)));
-  convert_panel_first_ = ids.empty() ? back_id : ids.front()[0];
-  ColumnNav(ids);
-  // Left from the list: back to the card's Close; up from its first control: Back to your add-ons.
-  ImGuiContext& g = *GImGui;
-  if (g.NavMoveSubmitted && g.NavMoveDir == ImGuiDir_Left &&
-      std::any_of(ids.begin(), ids.end(), [&](const auto& id) { return id[0] == g.NavId || id[1] == g.NavId; })) {
-    if (convert_card_id_) RequestFocus(convert_card_id_);
-    ImGui::NavMoveRequestCancel();
-  }
-  back_focus_ = convert_card_id_;
-  EndScroll();
   if (removed != SIZE_MAX && removed < convert_list_.size()) {
     convert_list_.erase(convert_list_.begin() + ptrdiff_t(removed));
   }

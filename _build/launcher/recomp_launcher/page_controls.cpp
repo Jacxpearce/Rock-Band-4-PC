@@ -1432,6 +1432,33 @@ int ValueIndex(int choice, std::string_view value) {
   return -1;
 }
 
+// Each controller's player (1-4, 0 none), by its key: the one given to it here (player<N>_controller), else the first
+// player no controller was given and none connected before it has, as RB4.exe's pad library hands them out.
+std::vector<int> PlayersOf(const std::vector<std::string>& keys, const std::array<std::string, 4>& given) {
+  std::vector<int> player_of(keys.size(), 0);
+  std::array<bool, 4> taken{};
+  for (size_t i = 0; i < keys.size(); ++i) {
+    for (int n = 0; n < 4; ++n) {
+      if (!taken[size_t(n)] && !keys[i].empty() && given[size_t(n)] == keys[i]) {
+        player_of[i] = n + 1;
+        taken[size_t(n)] = true;
+        break;
+      }
+    }
+  }
+  for (size_t i = 0; i < keys.size(); ++i) {
+    if (player_of[i]) continue;
+    for (int n = 0; n < 4; ++n) {
+      if (!taken[size_t(n)] && given[size_t(n)].empty()) {
+        player_of[i] = n + 1;
+        taken[size_t(n)] = true;
+        break;
+      }
+    }
+  }
+  return player_of;
+}
+
 }  // namespace
 
 void App::ControlsPage(const ImRect& rect) {
@@ -1454,30 +1481,9 @@ void App::ControlsPage(const ImRect& rect) {
 
   // Each controller's player: the one given to it here (player<N>_controller, its PadKey), else the first player no
   // controller was given and none connected before it has, as RB4Native.exe's pad library hands them out.
-  std::vector<int> player_of(pads.size(), 0);
-  {
-    std::array<bool, 4> taken{};
-    for (size_t i = 0; i < pads.size(); ++i) {
-      const std::string& key = PadKey(pads[i].id);
-      for (int n = 0; n < 4; ++n) {
-        if (!taken[size_t(n)] && !key.empty() && o.player_controllers[size_t(n)] == key) {
-          player_of[i] = n + 1;
-          taken[size_t(n)] = true;
-          break;
-        }
-      }
-    }
-    for (size_t i = 0; i < pads.size(); ++i) {
-      if (player_of[i]) continue;
-      for (int n = 0; n < 4; ++n) {
-        if (!taken[size_t(n)] && o.player_controllers[size_t(n)].empty()) {
-          player_of[i] = n + 1;
-          taken[size_t(n)] = true;
-          break;
-        }
-      }
-    }
-  }
+  std::vector<std::string> pad_keys;
+  for (const Pad& p : pads) pad_keys.push_back(PadKey(p.id));
+  const std::vector<int> player_of = PlayersOf(pad_keys, o.player_controllers);
   auto instrument_of = [&](int player) {
     const int c = PlayerChoice(player, "instrument");
     return c < 0 ? -1 : o.choices[size_t(c)];
@@ -1845,6 +1851,57 @@ ControlSlot SlotOf(const Label& label) {
 
 }  // namespace
 
+#ifdef GAME_PS4_TITLE_ID
+// A PlayStation 4 game's rows of player `player` (1-4; game.h's rb4_player<N>_instrument and _auto_strum): what it plays
+// in the game, and auto strum while that is a guitar.
+void App::PlayerRows(int player, std::vector<ControlRow>& rows) {
+  Options& o = settings_.o;
+  const game::GameTexts& own = game::GameTextsFor(language_);
+  const int instrument = PlayerChoice(player, "instrument");
+  if (instrument >= 0) {
+    const game::Choice& choice = game::kChoices[size_t(instrument)];
+    ControlRow row;
+    row.kind = ControlRow::Kind::kChoice;
+    row.id = "instrument";
+    row.label = t_.controls_col_instrument;
+    row.desc = Format(t_.controls_instrument_desc, std::to_string(player));
+    for (size_t j = 0; j < choice.values.size(); ++j) {
+      const auto& labels = own.choice_values[size_t(instrument)];
+      row.values.push_back(j < labels.size() && labels[j] ? labels[j] : choice.values[j]);
+    }
+    row.index = o.choices[size_t(instrument)];
+    row.default_index = ValueIndex(instrument, choice.default_value);
+    row.apply = [this, instrument](int index) {
+      settings_.o.choices[size_t(instrument)] = index;
+      Changed();
+    };
+    rows.push_back(std::move(row));
+  }
+  const int strum = PlayerChoice(player, "auto_strum");
+  if (strum >= 0) {
+    const bool guitar = instrument >= 0 && o.choices[size_t(instrument)] == ValueIndex(instrument, "guitar");
+    const int on_value = std::max(0, ValueIndex(strum, "on"));
+    const int off_value = std::max(0, ValueIndex(strum, "off"));
+    ControlRow row;
+    row.kind = ControlRow::Kind::kChoice;
+    row.id = "auto_strum";
+    row.label = t_.controls_col_auto_strum;
+    row.desc = t_.controls_auto_strum_desc;
+    row.values = {t_.off, t_.on};
+    row.index = guitar && o.choices[size_t(strum)] == on_value ? 1 : 0;
+    row.default_index = 0;
+    row.wrap = false;
+    row.locked = !guitar;
+    if (!guitar) row.affects = t_.controls_auto_strum_guitar;
+    row.apply = [this, strum, on_value, off_value](int index) {
+      settings_.o.choices[size_t(strum)] = index ? on_value : off_value;
+      Changed();
+    };
+    rows.push_back(std::move(row));
+  }
+}
+#endif
+
 std::vector<ControlDevice> App::ControlDevices() {
   std::vector<Pad> pads = ConnectedPads();
   // The chosen one: the controller picked while it stays connected, else the first guitar, drum kit or other
@@ -1869,6 +1926,28 @@ std::vector<ControlDevice> App::ControlDevices() {
     d.icon = LookOf(p.kind, false).icon;
     d.dot = col::kSuccess;
     const std::string key = PadKey(p.id);
+#ifdef GAME_PS4_TITLE_ID
+    // A PlayStation 4 game: its player and what that player plays ("Player 2 · Guitar"), else no free player.
+    {
+      std::vector<std::string> keys;
+      for (const Pad& other : pads) keys.push_back(PadKey(other.id));
+      const int player = PlayersOf(keys, settings_.o.player_controllers)[size_t(&p - pads.data())];
+      const int instrument = player ? PlayerChoice(player, "instrument") : -1;
+      if (!player) {
+        d.status = t_.controls_no_player;
+      } else {
+        d.status = Format(t_.controls_player_n, std::to_string(player));
+        if (instrument >= 0) {
+          const auto& labels = game::GameTextsFor(language_).choice_values[size_t(instrument)];
+          const size_t value = size_t(settings_.o.choices[size_t(instrument)]);
+          const game::Choice& choice = game::kChoices[size_t(instrument)];
+          d.status += std::string(" \xC2\xB7 ") +
+                      (value < labels.size() && labels[value] ? labels[value] : choice.values[value]);
+        }
+      }
+    }
+    if (false)
+#endif
     // What it plays: a controller playing guitar says its style, or that it sings or plays drums.
     if (p.kind == SDL_JOYSTICK_TYPE_GAMEPAD && game::kHasMicrophones && Sings(key)) {
       const game::GameTexts& own = game::GameTextsFor(language_);
@@ -1977,6 +2056,42 @@ void App::PadControlRows(const ControlDevice& device, std::vector<ControlRow>& r
     rows.push_back(std::move(row));
   };
 
+#ifdef GAME_PS4_TITLE_ID
+  // A PlayStation 4 game: the controller's player (RB4.exe gives each its own), what that player plays and its auto
+  // strum (PlayerRows), in place of the part this controller plays.
+  {
+    std::vector<Pad> pads = ConnectedPads();
+    std::vector<std::string> keys;
+    for (const Pad& p : pads) keys.push_back(PadKey(p.id));
+    const std::vector<int> players = PlayersOf(keys, settings_.o.player_controllers);
+    int player = 0;
+    for (size_t i = 0; i < pads.size(); ++i) {
+      if (pads[i].id == id) player = players[i];
+    }
+    ControlRow row;
+    row.kind = ControlRow::Kind::kChoice;
+    row.id = "player";
+    row.label = t_.controls_col_player;
+    row.desc = t_.controls_player_desc;
+    const int offset = player ? 0 : 1;  // no player (all four taken): "—" first
+    if (!player) row.values.push_back("\xE2\x80\x94");
+    for (int n = 1; n <= 4; ++n) row.values.push_back(Format(t_.controls_player_n, std::to_string(n)));
+    row.index = player ? player - 1 : 0;
+    row.wrap = false;
+    row.apply = [this, key, offset](int index) {
+      if (index < offset) return;
+      for (std::string& given : settings_.o.player_controllers) {
+        if (given == key) given.clear();
+      }
+      settings_.o.player_controllers[size_t(index - offset)] = key;
+      Changed();
+    };
+    start_group(t_.controls_in_game);
+    push(std::move(row));
+    if (player) PlayerRows(player, rows);
+  }
+  if (false)
+#endif
   // What it plays (a controller: the instrument, drums or the vocals).
   if (!real_guitar && !real_kit && (game::kHasMicrophones || game::kHasDrums)) {
     std::vector<Part> parts = {kPartInstrument};

@@ -278,7 +278,6 @@ class App {
   // The DLC tab in the folder mode (game::kDlcMode) and its sections.
   static bool IsBoardPage(Page page);
   // A PlayStation 4 game's pages not redrawn for GXNova yet (shell.cpp): drawn as before, under the older header.
-  static bool IsOlderPage(Page page);
   // The tab a page is under: the settings' categories are one; the profile's pages none (kCount).
   static Page TabOf(Page page);
   ImGuiID last_page_focus_ = 0;  // page_focus_ as the last frame left it
@@ -345,6 +344,9 @@ class App {
   void ChooseControlDevice(const ControlDevice& device);
   void PadControlRows(const ControlDevice& pad, std::vector<ControlRow>& rows);
   void KeyControlRows(std::vector<ControlRow>& rows);
+#ifdef GAME_PS4_TITLE_ID
+  void PlayerRows(int player, std::vector<ControlRow>& rows);  // a PlayStation 4 game's player's instrument, auto strum
+#endif
   void MicControlRows(std::vector<ControlRow>& rows);
   void ResetControlDevice(const ControlDevice& device);
   void OpenControlTips(const ControlDevice& device);
@@ -799,18 +801,14 @@ class App {
     std::vector<std::string> paths;  // UTF-8
   };
   void ConvertPage(const ImRect& rect);
-  void ConvertColumn(const ImRect& area, bool dlc_busy);  // a PlayStation 4 game's DLC tab, its left column
-  void ConvertPanel(const ImRect& area);  // the Convert songs card's list, at the DLC tab's right while open
-  bool dlc_convert_open_ = false;
-  // The Clone Hero Songs card's Sources: the library's top-level folders and the source typed for each, at the right.
-  void CloneHeroSourcesPanel(const ImRect& area);
-  bool dlc_sources_open_ = false;
-  std::vector<std::string> clone_hero_folders_;              // read when the panel opens
+  // A PlayStation 4 game's DLC tab, its sections after Add-ons (DlcSections): Clone Hero (Page::kDlcImport: the
+  // library's folder and each top folder's source) and Convert (Page::kDlcCustom: the songs to convert).
+  void CloneHeroBoard(const ImRect& window);
+  void ConvertBoard(const ImRect& window);
+  std::vector<std::string> clone_hero_folders_;              // the library's top folders, read when its folder changes
   std::map<std::string, std::string> clone_hero_sources_;    // folder -> source typed (UTF-8)
-  ImGuiID sources_card_id_ = 0;
-  ImGuiID sources_panel_first_ = 0;
-  ImGuiID convert_card_id_ = 0;      // the Convert songs card's Open / Close
-  ImGuiID convert_panel_first_ = 0;  // the convert list's first control
+  std::string clone_hero_sources_for_;                       // the library folder they were read for (UTF-8)
+  std::string ps4_board_chosen_;  // the row whose panel shows, in those sections and the add-ons' Remove
   void PollConvert();
   // The Clone Hero library (clone_hero_library.h): read at the start and when its folder changes, its new songs made.
   void PollCloneHero();
@@ -850,7 +848,7 @@ class App {
     bool error = false;
     bool rebuild = false;  // a change: build once read
   };
-  void CharactersPage(const ImRect& rect);
+  void CharactersBoard(const ImRect& window);
   void PollCharacters();
   // Reads the folder again on a thread: `add` (UTF-8 folders) added first; `rebuild` builds once read.
   void ReadCharacters(std::vector<std::string> add, bool rebuild);

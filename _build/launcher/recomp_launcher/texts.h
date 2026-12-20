@@ -1023,6 +1023,30 @@ struct Texts {
   const char* chars_switch_gender = "Switch to %s";
   const char* chars_remove = "Remove";
   const char* chars_gender = "Gender";
+  // A PlayStation 4 game's DLC sections, Clone Hero and Convert (GXNova's board, page_convert.cpp).
+  const char* clone_hero_intro =
+      "Your Clone Hero songs, added to the game as they are: their audio is not converted. New songs are added each "
+      "time the launcher starts.";
+  const char* clone_hero_sources_empty_is = "Empty: Clone Hero";
+  const char* clone_hero_no_folders = "No folders in your Clone Hero folder yet.";
+  const char* convert_songs = "Songs to convert";
+  const char* convert_songs_one = "1 song";
+  const char* convert_songs_count = "%d songs";
+  const char* convert_artist = "Artist";
+  // The Mods tab's board (page_characters.cpp).
+  const char* chars_open_folder_short = "Open folder";
+  const char* chars_card_title = "Guitar Hero World Tour character mods";
+  const char* chars_count = "%s characters";
+  const char* chars_list_note = "A switches one on or off";
+  // The Controls board's rows of a PlayStation 4 game (page_controls.cpp, PlayerRows).
+  const char* controls_in_game = "In the game";
+  const char* controls_player_n = "Player %s";
+  const char* controls_player_desc =
+      "Which player this controller is in the game. Giving it a player another controller had moves that one to the "
+      "next free player.";
+  const char* controls_instrument_desc = "What player %s plays in the game: Vocals (a controller), Guitar or Drums.";
+  const char* controls_auto_strum_desc = "On, pressing a fret plays the note: no strumming needed.";
+  const char* controls_auto_strum_guitar = "Only for a player who plays Guitar.";
   // A PlayStation 4 game's DLC tab, its left column (page_convert.cpp, ConvertColumn).
   const char* dlc_add_title = "Add songs";
   const char* dlc_install_pkg = "Install .pkg";

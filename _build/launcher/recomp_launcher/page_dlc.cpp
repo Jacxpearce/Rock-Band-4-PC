@@ -334,14 +334,6 @@ void App::DlcFolderPage(const ImRect& rect) {
   ImGuiID choose_id = 0;
   std::vector<ImGuiID> rightmost;  // the folder column's controls right from which is the list
 
-#ifdef GAME_PS4_TITLE_ID
-  // Launcher next: a PlayStation 4 game's DLC tab holds the Convert tab's songs too. Its left column adds songs:
-  // .pkg packages, the songs folder, songs to convert (page_convert.cpp, ConvertColumn); the list at the right.
-  ConvertColumn(ImRect(ImVec2(page_left + Px(56.0f), columns_top), ImVec2(page_left + Px(56.0f) + Px(356.0f), foot)),
-                dlc_install_.Get().state == DlcInstall::State::kRunning || dlc_search_.valid());
-  choose_id = page_focus_;  // left from the list: back to Install .pkg
-  if (false)
-#endif
   // The DLC folder: its heading, two sentences, the folder (or the place to drop one) and what it holds, the extracted
   // copies of its packages; at the foot Choose (or Change) and Open the DLC folder.
   {
@@ -504,13 +496,6 @@ void App::DlcFolderPage(const ImRect& rect) {
   // The game's DLC, grouped by the game each package was made for (the extracted copies apart): each group a row that
   // folds open or shut (A), with how many are on and a switch for all of it (X); under an open one, each package a row
   // with its switch (A). The Convert songs card's list takes its place while open.
-#ifdef GAME_PS4_TITLE_ID
-  if (dlc_convert_open_) {
-    ConvertPanel(ImRect(ImVec2(page_left + Px(472.0f), columns_top), ImVec2(rect.Max.x - Px(56.0f), foot)));
-  } else if (dlc_sources_open_) {
-    CloneHeroSourcesPanel(ImRect(ImVec2(page_left + Px(472.0f), columns_top), ImVec2(rect.Max.x - Px(56.0f), foot)));
-  } else
-#endif
   {
     const float x = page_left + Px(472.0f);
     const float right = rect.Max.x - Px(56.0f);

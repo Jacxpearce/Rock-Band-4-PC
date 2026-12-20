@@ -639,7 +639,7 @@ void App::WaitForTasks() {
 
 void App::Navigate(Page page, bool focus) {
   // The other screens are being redrawn (old_pages_).
-  if (!IsBoardPage(page) && !old_pages_ && !IsOlderPage(page)) return;
+  if (!IsBoardPage(page) && !old_pages_) return;
   if (page == Page::kOnline) page = Page::kGame;  // GXNova's Settings: under General
   // GXNova's Customize tab: its sections' new homes.
   if (!old_pages_ && IsModsPage(page)) {
@@ -737,6 +737,7 @@ void App::BoardPage(ImVec2 size) {
       if (IsSettingsPage(page_)) SettingsBoard(window);
       if (IsModsPage(page_)) SettingsBoard(window);
       if (page_ == Page::kControls) ControlsBoard(window);
+      if (page_ == Page::kCharacters) CharactersBoard(window);
       if (IsDlcPage(page_)) DlcBoard(window);
       break;
   }
@@ -909,7 +910,7 @@ void App::FrameContents(ImVec2 size) {
       }
       break;
     case Page::kControls:
-      if (old_pages_ || IsOlderPage(page_)) {
+      if (old_pages_) {
         ControlsPage(main);
       } else {
         BoardPage(size);
@@ -933,7 +934,7 @@ void App::FrameContents(ImVec2 size) {
       break;
     case Page::kCustomCharacters:
     case Page::kCustomSongs:
-    case Page::kControlsGlyphs:  // a PlayStation 4 game's, an older page (IsOlderPage)
+    case Page::kControlsGlyphs:
       SettingsPage(main);
       break;
     case Page::kDisplay:
@@ -950,7 +951,7 @@ void App::FrameContents(ImVec2 size) {
       ConvertPage(main);
       break;
     case Page::kCharacters:
-      CharactersPage(main);
+      BoardPage(size);  // a PlayStation 4 game's Mods tab (page_characters.cpp)
       break;
     case Page::kCount:
       break;

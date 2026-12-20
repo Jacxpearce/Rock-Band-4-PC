@@ -129,6 +129,9 @@ bool BoardField(const char* id, const ImRect& rect, std::string* value, size_t m
 // `area` wide from `y`. Returns its height; draws only when `draw`.
 float PanelNote(const ImRect& area, float y, Icon icon, ImU32 icon_color, ImU32 fill, ImU32 text_color,
                 std::string_view text, bool draw = true);
+// A panel's heading from `y`: its kicker (the accent's capitals), its title (32 dp) and its text; where what follows
+// starts.
+float PanelHeading(const ImRect& area, float y, std::string_view kicker, std::string_view title, std::string_view text);
 // A fact of a panel: its name at the left, its value at the right (ellipsized from its start when `path`), a hairline
 // under it; the row's height (48 dp).
 float PanelFact(const ImRect& area, float y, std::string_view name, std::string_view value, bool path = false);

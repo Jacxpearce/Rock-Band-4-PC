@@ -91,8 +91,14 @@ void App::DlcSections(const ImRect& window) {
     Icon icon;
   };
   std::vector<Section> sections = {{Page::kDlc, t_.gx_dlc_official, Icon::kPackage}};
+#ifdef GAME_PS4_TITLE_ID
+  // A PlayStation 4 game: its Clone Hero songs and its songs to convert, in the pages a module would have.
+  sections.push_back({Page::kDlcImport, t_.clone_hero_title, Icon::kFolder});
+  sections.push_back({Page::kDlcCustom, t_.dlc_card_convert, Icon::kSparkles});
+#else
   if (module_->HasPage(Page::kDlcImport)) sections.push_back({Page::kDlcImport, t_.gx_dlc_import, Icon::kDownload});
   if (module_->HasPage(Page::kDlcCustom)) sections.push_back({Page::kDlcCustom, t_.gx_dlc_custom, Icon::kSparkles});
+#endif
   const float top = window.Min.y + Px(kTop);
   // "LT SECTIONS RT", as Settings'.
   {
@@ -156,6 +162,12 @@ void App::DlcBoard(const ImRect& window) {
   DlcSections(window);
   if (page_ == Page::kDlc) {
     OfficialDlcBoard(window);
+#ifdef GAME_PS4_TITLE_ID
+  } else if (page_ == Page::kDlcImport) {
+    CloneHeroBoard(window);
+  } else if (page_ == Page::kDlcCustom) {
+    ConvertBoard(window);
+#endif
   } else if (!module_->DrawBoard(page_, window)) {
     Navigate(Page::kDlc, false);
   }
@@ -203,6 +215,25 @@ void App::OfficialDlcBoard(const ImRect& window) {
 
   // --- The folder's card ---
   std::vector<std::array<ImGuiID, 2>> nav;
+  // A PlayStation 4 game's packages being installed: the card's line says how far.
+  std::string install_line;
+#ifdef GAME_PS4_TITLE_ID
+  const DlcInstall::Progress install = dlc_install_.Get();
+  const bool installing = install.state == DlcInstall::State::kRunning || dlc_search_.valid();
+  if (install.state == DlcInstall::State::kRunning) {
+    char text[512];
+    std::snprintf(text, sizeof(text), t_.dlc_pkg_installing, int(install.index + 1), int(install.count),
+                  install.current.c_str(), install.total ? int(install.done * 100 / install.total) : 0);
+    install_line = text;
+  } else if (dlc_search_.valid()) {
+    install_line = t_.dlc_pkg_reading;
+  }
+  // What Change Song Sources did, once it is done (the list read again).
+  if (source_applying_.valid() && source_applying_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+    source_applied_note_ = source_applying_.get();
+    ListDlc();
+  }
+#endif
   const ImRect card(ImVec2(left, y + Px(22.0f)), ImVec2(right, y + Px(22.0f + 114.0f)));
   {
     FillRect(card, Hex(0xFFFFFF, 9), 18.0f);
@@ -231,16 +262,31 @@ void App::OfficialDlcBoard(const ImRect& window) {
     const ImVec2 pill_pos(card.Max.x - Px(22.0f) - pill_w, card.Min.y + Px(20.0f));
     const ItemState pill = PillButton("##dlc_choose", pill_pos, spec, choose_label, !scanning);
     const ImGuiID pill_id = ImGui::GetItemID();
-    if (!scanning) nav.push_back({pill_id, pill_id});
+    ImGuiID left_id = pill_id;
+    float pills_left = pill_pos.x;
+#ifdef GAME_PS4_TITLE_ID
+    // A PlayStation 4 game's add-on packages (.pkg): installed into its addcont folder, one after another.
+    {
+      PillSpec pkg = spec;
+      pkg.icon = Icon::kDownload;
+      pills_left -= Px(12.0f) + PillWidth(pkg, t_.dlc_install_pkg);
+      const ItemState state = PillButton("##dlc_install_pkg", ImVec2(pills_left, pill_pos.y), pkg, t_.dlc_install_pkg,
+                                         !installing);
+      left_id = ImGui::GetItemID();
+      if (state.pressed) BrowseDlcPackages();
+      choose("f", state, left_id);
+    }
+#endif
+    if (!scanning) nav.push_back({left_id, pill_id});
     if (pill.pressed) BrowseDlc();
     choose("f", pill, pill_id);
-    page_focus_ = pill_id;
+    page_focus_ = left_id;
     constexpr Type kDrop{Font::kUiRegular, 15};
     LabelMid(kDrop, card.Max.x - Px(22.0f) - MeasureText(kDrop, t_.gx_dlc_drop_short).x, card.Min.y + Px(90.0f),
              ink::kWarmOff, t_.gx_dlc_drop_short);
     // The folder and what it holds.
     const float tx = tile.Max.x + Px(20.0f);
-    const float tw = pill_pos.x - Px(24.0f) - tx;
+    const float tw = pills_left - Px(24.0f) - tx;
     constexpr Type kSmallCaps{Font::kMono, 13, 0.16f};
     constexpr Type kPath{Font::kMonoBold, 19};
     constexpr Type kSub{Font::kUiRegular, 16};
@@ -250,7 +296,10 @@ void App::OfficialDlcBoard(const ImRect& window) {
     LabelMid(kPath, tx, card.Min.y + Px(56.0f), has_folder ? col::kText : ink::kWarmQuiet, Ellipsize(kPath, folder, tw));
     std::string sub;
     ImU32 dot = ink::kWarmOff;
-    if (scanning) {
+    if (!install_line.empty()) {
+      sub = install_line;
+      dot = col::kAccent;
+    } else if (scanning) {
       sub = t_.dlc_searching_short;
     } else if (!has_folder) {
       sub = t_.dlc_drop_or;
@@ -342,8 +391,53 @@ void App::OfficialDlcBoard(const ImRect& window) {
     constexpr Type kNote{Font::kUiRegular, 16};
     const float cy = y + LineHeight(kLabel) * 0.5f;
     LabelMid(kLabel, left + Px(6.0f), cy, ink::kWarmNote, Upper(t_.dlc_list_title));
+#ifdef GAME_PS4_TITLE_ID
+    // Change Song Sources at the right (its dialog), the count left of it; under them what was done last.
+    {
+      PillSpec spec = SoftPill(PadButton::kA);
+      spec.has_key = false;
+      spec.icon = Icon::kPencil;
+      spec.height = 40.0f;
+      spec.font = 16.0f;
+      spec.pad = 18.0f;
+      const float w = PillWidth(spec, t_.dlc_change_sources);
+      const bool can = total > 0 && !source_applying_.valid();
+      const ItemState state = PillButton("##dlc_change_sources", ImVec2(right - w, cy - Px(20.0f)), spec,
+                                         t_.dlc_change_sources, can);
+      if (can) nav.push_back({ImGui::GetItemID(), ImGui::GetItemID()});
+      if (state.pressed) {
+        source_choices_.clear();
+        source_choice_text_.clear();
+        if (dlc_installed_) {
+          for (const InstalledDlc& d : *dlc_installed_) {
+            const std::filesystem::path relative(std::u8string(d.folder.begin(), d.folder.end()));
+            source_choices_.push_back({d.display_name,
+                                       (d.on ? DlcFolder(exe_dir_) : DisabledDlcFolder(exe_dir_)) / relative,
+                                       Utf8Path(relative.filename())});
+          }
+        }
+        if (dlc_library_) {
+          for (const LibraryDlc& d : dlc_library_->packages) source_choices_.push_back({d.display_name, d.path, {}});
+        }
+        std::sort(source_choices_.begin(), source_choices_.end(),
+                  [](const SourceChoice& a, const SourceChoice& b) { return a.name < b.name; });
+        dlc_sources_dialog_ = true;
+      }
+      char count[64];
+      std::snprintf(count, sizeof(count), total == 1 ? t_.dlc_count_one : t_.dlc_count, int(total));
+      LabelMid(kNote, right - w - Px(16.0f) - MeasureText(kNote, count).x, cy, ink::kWarmQuiet, count);
+      y += Px(20.0f) + Px(14.0f);
+      std::string done = source_applying_.valid() ? std::string("\xE2\x80\xA6") : source_applied_note_;
+      if (done.empty()) done = dlc_install_note_;
+      if (!done.empty()) {
+        LabelMid(kNote, left + Px(6.0f), y, ink::kGreen, Ellipsize(kNote, done, right - left - Px(12.0f)));
+        y += LineHeight(kNote);
+      }
+    }
+#else
     LabelMid(kNote, right - Px(6.0f) - MeasureText(kNote, t_.gx_dlc_grouped).x, cy, ink::kWarmQuiet, t_.gx_dlc_grouped);
     y += LineHeight(kLabel) + Px(14.0f);
+#endif
   }
   // The extracted copies' card at the foot, while there are copies (or one being deleted, or what was freed).
   const size_t copy_count = dlc_library_ ? dlc_library_->Copies() : 0;
@@ -579,7 +673,35 @@ void App::OfficialDlcBoard(const ImRect& window) {
       std::replace(file.begin(), file.end(), '/', '\\');
       py += PanelFact(inner, py, t_.gx_dlc_file, file, true);
     } else if (!p.library && dlc_installed_ && p.index < dlc_installed_->size()) {
-      py += PanelFact(inner, py, t_.gx_dlc_file, (*dlc_installed_)[p.index].folder, true);
+      const std::string& folder = (*dlc_installed_)[p.index].folder;
+      py += PanelFact(inner, py, t_.gx_dlc_file, folder, true);
+#ifdef GAME_PS4_TITLE_ID
+      // An installed add-on (never the songs folder's, the player's own files): Remove, pressed twice (or X twice).
+      const bool confirming = dlc_confirm_ == folder;
+      PillSpec spec = SoftPill(PadButton::kX);
+      spec.look = confirming ? PillLook::kDangerSolid : PillLook::kDanger;
+      spec.icon = Icon::kTrash;
+      spec.has_key = false;
+      spec.height = 46.0f;
+      spec.font = 17.0f;
+      spec.pad = 22.0f;
+      py += Px(18.0f);
+      ImGui::PushItemFlag(ImGuiItemFlags_NoNav, true);
+      const bool pressed = PillButton("##dlc_remove", ImVec2(inner.Min.x, py), spec,
+                                      confirming ? t_.dlc_remove_confirm : t_.dlc_remove).pressed;
+      ImGui::PopItemFlag();
+      py += Px(46.0f);
+      if (pressed || (dlc_focus_kind_ == 3 && !popup && ButtonPressed(PadButton::kX))) {
+        if (confirming) {
+          RemoveDlc(exe_dir_, folder);
+          dlc_confirm_.clear();
+          ListDlc();
+          ReadDlcLibrary();
+        } else {
+          dlc_confirm_ = folder;
+        }
+      }
+#endif
     }
     py += Px(22.0f);
     std::string note;
@@ -671,6 +793,9 @@ void App::OfficialDlcBoard(const ImRect& window) {
   }
   if (relist) ListDlc();
   if (dlc_free_confirm_) DlcFreeDialog();
+#ifdef GAME_PS4_TITLE_ID
+  if (dlc_sources_dialog_) DlcSourcesDialog();
+#endif
 }
 
 }  // namespace launcher

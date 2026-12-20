@@ -1,5 +1,5 @@
 // A PlayStation 4 game's Mods tab (launcher next; character_mods.h): Guitar Hero World Tour character mods, each worn
-// as a Rock Band 4 costume. A list of the characters at the left, the chosen one's details at the right.
+// as a Rock Band 4 costume. GXNova's board: the characters at the left, the chosen one's panel at the right.
 
 #include <SDL3/SDL_dialog.h>
 
@@ -14,6 +14,8 @@
 #include "character_mods.h"
 #include "launcher_log.h"
 #include "pages.h"
+#include "ui/backdrop.h"
+#include "ui/board.h"
 
 namespace launcher {
 
@@ -128,36 +130,36 @@ void App::PollCharacters() {
 #endif
 }
 
-void App::CharactersPage(const ImRect& rect) {
-  // Layout B (launcher next): the title; at the left (56 dp, 380 wide) the characters, a row each with its switch,
-  // then Add character, the folder's link and what happened last; at the right the chosen character: its name and
-  // author, Female / Male, its Rock Shop costume, Remove.
+void App::CharactersBoard(const ImRect& window) {
+  // GXNova's board (as the DLC tab's add-ons): the title and its line; a card with Add character, the Characters
+  // folder and what happened last; the characters a row each with its switch; at the right the chosen one's panel:
+  // its gender, its Rock Shop costume, the gender switched (Y) and Remove (X, pressed twice).
+  ImGuiContext& g = *GImGui;
+  ImDrawList* draw = ImGui::GetWindowDrawList();
   characters_focus_kind_ = 0;
   if (!characters_ && !characters_read_.valid()) ReadCharacters({}, false);
-  const float page_left = rect.Min.x;
-  const float page_top = rect.Min.y;
-  constexpr Type kTitle{Font::kDisplaySemiBold, 44, 0.015f};
-  constexpr Type kIntro{Font::kRegular, 16};
-  constexpr Type kSmall{Font::kRegular, 13};
-  constexpr Type kName{Font::kSemiBold, 16};
-  constexpr Type kBig{Font::kDisplayMedium, 28, 0.015f};
-  constexpr Type kLabel{Font::kMedium, 17};
-  DrawLabel(kTitle, ImVec2(page_left + Px(56.0f), page_top + Px(20.0f)), col::kText, Title(t_.nav_mods),
-            Px(44.0f * 1.1f));
-  DrawLabel(kIntro, ImVec2(page_left + Px(56.0f), page_top + Px(74.0f)), col::kTextMuted, t_.chars_subtitle);
-  const float top = page_top + Px(124.0f);
-  const float foot = rect.Max.y - Px(28.0f);
+  constexpr float kTop = 150.0f, kBottom = 90.0f, kLeft = 72.0f, kPanelWidth = 550.0f, kMargin = 72.0f, kGap = 40.0f;
+  constexpr Type kTitle{Font::kTitle, 44, -0.02f};
+  constexpr Type kIntro{Font::kUiRegular, 20};
+  constexpr Type kCaps{Font::kMono, 13, 0.16f};
+  constexpr Type kSub{Font::kUiRegular, 16};
+  constexpr ImU32 kRowText = Hex(0xE9E1DC);
+  const float top = window.Min.y + Px(kTop);
+  const float bottom = window.Max.y - Px(kBottom);
+  const float left = window.Min.x + Px(kLeft);
+  const ImRect panel(ImVec2(window.Max.x - Px(kMargin + kPanelWidth), top), ImVec2(window.Max.x - Px(kMargin), bottom));
+  const float right = panel.Min.x - Px(kGap);
+  const bool popup = ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId) || confirm_.open || info_.open ||
+                     text_sheet_.open || game_running_;
 
   const characters::Build::Progress progress = characters_build_.Get();
   const bool building = progress.state == characters::Build::State::kRunning;
   const bool reading = characters_read_.valid();
   const bool busy = building || reading;
-  std::vector<std::array<ImGuiID, 2>> ids;
-  ImGuiID first = 0;
   bool changed = false;
   size_t removed = SIZE_MAX;
   const size_t count = characters_ ? characters_->characters.size() : 0;
-  // The chosen character: the one picked last, else the first.
+  // The chosen character: the one picked last (the focus, the mouse), else the first.
   size_t chosen = SIZE_MAX;
   for (size_t i = 0; i < count; ++i)
     if (characters_->characters[i].folder == characters_selected_) chosen = i;
@@ -165,57 +167,46 @@ void App::CharactersPage(const ImRect& rect) {
     chosen = 0;
     characters_selected_ = characters_->characters[0].folder;
   }
+  const bool mouse_moved = mouse_moved_frame_ >= ImGui::GetFrameCount() - 1 &&
+                           (ImGui::GetIO().MouseDelta.x != 0.0f || ImGui::GetIO().MouseDelta.y != 0.0f);
 
-  // --- The left column: the list, then Add character ---
-  const float list_x = page_left + Px(56.0f);
-  const float list_w = Px(380.0f);
+  // --- The title and its line ---
+  DrawLabel(kTitle, ImVec2(left, top), col::kText, t_.nav_mods, Px(44.0f * 1.1f));
+  float y = top + Px(44.0f * 1.1f + 8.0f);
+  y += DrawParagraph(kIntro, ImVec2(left, y), right - left, 1.4f, ink::kWarmQuiet, t_.chars_subtitle);
+
+  // --- The card: Add character, Open the folder, what happened last ---
+  std::vector<std::array<ImGuiID, 2>> nav;
+  const ImRect card(ImVec2(left, y + Px(22.0f)), ImVec2(right, y + Px(22.0f + 114.0f)));
   {
-    BeginScroll("##chars_list", ImRect(ImVec2(list_x, top), ImVec2(list_x + list_w + Px(16.0f), foot)));
-    const ImVec2 origin = ImGui::GetCursorScreenPos();
-    float y = origin.y;
-    for (size_t i = 0; i < count; ++i) {
-      characters::Character& c = characters_->characters[i];
-      ImRect row(ImVec2(origin.x, y), ImVec2(origin.x + list_w, y + Px(52.0f)));
-      ImGui::PushID(int(i));
-      ImGui::SetNextItemAllowOverlap();
-      ItemState state = Item("##character", row, !busy);
-      if (!busy) ids.push_back({ImGui::GetItemID(), ImGui::GetItemID()});
-      if (!first && !busy) first = ImGui::GetItemID();
-      if (state.focused) {
-        FocusRow(row, 12.0f);
-        characters_focus_kind_ = 1;
-        if (characters_selected_ != c.folder) characters_selected_ = c.folder;
-      } else {
-        if (i == chosen) FillRect(row, Fade(col::kFocus, 0.06f), 12.0f);
-        else if (state.hovered) FillRect(row, Fade(col::kFocus, 0.03f), 12.0f);
-      }
-      const ImVec2 toggle(row.Max.x - Px(14.0f) - Px(52.0f), row.GetCenter().y - Px(15.0f));
-      const ImRect toggle_hit(ImVec2(toggle.x - Px(8.0f), toggle.y - Px(8.0f)), ImVec2(toggle.x + Px(60.0f), toggle.y + Px(38.0f)));
-      DrawToggle(toggle, c.on, !busy, false, state.hovered && toggle_hit.Contains(ImGui::GetIO().MousePos));
-      if (state.pressed && !busy) {
-        characters_selected_ = c.folder;
-        // A switches it; a click switches it on its switch, else picks it.
-        if (PressedByNav() || toggle_hit.Contains(ImGui::GetIO().MouseClickedPos[0])) {
-          c.on = !c.on;
-          characters_confirm_.clear();
-          changed = true;
-        }
-      }
-      if (i == chosen && !state.focused) {
-        ImGui::GetWindowDrawList()->AddCircleFilled(ImVec2(row.Min.x + Px(12.0f), row.GetCenter().y), Px(4.0f),
-                                                    col::kAccent, 12);
-      }
-      const bool failed = c.on && (!c.error.empty() || c.costume.empty());
-      const float tx = row.Min.x + Px(26.0f);
-      DrawLabel(kName, ImVec2(tx, row.GetCenter().y - LineHeight(kName) * 0.5f),
-                failed ? col::kError : c.on ? col::kText : col::kTextMuted,
-                Ellipsize(kName, c.name, toggle.x - Px(12.0f) - tx));
-      ImGui::PopID();
-      y = row.Max.y + Px(2.0f);
+    FillRect(card, Hex(0xFFFFFF, 9), 18.0f);
+    StrokeRect(card, Hex(0xFFFFFF, 22), 18.0f);
+    const float cy = card.GetCenter().y;
+    const ImRect tile(ImVec2(card.Min.x + Px(24.0f), cy - Px(26.0f)), ImVec2(card.Min.x + Px(76.0f), cy + Px(26.0f)));
+    FillRect(tile, Fade(col::kAccent, 0.16f), 12.0f);
+    if (busy) {
+      const ImVec2 c = tile.GetCenter();
+      const float start = float(ImGui::GetTime()) * 5.0f;
+      draw->PathArcTo(c, Px(11.0f), start, start + 4.7f, 32);
+      draw->PathStroke(col::kAccent, ImDrawFlags_None, Px(2.4f));
+    } else {
+      DrawIcon(Icon::kStar, ImVec2(tile.GetCenter().x - Px(13.0f), tile.GetCenter().y - Px(13.0f)), 26.0f, col::kAccent, 1.9f);
     }
-    y += Px(10.0f);
-    ButtonSpec add_spec{ButtonKind::kGhost, Type{Font::kSemiBold, 15}, 40, 16, 10, Icon::kPlus, 16, 2.2f};
-    if (Button("##chars_add", ImVec2(origin.x, y), add_spec, t_.chars_add, !busy)) {
+    PillSpec add = count ? SoftPill(PadButton::kA) : MainPill(PadButton::kA, 48.0f, 18.0f);
+    add.has_key = false;
+    add.icon = Icon::kPlus;
+    add.height = 48.0f;
+    add.font = 18.0f;
+    add.pad = 22.0f;
+    PillSpec open = SoftPill(PadButton::kA);
+    open.has_key = false;
+    open.icon = Icon::kFolder;
+    open.height = 48.0f;
+    open.font = 18.0f;
+    open.pad = 22.0f;
+    const ImVec2 open_pos(card.Max.x - Px(22.0f) - PillWidth(open, t_.chars_open_folder_short), cy - Px(24.0f));
+    const ImVec2 add_pos(open_pos.x - Px(12.0f) - PillWidth(add, t_.chars_add), cy - Px(24.0f));
+    if (PillButton("##chars_add", add_pos, add, t_.chars_add, !busy).pressed) {
       auto* holder = new std::shared_ptr<PathsDialog>(characters_dialog_);
       SDL_ShowOpenFolderDialog(
           [](void* userdata, const char* const* folders, int) {
@@ -228,129 +219,167 @@ void App::CharactersPage(const ImRect& rect) {
           },
           holder, window_, nullptr, true);
     }
-    if (!busy) {
-      ids.push_back({ImGui::GetItemID(), ImGui::GetItemID()});
-      if (!first) first = ImGui::GetItemID();
-    }
-    y += Px(40.0f) + Px(14.0f);
-    std::string notice = characters_notice_;
-    ImU32 color = characters_notice_error_ ? col::kError : col::kSuccess;
-    if (reading) {
-      notice = t_.chars_reading;
-      color = col::kTextMuted;
-    } else if (building) {
-      notice = FmtCount(t_.chars_building, progress.current, int(progress.index + 1), int(std::max<size_t>(progress.count, 1)));
-      color = col::kTextMuted;
-    } else if (count == 0 && notice.empty()) {
-      notice = t_.chars_empty_text;
-      color = col::kTextDim;
-    }
-    if (!notice.empty()) y += DrawParagraph(kSmall, ImVec2(origin.x, y), list_w, 1.45f, color, notice) + Px(10.0f);
-    if (Link("##chars_open", ImVec2(origin.x, y), t_.chars_open_folder, 15.0f)) {
+    const ImGuiID add_id = ImGui::GetItemID();
+    if (PillButton("##chars_open", open_pos, open, t_.chars_open_folder_short).pressed) {
       const std::filesystem::path folder = characters::CharactersFolder(exe_dir_);
       std::error_code ec;
       std::filesystem::create_directories(folder, ec);
       OpenFolder(folder);
     }
-    ids.push_back({ImGui::GetItemID(), ImGui::GetItemID()});
-    y += LineHeight(Type{Font::kSemiBold, 15.0f}) + Px(10.0f);
-    ImGui::SetCursorScreenPos(origin);
-    ImGui::Dummy(ImVec2(list_w, y - origin.y + Px(8.0f)));
-    EndScroll();
+    const ImGuiID open_id = ImGui::GetItemID();
+    nav.push_back({busy ? open_id : add_id, open_id});
+    page_focus_ = busy ? open_id : add_id;
+    // What happened last, or what runs now.
+    std::string notice = characters_notice_;
+    ImU32 dot = characters_notice_error_ ? ink::kRed : ink::kGreen;
+    if (reading) {
+      notice = t_.chars_reading;
+      dot = col::kAccent;
+    } else if (building) {
+      notice = FmtCount(t_.chars_building, progress.current, int(progress.index + 1), int(std::max<size_t>(progress.count, 1)));
+      dot = col::kAccent;
+    } else if (notice.empty()) {
+      notice = count ? Fmt(t_.chars_count, std::to_string(count)) : std::string(t_.chars_empty_text);
+      dot = ink::kWarmOff;
+    }
+    const float tx = tile.Max.x + Px(20.0f);
+    const float tw = add_pos.x - Px(24.0f) - tx;
+    LabelMid(kCaps, tx, card.Min.y + Px(30.0f), ink::kWarmNote, Upper(t_.chars_heading));
+    LabelMid(Type{Font::kUiBold, 19}, tx, card.Min.y + Px(56.0f), col::kText,
+             Ellipsize(Type{Font::kUiBold, 19}, t_.chars_card_title, tw));
+    const float sub_cy = card.Min.y + Px(84.0f);
+    draw->AddCircleFilled(ImVec2(tx + Px(4.0f), sub_cy), Px(4.0f), dot, 16);
+    LabelMid(kSub, tx + Px(16.0f), sub_cy, characters_notice_error_ && !busy ? ink::kRed : ink::kWarmQuiet,
+             Ellipsize(kSub, notice, tw - Px(16.0f)));
   }
 
-  // --- The right panel: the chosen character ---
-  const ImRect panel(ImVec2(list_x + list_w + Px(40.0f), top), ImVec2(rect.Max.x - Px(56.0f), foot));
-  FillRect(panel, Fade(col::kFocus, 0.04f), 14.0f);
-  if (chosen == SIZE_MAX) {
+  // --- The characters ---
+  y = card.Max.y + Px(30.0f);
+  {
+    const float cy = y + LineHeight(kCaps) * 0.5f;
+    LabelMid(Type{Font::kMonoBold, 13, 0.16f}, left + Px(6.0f), cy, ink::kWarmNote, Upper(t_.chars_heading));
+    LabelMid(kSub, right - Px(6.0f) - MeasureText(kSub, t_.chars_list_note).x, cy, ink::kWarmQuiet, t_.chars_list_note);
+    y += LineHeight(kCaps) + Px(14.0f);
+  }
+  const ImRect area(ImVec2(left, y), ImVec2(right + Px(16.0f), bottom));
+  ImGuiID chosen_id = 0;
+  if (count == 0) {
+    constexpr Type kEmptyTitle{Font::kUiBold, 20};
     const char* title = characters_ ? t_.chars_empty_title : "\xE2\x80\xA6";
-    DrawLabel(Type{Font::kSemiBold, 17}, ImVec2(panel.GetCenter().x - MeasureText(Type{Font::kSemiBold, 17}, title).x * 0.5f,
-                                               panel.GetCenter().y - Px(10.0f)),
-              col::kTextSoft, title);
+    const float cy = area.GetCenter().y - Px(20.0f);
+    LabelMid(kEmptyTitle, (left + right) * 0.5f - MeasureText(kEmptyTitle, title).x * 0.5f, cy, ink::kWarm, title);
+    if (characters_) {
+      LabelMid(kSub, (left + right) * 0.5f - MeasureText(kSub, t_.chars_empty_text).x * 0.5f, cy + Px(32.0f), ink::kWarmOff,
+               t_.chars_empty_text);
+    }
+  } else {
+    BeginScroll("##chars_board_list", area);
+    const ImVec2 origin = ImGui::GetCursorScreenPos();
+    const float row_left = origin.x + Px(2.0f);
+    const float row_right = origin.x + (right - left) - Px(2.0f);
+    float ry = origin.y + Px(2.0f);
+    for (size_t i = 0; i < count; ++i) {
+      characters::Character& c = characters_->characters[i];
+      const ImRect r(ImVec2(row_left, ry), ImVec2(row_right, ry + Px(64.0f)));
+      ImGui::PushID(int(i));
+      const ItemState state = Item("##character", r, !busy);
+      const ImGuiID id = ImGui::GetItemID();
+      if (!busy) nav.push_back({id, id});
+      if ((g.NavId == id && g.NavCursorVisible) || (state.hovered && mouse_moved) || state.pressed) characters_selected_ = c.folder;
+      const bool on = characters_selected_ == c.folder;
+      if (on) chosen_id = id;
+      if (on && g.NavCursorVisible && g.NavId == id) {
+        DrawShadow(r, 14.0f, 8.0f, 24.0f, Fade(col::kAccent, 0.12f));
+        FillRect(r, Fade(col::kAccent, 0.12f), 14.0f);
+        StrokeRect(r, col::kAccent, 14.0f, 2.0f);
+      } else {
+        FillRect(r, Hex(0xFFFFFF, on ? 16 : state.hovered ? 12 : 8), 14.0f);
+      }
+      if (state.focused) characters_focus_kind_ = 1;
+      // A switches it; a click on the row too.
+      const float tgx = r.Max.x - Px(20.0f) - Px(52.0f);
+      DrawToggle(ImVec2(tgx, r.GetCenter().y - Px(15.0f)), c.on, !busy, false, state.hovered);
+      if (state.pressed && !busy) {
+        c.on = !c.on;
+        characters_confirm_.clear();
+        changed = true;
+      }
+      const bool failed = c.on && (!c.error.empty() || c.costume.empty());
+      std::string sub = c.male ? t_.chars_male : t_.chars_female;
+      if (!c.on) {
+        sub += std::string(" \xC2\xB7 ") + t_.chars_off_value;
+      } else if (!c.error.empty()) {
+        sub += " \xC2\xB7 " + c.error;
+      } else if (c.costume.empty()) {
+        sub += std::string(" \xC2\xB7 ") + t_.chars_no_costume_value;
+      } else {
+        sub += " \xC2\xB7 " + characters::CostumeDisplayName(c.costume);
+      }
+      DrawIcon(Icon::kStar, ImVec2(r.Min.x + Px(18.0f), r.GetCenter().y - Px(11.0f)), 22.0f,
+               c.on ? col::kAccent : ink::kWarmOff, 1.8f);
+      const float tx = r.Min.x + Px(56.0f);
+      const float tw = tgx - Px(16.0f) - tx;
+      const Type name_type{on ? Font::kUiBold : Font::kUiSemiBold, 18};
+      LabelMid(name_type, tx, r.GetCenter().y - Px(11.0f), c.on ? (on ? col::kText : kRowText) : ink::kWarmQuiet,
+               Ellipsize(name_type, c.name, tw));
+      LabelMid(kSub, tx, r.GetCenter().y + Px(13.0f), failed ? ink::kRed : ink::kWarmQuiet, Ellipsize(kSub, sub, tw));
+      ImGui::PopID();
+      ry = r.Max.y + Px(6.0f);
+    }
+    ImGui::SetCursorScreenPos(origin);
+    ImGui::Dummy(ImVec2(row_right - origin.x, ry - origin.y + Px(40.0f)));
+    FadeScrollEnd(window, area);
+    EndScroll();
+  }
+  ColumnNav(nav);
+  if (chosen_id && GImGui->NavCursorVisible) page_focus_ = chosen_id;
+
+  // --- The panel: the chosen character ---
+  DrawPanel(panel, 24.0f);
+  const ImRect inner(ImVec2(panel.Min.x + Px(36.0f), panel.Min.y + Px(36.0f)),
+                     ImVec2(panel.Max.x - Px(36.0f), panel.Max.y - Px(30.0f)));
+  float py = inner.Min.y;
+  if (chosen == SIZE_MAX) {
+    py = PanelHeading(inner, py, t_.chars_heading, t_.chars_empty_title, t_.chars_text);
   } else {
     characters::Character& c = characters_->characters[chosen];
-    const float x = panel.Min.x + Px(28.0f);
-    const float w = panel.GetWidth() - Px(56.0f);
-    float y = panel.Min.y + Px(24.0f);
-    DrawLabel(kBig, ImVec2(x, y), col::kText, Ellipsize(kBig, c.name, w));
-    y += LineHeight(kBig) + Px(2.0f);
-    if (!c.author.empty()) {
-      DrawLabel(kSmall, ImVec2(x, y), col::kTextMuted, Ellipsize(kSmall, "by " + c.author, w));
-      y += LineHeight(kSmall);
+    py = PanelHeading(inner, py, t_.chars_heading, c.name, c.author.empty() ? std::string() : "by " + c.author);
+    py += PanelFact(inner, py, t_.chars_gender, c.male ? t_.chars_male : t_.chars_female);
+    std::string costume = !c.on              ? std::string(t_.chars_off_value)
+                          : !c.error.empty() ? std::string("\xE2\x80\x94")
+                          : c.costume.empty() ? std::string(t_.chars_no_costume_value)
+                                              : characters::CostumeDisplayName(c.costume);
+    py += PanelFact(inner, py, t_.chars_costume, costume);
+    py += Px(18.0f);
+    if (c.on && !c.error.empty()) {
+      py += PanelNote(inner, py, Icon::kAlert, ink::kRed, Fade(ink::kRed, 0.1f), kRowText, c.error) + Px(12.0f);
+    } else if (c.on && !c.costume.empty()) {
+      py += PanelNote(inner, py, Icon::kInfo, col::kAccent, Fade(col::kAccent, 0.1f), kRowText, t_.chars_shop_note) + Px(12.0f);
     }
-    y += Px(18.0f);
-    auto line = [&](float at) {
-      FillRect(ImRect(ImVec2(x, at), ImVec2(x + w, at + Snap(Px(1.0f)))), col::kHairline);
-    };
-    // Gender: Female / Male.
-    line(y);
-    {
-      const float h = Px(56.0f);
-      DrawLabel(kLabel, ImVec2(x, y), col::kTextSoft, t_.chars_gender, h);
-      ButtonSpec on{ButtonKind::kPrimary, Type{Font::kSemiBold, 14}, 34, 16, 10, Icon::kNone};
-      ButtonSpec off{ButtonKind::kGhost, Type{Font::kSemiBold, 14}, 34, 16, 10, Icon::kNone};
-      const float male_w = ButtonWidth(c.male ? on : off, t_.chars_male);
-      const float female_w = ButtonWidth(c.male ? off : on, t_.chars_female);
-      const float by = y + (h - Px(34.0f)) * 0.5f;
-      if (Button("##female", ImVec2(x + w - male_w - Px(8.0f) - female_w, by), c.male ? off : on, t_.chars_female, !busy) && c.male) {
-        c.male = false;
-        c.costume.clear();
-        changed = true;
-      }
-      if (!busy) ids.push_back({ImGui::GetItemID(), ImGui::GetItemID()});
-      if (Button("##male", ImVec2(x + w - male_w, by), c.male ? on : off, t_.chars_male, !busy) && !c.male) {
-        c.male = true;
-        c.costume.clear();
-        changed = true;
-      }
-      if (!busy) ids.back()[1] = ImGui::GetItemID();
-      y += h;
-    }
-    // The Rock Shop costume (or why it has none).
-    line(y);
-    {
-      const float h = Px(56.0f);
-      DrawLabel(kLabel, ImVec2(x, y), col::kTextSoft, t_.chars_costume, h);
-      std::string value;
-      ImU32 color = col::kText;
-      if (!c.on) {
-        value = t_.chars_off_value;
-        color = col::kTextMuted;
-      } else if (!c.error.empty()) {
-        value = c.error;
-        color = col::kError;
-      } else if (c.costume.empty()) {
-        value = t_.chars_no_costume_value;
-        color = col::kGlyphY;
-      } else {
-        value = characters::CostumeDisplayName(c.costume);
-        color = col::kAccent;
-      }
-      const float vw = w - MeasureText(kLabel, t_.chars_costume).x - Px(24.0f);
-      value = Ellipsize(kName, value, vw);
-      DrawLabel(kName, ImVec2(x + w - MeasureText(kName, value).x, y), color, value, h);
-      y += h;
-    }
-    line(y);
-    y += Px(22.0f);
-    // Remove, pressed twice.
+    // The other gender (Y) and Remove (X, twice): their pills at the panel's foot.
     const bool confirming = characters_confirm_ == c.folder;
-    ButtonSpec remove_spec{ButtonKind::kDanger, Type{Font::kSemiBold, 14}, 36, 16, 10, Icon::kTrash, 16, 2.0f};
-    if (Button("##remove", ImVec2(x, y), remove_spec, confirming ? t_.chars_remove_confirm : t_.chars_remove, !busy)) {
+    PillSpec gender = SoftPill(PadButton::kY);
+    gender.height = 48.0f;
+    gender.font = 17.0f;
+    PillSpec remove = SoftPill(PadButton::kX);
+    remove.look = confirming ? PillLook::kDangerSolid : PillLook::kDanger;
+    remove.height = 48.0f;
+    remove.font = 17.0f;
+    const std::string other = Fmt(t_.chars_switch_gender, c.male ? t_.chars_female : t_.chars_male);
+    const float foot_y = inner.Max.y - Px(48.0f);
+    ImGui::PushItemFlag(ImGuiItemFlags_NoNav, true);
+    const bool by_gender = PillButton("##gender", ImVec2(inner.Min.x, foot_y), gender, other, !busy).pressed;
+    const bool by_remove = PillButton("##remove", ImVec2(inner.Min.x + PillWidth(gender, other) + Px(12.0f), foot_y), remove,
+                                      confirming ? t_.chars_remove_confirm : t_.chars_remove, !busy).pressed;
+    ImGui::PopItemFlag();
+    const bool keys = characters_focus_kind_ == 1 && !busy && !popup;
+    if (by_remove || (keys && ButtonPressed(PadButton::kX))) {
       if (confirming) removed = chosen;
       else characters_confirm_ = c.folder;
-    }
-    if (!busy) ids.push_back({ImGui::GetItemID(), ImGui::GetItemID()});
-    // X on a row of the list: Remove (twice); Y: the other gender.
-    if (characters_focus_kind_ == 1 && !busy) {
-      if (ButtonPressed(PadButton::kX)) {
-        if (confirming) removed = chosen;
-        else characters_confirm_ = c.folder;
-      } else if (ButtonPressed(PadButton::kY)) {
-        c.male = !c.male;
-        c.costume.clear();
-        changed = true;
-      }
+    } else if (by_gender || (keys && ButtonPressed(PadButton::kY))) {
+      c.male = !c.male;
+      c.costume.clear();
+      changed = true;
     }
   }
 
@@ -365,9 +394,6 @@ void App::CharactersPage(const ImRect& rect) {
     for (const characters::Character& c : characters_->characters) characters::Save(*characters_, c);
     ReadCharacters({}, true);
   }
-
-  ColumnNav(ids);
-  page_focus_ = first;
 }
 
 }  // namespace launcher

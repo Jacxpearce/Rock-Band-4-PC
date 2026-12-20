@@ -106,17 +106,17 @@ void App::TopBar(const ImRect& window) {
   std::vector<Section> sections = {{t_.nav_home, Page::kPlay}};
   if (game::kHasDlcPage) sections.push_back({t_.nav_dlc, Page::kDlc});
 #ifdef GAME_PS4_TITLE_ID
-  // A PlayStation 4 game: no Customize (no mods' rows); its custom characters (an older page, App::IsOlderPage).
+  // A PlayStation 4 game: no Customize (no mods' rows): its custom characters, and its trophies.
   sections.push_back({t_.nav_mods, Page::kCharacters});
+  sections.push_back({t_.nav_achievements, Page::kAchievements});
 #else
   sections.push_back({t_.nav_customize, Page::kModsImport});
 #endif
   sections.push_back({t_.nav_controls, Page::kControls});
   sections.push_back({t_.nav_settings, Page::kDisplay});
-  auto is_active = [&](Page page) {
-    return page == Page::kPlay ? page_ == Page::kPlay || page_ == Page::kAchievements
-                               : page_ != Page::kPlay && page_ != Page::kAchievements && OnTab(page);
-  };
+  // Achievements are Home's, unless they have a section of their own (a PlayStation 4 game's Trophies).
+  const bool trophies = std::any_of(sections.begin(), sections.end(), [](const Section& s) { return s.page == Page::kAchievements; });
+  auto is_active = [&](Page page) { return page_ == Page::kAchievements && !trophies ? page == Page::kPlay : OnTab(page); };
   constexpr Type kActive{Font::kUiBold, 18};
   constexpr Type kOther{Font::kUiSemiBold, 18};
   const float lb = KeyWidth(PadButton::kLB, KeyStyle::kBumper);
@@ -143,7 +143,7 @@ void App::TopBar(const ImRect& window) {
     ItemState state;
     // Home always (from Achievements and the profile's pages); the other sections are not redrawn yet: they open with
     // --launcher_old_pages only.
-    if (IsBoardPage(section.page) || IsOlderPage(section.page) || old_pages_) {
+    if (IsBoardPage(section.page) || old_pages_) {
       ImGui::PushID(int(i));
       state = Item("##section", tab);
       header_items_.push_back(ImGui::GetItemID());

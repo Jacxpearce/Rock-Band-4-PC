@@ -416,6 +416,17 @@ float PanelNote(const ImRect& area, float y, Icon icon, ImU32 icon_color, ImU32 
   return h;
 }
 
+float PanelHeading(const ImRect& area, float y, std::string_view kicker, std::string_view title, std::string_view text) {
+  constexpr Type kKicker{Font::kMonoBold, 13, 0.16f};
+  constexpr Type kTitle{Font::kTitle, 32, -0.01f};
+  constexpr Type kText{Font::kUiRegular, 20};
+  DrawLabel(kKicker, ImVec2(area.Min.x, y), col::kAccent, Ellipsize(kKicker, Upper(kicker), area.GetWidth()));
+  y += LineHeight(kKicker) + Px(12.0f);
+  y += DrawParagraph(kTitle, ImVec2(area.Min.x, y), area.GetWidth(), 1.15f, col::kText, title) + Px(14.0f);
+  if (!text.empty()) y += DrawParagraph(kText, ImVec2(area.Min.x, y), area.GetWidth(), 1.45f, Hex(0xD8CEC8), text);
+  return y + Px(22.0f);
+}
+
 float PanelFact(const ImRect& area, float y, std::string_view name, std::string_view value, bool path) {
   constexpr Type kName{Font::kUiRegular, 18};
   constexpr Type kValue{Font::kUiBold, 18};

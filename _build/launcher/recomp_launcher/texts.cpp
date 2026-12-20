@@ -6122,6 +6122,17 @@ Texts ForPs4(Texts t) {
   t.dlc_empty_text = "Choose the folder with your custom songs to start.";
   t.dlc_library_found = "%d add-ons, %d for this game";
   t.dlc_foreign_unused = "Not an add-on of this game: it adds nothing here.";
+  // GXNova's DLC board (page_dlc_board.cpp): its first section is the add-ons.
+  t.gx_dlc_official = "Add-ons";
+  t.gx_dlc_official_intro =
+      "Your add-ons and custom songs. The game reads them from your songs folder, without copying anything.";
+  t.gx_dlc_package = "Add-on";
+  t.gx_dlc_package_game = "Add-on's game";
+  t.gx_dlc_group_text = "%d of %d add-ons on. X turns them all on or off; A shows or hides them.";
+  t.gx_dlc_other_note = "Add-ons of another game come switched off and say \xC2\xAB%s\xC2\xBB. You can turn them on, but they may not work.";
+  t.gx_dlc_folder_foot = "The folder is read with its subfolders: add-on folders (sce_sys\\param.sfo) and custom songs.";
+  t.gx_dlc_more_folder = "More about your songs folder";
+  t.gx_dlc_copies_text = "%d add-ons copied by an earlier launcher take %s.";
   return t;
 }
 #endif
