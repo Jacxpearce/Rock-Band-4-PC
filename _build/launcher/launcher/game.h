@@ -161,7 +161,9 @@ inline constexpr std::array<const char*, 4> kSharpeningValues{"off", "low", "med
 // At most 6 values a row (GameTexts::choice_values).
 inline constexpr std::array<const char*, 5> kBrightnessValues{"-2", "-1", "0", "1", "2"};
 inline constexpr std::array<const char*, 2> kTextureFilteringValues{"game", "trilinear"};
-inline constexpr std::array<Choice, 13> kChoices{{
+// Settings > Developer Settings > Bot's player (RB4.exe's PatchBot): every player, or one by its number.
+inline constexpr std::array<const char*, 5> kBotPlayerValues{"all", "1", "2", "3", "4"};
+inline constexpr std::array<Choice, 14> kChoices{{
     {.cvar = "rb4_player1_instrument", .values = kInstrumentValues, .default_value = "controller", .group = ToggleGroup::kControlsGlyphs, .quoted = true},
     {.cvar = "rb4_player2_instrument", .values = kInstrumentValues, .default_value = "controller", .group = ToggleGroup::kControlsGlyphs, .quoted = true},
     {.cvar = "rb4_player3_instrument", .values = kInstrumentValues, .default_value = "controller", .group = ToggleGroup::kControlsGlyphs, .quoted = true},
@@ -175,6 +177,7 @@ inline constexpr std::array<Choice, 13> kChoices{{
     {.cvar = "rb4_sharpening", .values = kSharpeningValues, .default_value = "off", .group = ToggleGroup::kUpscaling, .quoted = true},
     {.cvar = "rb4_brightness", .values = kBrightnessValues, .default_value = "0", .group = ToggleGroup::kUpscaling},
     {.cvar = "rb4_texture_filtering", .values = kTextureFilteringValues, .default_value = "game", .group = ToggleGroup::kUpscaling, .quoted = true},
+    {.cvar = "rb4_bot_player", .values = kBotPlayerValues, .default_value = "all", .group = ToggleGroup::kDeveloper, .quoted = true, .needs = "rb4_bot"},
 }};
 inline constexpr bool kHighwayPreview = false;
 inline constexpr HighwayGallery kHighwayGallery{};

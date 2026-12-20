@@ -1,21 +1,28 @@
-From 56f1732e403dc46f63b45875967a941a786152a5 Mon Sep 17 00:00:00 2001
+From 298778915789412deb32f0b050fea3fa00fbbf1d Mon Sep 17 00:00:00 2001
 From: RB4Recomp <rb4@local>
 Date: Sun, 20 Dec 2026 13:21:24 -0500
 Subject: [PATCH] rb4native: Bot (the beatmatcher's own autoplay) and the star
  sound, from the launcher's options
 
-Settings > Developer Settings > Bot (rb4_bot): the gem players' beatmatcher autoplay flag (+0xE4)
-made always on, in its constructor, setter and saved state. Settings > General > Star sound off
-(rb4_star_sound = false): the game modes' play_star_sfx (+0x31) always false, as in Practice.
+Settings > Developer Settings > Bot (rb4_bot) and its player (rb4_bot_player: all, or 1 to 4): the
+gem players' beatmatcher autoplay flag (+0xE4) decided by its player number (+0xC8) in its
+constructor (a call to BotDecide) and its setter (a jump to BotSetAutoplay). Settings > General >
+Star sound off (rb4_star_sound = false): the game modes' play_star_sfx (+0x31) always false, as in
+Practice.
 ---
- src/rb4native/host/runtime.cpp | 39 ++++++++++++++++++++++++++++++++++
- 1 file changed, 39 insertions(+)
+ src/rb4native/host/runtime.cpp      | 95 +++++++++++++++++++++++++++++
+ src/rb4native/host/song_sources.cpp |  3 +
+ 2 files changed, 98 insertions(+)
 
 diff --git a/src/rb4native/host/runtime.cpp b/src/rb4native/host/runtime.cpp
-index 54a65e35..d24e33df 100644
+index 54a65e35..fd9e6307 100644
 --- a/src/rb4native/host/runtime.cpp
 +++ b/src/rb4native/host/runtime.cpp
-@@ -6,6 +6,7 @@
+@@ -3,9 +3,11 @@
+ 
+ #include "rb4native/host/runtime.h"
+ 
++#include <atomic>
  #include <cstdio>
  #include <cstdlib>
  #include <cstring>
@@ -23,7 +30,15 @@ index 54a65e35..d24e33df 100644
  #include <filesystem>
  #include <map>
  #include <set>
-@@ -229,6 +230,42 @@ void GrowGpuHeap() {
+@@ -68,6 +70,7 @@ std::vector<LoadedModule>& Modules() {
+ }
+ 
+ void PatchSongSources();  // song_sources.cpp
++u8* GameNearMemory(size_t size, uintptr_t near_address);  // song_sources.cpp: executable, a rel32 from the game
+ 
+ const LoadedModule* ModuleAt(u64 address) {
+     for (const LoadedModule& m : Modules()) {
+@@ -229,6 +232,96 @@ void GrowGpuHeap() {
      Log("gpu heap: %llu MiB (%llu MiB more for the render resolution)", size >> 20, extra >> 20);
  }
  
@@ -42,16 +57,70 @@ index 54a65e35..d24e33df 100644
 +// The launcher's Settings > Developer Settings > Bot: the beatmatcher's own autoplay (the gem
 +// players': guitar, bass, drums and keys; not the vocals). Its flag (+0xE4, read by its hit logic at
 +// 0x122F2F0, 0x122F3DA, 0x1230F20 and 0x1231361, which hits each gem on time, its error +0xE8 left at
-+// 0) is made always on: set by the constructor (0x122E203), by its setter (0x122FE60) and by a saved
-+// state put back (0x122EB23, rollback's).
++// 0) is decided by its player number (+0xC8, the constructor's second argument) and the launcher's
++// Bot player (rb4_bot_player: "all", or "1" to "4" for player numbers 0 to 3): in the constructor
++// (0x122E203, "movb $0, 0xe4(%r13)", made a call to BotDecide) and in its setter (0x122FE60, made a
++// jump to BotSetAutoplay). A saved state put back (rollback's) copies the flag as it was saved.
++u32 g_bot_players = 0;  // bit n: player number n's notes are played by the game
++
++SYSV void BotDecide(u8* self) {
++    const s32 player = *reinterpret_cast<const s32*>(self + 0xC8);
++    const bool known = player >= 0 && player < 32;
++    const bool on = known && ((g_bot_players >> player) & 1) != 0;
++    self[0xE4] = on ? 1 : 0;
++    // Each player number logged once: which one the launcher's "Player N" is.
++    static std::atomic<u32> logged{0};
++    if (known && !(logged.fetch_or(1u << player) & (1u << player))) {
++        Log("bot: player number %d (the launcher's Player %d): %s", player, player + 1,
++            on ? "the game plays its notes" : "played by the player");
++    }
++}
++
++SYSV void BotSetAutoplay(u8* self, bool) { BotDecide(self); }
++
 +void PatchBot() {
-+    const bool ok =
-+        PatchCode(0x122E203, {0x41, 0xC6, 0x85, 0xE4, 0x00, 0x00, 0x00, 0x00},
-+                  {0x41, 0xC6, 0x85, 0xE4, 0x00, 0x00, 0x00, 0x01}, "bot: the constructor") &&  // movb $1
-+        PatchCode(0x122FE60, {0x40, 0x88, 0xB7, 0xE4, 0x00, 0x00, 0x00},
-+                  {0xC6, 0x87, 0xE4, 0x00, 0x00, 0x00, 0x01}, "bot: the setter") &&  // movb $1, 0xe4(%rdi)
-+        PatchCode(0x122EB23, {0x41, 0x8A, 0x46, 0x54}, {0xB0, 0x01, 0x90, 0x90}, "bot: the saved state");  // mov $1, %al
-+    Log(ok ? "bot: on (the game's autoplay)" : "bot: not applied");
++    const std::string who = Option("rb4_bot_player");
++    g_bot_players = who.size() == 1 && who[0] >= '1' && who[0] <= '4' ? 1u << (who[0] - '1') : ~0u;
++    constexpr u64 kConstructor = 0x122E203;
++    constexpr u64 kSetter = 0x122FE60;  // 16 bytes to the next function: its "ret" and nops
++    auto* ctor = reinterpret_cast<unsigned char*>(g_image.base + kConstructor);
++    auto* setter = reinterpret_cast<unsigned char*>(g_image.base + kSetter);
++    const unsigned char ctor_expected[] = {0x41, 0xC6, 0x85, 0xE4, 0x00, 0x00, 0x00, 0x00};
++    const unsigned char setter_expected[] = {0x40, 0x88, 0xB7, 0xE4, 0x00, 0x00, 0x00, 0xC3};
++    if (std::memcmp(ctor, ctor_expected, sizeof(ctor_expected)) != 0 ||
++        std::memcmp(setter, setter_expected, sizeof(setter_expected)) != 0) {
++        Log("bot: not where version 2.21 has it; left as it is");
++        return;
++    }
++    // The constructor's stub: the caller-saved registers kept (the constructor goes on with them),
++    // BotDecide(this = r13) called with the stack aligned (16 at the call site, then 8 + 9 pushes).
++    unsigned char* stub = GameNearMemory(64, uintptr_t(ctor));
++    if (!stub) {
++        Log("bot: no memory near the game's code; left as it is");
++        return;
++    }
++    const u64 decide = reinterpret_cast<u64>(&BotDecide);
++    size_t n = 0;
++    const unsigned char save[] = {0x50, 0x51, 0x52, 0x56, 0x57, 0x41, 0x50, 0x41, 0x51, 0x41, 0x52, 0x41, 0x53,
++                                  0x4C, 0x89, 0xEF,  // mov rdi, r13
++                                  0x48, 0xB8};       // mov rax, imm64
++    std::memcpy(stub + n, save, sizeof(save)), n += sizeof(save);
++    std::memcpy(stub + n, &decide, 8), n += 8;
++    const unsigned char restore[] = {0xFF, 0xD0,  // call rax
++                                     0x41, 0x5B, 0x41, 0x5A, 0x41, 0x59, 0x41, 0x58, 0x5F, 0x5E, 0x5A, 0x59, 0x58,
++                                     0xC3};
++    std::memcpy(stub + n, restore, sizeof(restore)), n += sizeof(restore);
++    FlushInstructionCache(GetCurrentProcess(), stub, n);
++    const s32 rel = s32(s64(reinterpret_cast<u64>(stub)) - s64(reinterpret_cast<u64>(ctor) + 5));
++    ctor[0] = 0xE8;  // call stub, then 3 nops
++    std::memcpy(ctor + 1, &rel, 4);
++    ctor[5] = ctor[6] = ctor[7] = 0x90;
++    // The setter: "mov rax, BotSetAutoplay; jmp rax" (12 bytes), its arguments as the game passed them.
++    const u64 set = reinterpret_cast<u64>(&BotSetAutoplay);
++    setter[0] = 0x48, setter[1] = 0xB8;
++    std::memcpy(setter + 2, &set, 8);
++    setter[10] = 0xFF, setter[11] = 0xE0;
++    Log("bot: on for %s (the game's autoplay)", who.size() == 1 ? ("player " + who).c_str() : "every player");
 +}
 +
 +// The launcher's Settings > General > Star sound, off: the game mode's play_star_sfx (+0x31 of the
@@ -66,7 +135,7 @@ index 54a65e35..d24e33df 100644
  SYSV void GameExit() {
      Log("the game called its exit function");
      ExitProcess(0);
-@@ -330,6 +367,8 @@ void PrepareImage(const fs::path& game_folder) {
+@@ -330,6 +423,8 @@ void PrepareImage(const fs::path& game_folder) {
          *reinterpret_cast<volatile u8*>(g_image.base + 0x1b33ba8) = 1;
          Log("rock shop: everything unlocked (the game's own cheat)");
      }
@@ -75,6 +144,18 @@ index 54a65e35..d24e33df 100644
      g_prepared = true;
  }
  
+diff --git a/src/rb4native/host/song_sources.cpp b/src/rb4native/host/song_sources.cpp
+index de2a8c71..bd0c5c40 100644
+--- a/src/rb4native/host/song_sources.cpp
++++ b/src/rb4native/host/song_sources.cpp
+@@ -619,4 +619,7 @@ void PatchSongSources() {
+     Log("song sources: the player's own sources on (song library, source filter, headers)");
+ }
+ 
++// AllocateNear for the runtime's other patches of the game's code (runtime.cpp, the bot).
++u8* GameNearMemory(size_t size, uintptr_t near_address) { return AllocateNear(size, near_address); }
++
+ }  // namespace rb4
 -- 
 2.43.0
 
