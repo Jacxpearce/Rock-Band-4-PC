@@ -697,7 +697,9 @@ void App::SettingsRowsOf(Page page, Options& o, std::vector<OptionRow>& rows) {
       row.apply = [&o](int index) { o.display = index; };
       push(std::move(row));
     }
-    // Resolution: the window's size; the monitor's in fullscreen and borderless.
+    // Resolution: the window's size; the monitor's in fullscreen and borderless. Not a PlayStation 4 game's: its
+    // window and its fullscreen follow its render resolution (below), so the row could never change.
+#ifndef GAME_PS4_TITLE_ID
     {
       OptionRow row;
       row.id = "resolution";
@@ -733,6 +735,7 @@ void App::SettingsRowsOf(Page page, Options& o, std::vector<OptionRow>& rows) {
       row.child = true;  // under Display mode, which decides it
       push(std::move(row));
     }
+#endif
     // The game's own rows about the picture's size (Rock Band 4's render resolution), under the window's.
     toggle_rows(game::ToggleGroup::kScreen);
     // Image format, the image's aspect ratio: NativeXRenderer renders the screen's (filling it), 16:9, 21:9 or 32:9, with

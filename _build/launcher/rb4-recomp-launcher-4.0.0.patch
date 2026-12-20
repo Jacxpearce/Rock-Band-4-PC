@@ -11014,6 +11014,24 @@ index e28e9e3..b184de5 100644
  }
  
  // "1,4 GB", or "350 MB" below a gigabyte.
+diff --git a/page_home.cpp b/page_home.cpp
+index 021f02d..4922068 100644
+--- a/page_home.cpp
++++ b/page_home.cpp
+@@ -137,9 +137,13 @@ void App::HomePage(ImVec2 size) {
+   {
+     constexpr Type kMeta{Font::kMonoMedium, 15, 0.08f};
+     const std::string version = std::string("v") + kVersion;
++#ifdef GAME_PS4_TITLE_ID
++    const char* drawn_by = "VULKAN";  // a PlayStation 4 game: the emulator's renderer, Vulkan only
++#else
+     const char* drawn_by = o.native   ? "NATIVEXRENDERER \xC2\xB7 VULKAN"
+                            : o.vulkan ? "XENOS \xC2\xB7 VULKAN"
+                                       : "XENOS \xC2\xB7 DIRECT3D 12";
++#endif
+     const float h = LineHeight(kMeta);
+     DrawLabel(kMeta, ImVec2(left, y), ink::kQuiet, version);
+     const float x = left + MeasureText(kMeta, version).x + Px(14.0f);
 diff --git a/page_install.cpp b/page_install.cpp
 index aba8d39..1d6a33a 100644
 --- a/page_install.cpp
@@ -11253,7 +11271,7 @@ index bed2a28..d87aaaf 100644
  
  // A dialog's card, `height` pixels high, 150 dp from the window's top (or centred, when it is too tall for that).
 diff --git a/page_settings.cpp b/page_settings.cpp
-index 4e941a7..96999ff 100644
+index 4e941a7..1a61e49 100644
 --- a/page_settings.cpp
 +++ b/page_settings.cpp
 @@ -7,6 +7,8 @@
@@ -11391,7 +11409,17 @@ index 4e941a7..96999ff 100644
          const game::Choice& choice = game::kChoices[i];
          const int before = o.choices[i];
          o.choices[i] = index;
-@@ -627,12 +704,24 @@ void App::SettingsRowsOf(Page page, Options& o, std::vector<OptionRow>& rows) {
+@@ -620,19 +697,33 @@ void App::SettingsRowsOf(Page page, Options& o, std::vector<OptionRow>& rows) {
+       row.apply = [&o](int index) { o.display = index; };
+       push(std::move(row));
+     }
+-    // Resolution: the window's size; the monitor's in fullscreen and borderless.
++    // Resolution: the window's size; the monitor's in fullscreen and borderless. Not a PlayStation 4 game's: its
++    // window and its fullscreen follow its render resolution (below), so the row could never change.
++#ifndef GAME_PS4_TITLE_ID
+     {
+       OptionRow row;
+       row.id = "resolution";
        row.title = t_.resolution;
        row.sub = t_.resolution_hint_window;
        row.help = t_.resolution_hint_window;
@@ -11417,10 +11445,11 @@ index 4e941a7..96999ff 100644
        }
        for (size_t i = 0; i < settings_.window_sizes.size(); ++i) {
          row.values.push_back(SizeText(settings_.window_sizes[i]));
-@@ -644,26 +733,35 @@ void App::SettingsRowsOf(Page page, Options& o, std::vector<OptionRow>& rows) {
+@@ -644,26 +735,36 @@ void App::SettingsRowsOf(Page page, Options& o, std::vector<OptionRow>& rows) {
        row.child = true;  // under Display mode, which decides it
        push(std::move(row));
      }
++#endif
 +    // The game's own rows about the picture's size (Rock Band 4's render resolution), under the window's.
 +    toggle_rows(game::ToggleGroup::kScreen);
      // Image format, the image's aspect ratio: NativeXRenderer renders the screen's (filling it), 16:9, 21:9 or 32:9, with
@@ -11457,7 +11486,7 @@ index 4e941a7..96999ff 100644
        } else if (applies) {
          offer(screen);
          offer(kAspect16x9);
-@@ -677,11 +775,19 @@ void App::SettingsRowsOf(Page page, Options& o, std::vector<OptionRow>& rows) {
+@@ -677,11 +778,19 @@ void App::SettingsRowsOf(Page page, Options& o, std::vector<OptionRow>& rows) {
          // Each stored as Options::native_aspect: 0 for the screen's, which follows another monitor or window size.
          std::vector<double> stored;
          bool bars = o.native_aspect > 0.0 && SameAspect(o.native_aspect, kAspect16x9);
@@ -11479,7 +11508,7 @@ index 4e941a7..96999ff 100644
            row.tags.push_back(own ? t_.format_your_screen : "");
            row.tag_accent.push_back(true);
            stored.push_back(own ? 0.0 : aspects[i]);
-@@ -747,6 +853,26 @@ void App::SettingsRowsOf(Page page, Options& o, std::vector<OptionRow>& rows) {
+@@ -747,6 +856,26 @@ void App::SettingsRowsOf(Page page, Options& o, std::vector<OptionRow>& rows) {
        push(std::move(row));
      }
      toggle_rows(game::ToggleGroup::kSmoothness);
@@ -11506,7 +11535,7 @@ index 4e941a7..96999ff 100644
    } else if (category == kCategoryGraphics) {
      // What draws the game (it decides what can be chosen below), how its 3D scene is enlarged, and the image's detail.
      // With Xenos the internal resolution is the scale's, among the image's rows.
-@@ -1010,6 +1136,8 @@ void App::SettingsRowsOf(Page page, Options& o, std::vector<OptionRow>& rows) {
+@@ -1010,6 +1139,8 @@ void App::SettingsRowsOf(Page page, Options& o, std::vector<OptionRow>& rows) {
            std::string text = SizeText(size);
            if (!heights[i]) {
              text = std::string(t_.automatic) + " (" + text + ")";
@@ -11515,7 +11544,7 @@ index 4e941a7..96999ff 100644
            } else if (size == Size{kGuestWidth, kGuestHeight}) {
              text += std::string(" ") + t_.original;
            }
-@@ -1333,6 +1461,16 @@ void App::SettingsRowsOf(Page page, Options& o, std::vector<OptionRow>& rows) {
+@@ -1333,6 +1464,16 @@ void App::SettingsRowsOf(Page page, Options& o, std::vector<OptionRow>& rows) {
      }
    } else if (category == kCategorySound) {
      toggle_rows(game::ToggleGroup::kModsSound);
@@ -11532,7 +11561,7 @@ index 4e941a7..96999ff 100644
    } else if (category == kCategoryTools) {
      toggle_rows(game::ToggleGroup::kModsTools);
      push(DebugKeysRow(o));
-@@ -1544,7 +1682,10 @@ void App::SettingsRowsOf(Page page, Options& o, std::vector<OptionRow>& rows) {
+@@ -1544,7 +1685,10 @@ void App::SettingsRowsOf(Page page, Options& o, std::vector<OptionRow>& rows) {
    }
  }
  
@@ -11544,7 +11573,7 @@ index 4e941a7..96999ff 100644
    Options& o = settings_.o;
    const game::GameTexts& own = game::GameTextsFor(language_);
    bool changed = false;
-@@ -1560,7 +1701,8 @@ void App::SettingsPage(const ImRect& rect) {
+@@ -1560,7 +1704,8 @@ void App::SettingsPage(const ImRect& rect) {
    }
    const bool mods_tab = IsModsPage(page_);
    const bool custom_tab = IsCustomPage(page_);
@@ -11554,7 +11583,7 @@ index 4e941a7..96999ff 100644
  
    // --- The rows of the category ---
    const char* online_intro = game::kOnlineByAddress ? t_.settings_intro_online : t_.settings_intro_online_steam;
-@@ -1569,19 +1711,19 @@ void App::SettingsPage(const ImRect& rect) {
+@@ -1569,19 +1714,19 @@ void App::SettingsPage(const ImRect& rect) {
                                           t_.group_instruments, t_.group_custom_characters, t_.group_custom_songs,
                                           t_.nav_display,   t_.nav_graphics,
                                           t_.nav_effects,   t_.nav_audio,      t_.nav_game,     t_.nav_online,
@@ -11577,7 +11606,7 @@ index 4e941a7..96999ff 100644
    Size output = settings_.OutputSize();
  
    // --- The layout (dp from the page's top left; the mockup's 1280 x 760 board, "propuesta A v2"): the title at 56,
-@@ -1598,9 +1740,9 @@ void App::SettingsPage(const ImRect& rect) {
+@@ -1598,9 +1743,9 @@ void App::SettingsPage(const ImRect& rect) {
  
    // The title and the categories: a dot marks the current one; up and down change it at once, right (or A) goes to
    // its rows.
@@ -11589,7 +11618,7 @@ index 4e941a7..96999ff 100644
      // No wider than the column, clear of the intro at 300 (German's EINSTELLUNGEN).
      float width = MeasureText(title, label).x;
      if (width > Px(216.0f)) title.size *= Px(216.0f) / width;
-@@ -1613,10 +1755,15 @@ void App::SettingsPage(const ImRect& rect) {
+@@ -1613,10 +1758,15 @@ void App::SettingsPage(const ImRect& rect) {
      });
      // The Mods tab's sections that have rows (the Tools' Debug keys in every game), Settings' categories.
      std::vector<std::pair<Page, const char*>> categories;
@@ -11607,7 +11636,7 @@ index 4e941a7..96999ff 100644
        if (mods_tab && !ModsSectionHasRows(*module_, c)) continue;
        if (custom_tab && !module_->HasPage(PageOf(c))) continue;
        categories.push_back({PageOf(c), category_labels[c]});
-@@ -1662,18 +1809,24 @@ void App::SettingsPage(const ImRect& rect) {
+@@ -1662,18 +1812,24 @@ void App::SettingsPage(const ImRect& rect) {
      ColumnNav(category_ids);
      constexpr Type kNote{Font::kRegular, 15};
      float note_width = Px(236.0f);
@@ -11636,7 +11665,7 @@ index 4e941a7..96999ff 100644
    if (category == kCategoryUpdates) {
      UpdatesCategory(ImRect(ImVec2(rows_left, page_top + Px(68.0f)), ImVec2(rows_right, foot_top - Px(8.0f))));
      ImRect foot(ImVec2(rows_left, foot_top), ImVec2(rows_right, foot_top + Px(52.0f)));
-@@ -1714,7 +1867,12 @@ void App::SettingsPage(const ImRect& rect) {
+@@ -1714,7 +1870,12 @@ void App::SettingsPage(const ImRect& rect) {
    selected = std::clamp(selected, 0, std::max(0, int(rows.size()) - 1));
    settings_row_id_ = rows.empty() ? std::string() : rows[size_t(selected)].id;
    ImRect list(ImVec2(rows_left, page_top + Px(68.0f)), ImVec2(rows_right + Px(16.0f), foot_top - Px(8.0f)));
@@ -11650,7 +11679,7 @@ index 4e941a7..96999ff 100644
    ImVec2 origin = ImGui::GetCursorScreenPos();
    float y = origin.y;
    const float row_left = origin.x;
-@@ -1772,7 +1930,17 @@ void App::SettingsPage(const ImRect& rect) {
+@@ -1772,7 +1933,17 @@ void App::SettingsPage(const ImRect& rect) {
        }
      }
    }
@@ -11669,7 +11698,7 @@ index 4e941a7..96999ff 100644
    const float dt = ImGui::GetIO().DeltaTime;
    bool moving = settings_hover_candidate_ >= 0;
    settings_row_rects_.assign(rows.size(), ImRect());
-@@ -1794,7 +1962,7 @@ void App::SettingsPage(const ImRect& rect) {
+@@ -1794,7 +1965,7 @@ void App::SettingsPage(const ImRect& rect) {
      // The current row grows to show its line of help and its arrows: the one in focus, the mouse's, or the last one
      // chosen. Launcher 3.22: it opens (and the one before closes) over kOpenSeconds, eased in and out: the two rows
      // change by the same height at every moment, so the rows under the mouse stay where they are.
@@ -11678,7 +11707,7 @@ index 4e941a7..96999ff 100644
      ImGui::PushID(row.id.c_str());
      float& open = settings_row_open_.try_emplace(ImGui::GetID("##row"), big ? 1.0f : 0.0f).first->second;
      if (fresh || !motion) {
-@@ -1843,7 +2011,7 @@ void App::SettingsPage(const ImRect& rect) {
+@@ -1843,7 +2014,7 @@ void App::SettingsPage(const ImRect& rect) {
      const bool editing = RowEditing(row_id);
      if (int delta = EditingStep(row_id)) {
        step(delta);
@@ -11687,7 +11716,7 @@ index 4e941a7..96999ff 100644
                 (g.NavMoveDir == ImGuiDir_Left || g.NavMoveDir == ImGuiDir_Right)) {
        if (g.NavMoveDir == ImGuiDir_Left) RequestFocus(category_focus_);
        ImGui::NavMoveRequestCancel();
-@@ -1874,9 +2042,16 @@ void App::SettingsPage(const ImRect& rect) {
+@@ -1874,9 +2045,16 @@ void App::SettingsPage(const ImRect& rect) {
          }
        } else if (row.is_switch && toggle_hit.Contains(ImGui::GetIO().MouseClickedPos[ImGuiMouseButton_Left])) {
          step(1);
@@ -11704,7 +11733,7 @@ index 4e941a7..96999ff 100644
  
      // X on a folding group in focus: all its rows on, or off when all are (as Mods > Characters' games).
      if (row.fold && nav_here && !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId) &&
-@@ -2046,17 +2221,18 @@ void App::SettingsPage(const ImRect& rect) {
+@@ -2046,17 +2224,18 @@ void App::SettingsPage(const ImRect& rect) {
    }
    ImGui::SetCursorScreenPos(origin);
    ImGui::Dummy(ImVec2(row_right - row_left, y - origin.y));
@@ -11727,7 +11756,7 @@ index 4e941a7..96999ff 100644
      ImRect foot(ImVec2(rows_left, foot_top), ImVec2(rows_right, foot_top + Px(52.0f)));
      FillRect(ImRect(foot.Min, ImVec2(foot.Max.x, foot.Min.y + Snap(Px(1.0f)))), col::kHairline);
      // "Reset display": the category's name in lower case inside the sentence, but in German, whose nouns keep their
-@@ -2116,6 +2292,9 @@ void App::SettingsPage(const ImRect& rect) {
+@@ -2116,6 +2295,9 @@ void App::SettingsPage(const ImRect& rect) {
          case kCategoryTools:
            ResetModsTools(o);
            break;
@@ -11737,7 +11766,7 @@ index 4e941a7..96999ff 100644
          default:
            ResetOnline(o);
            break;
-@@ -2126,7 +2305,7 @@ void App::SettingsPage(const ImRect& rect) {
+@@ -2126,7 +2308,7 @@ void App::SettingsPage(const ImRect& rect) {
    }
  
    // Y: the current row's whole help.
@@ -11746,7 +11775,7 @@ index 4e941a7..96999ff 100644
      const OptionRow& row = rows[size_t(selected)];
      OpenInfo(t_.more_info, row.title, row.Help(), row.bullets);
    }
-@@ -2140,4 +2319,43 @@ void App::SettingsPage(const ImRect& rect) {
+@@ -2140,4 +2322,43 @@ void App::SettingsPage(const ImRect& rect) {
    }
  }
  

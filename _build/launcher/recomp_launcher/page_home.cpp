@@ -137,9 +137,13 @@ void App::HomePage(ImVec2 size) {
   {
     constexpr Type kMeta{Font::kMonoMedium, 15, 0.08f};
     const std::string version = std::string("v") + kVersion;
+#ifdef GAME_PS4_TITLE_ID
+    const char* drawn_by = "VULKAN";  // a PlayStation 4 game: the emulator's renderer, Vulkan only
+#else
     const char* drawn_by = o.native   ? "NATIVEXRENDERER \xC2\xB7 VULKAN"
                            : o.vulkan ? "XENOS \xC2\xB7 VULKAN"
                                       : "XENOS \xC2\xB7 DIRECT3D 12";
+#endif
     const float h = LineHeight(kMeta);
     DrawLabel(kMeta, ImVec2(left, y), ink::kQuiet, version);
     const float x = left + MeasureText(kMeta, version).x + Px(14.0f);
