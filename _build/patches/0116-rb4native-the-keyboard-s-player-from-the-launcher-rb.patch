@@ -1,0 +1,98 @@
+From 6beff17af8702e324a35065f05451335356ccd20 Mon Sep 17 00:00:00 2001
+From: RB4Recomp <rb4@local>
+Date: Sun, 20 Dec 2026 14:01:58 -0500
+Subject: [PATCH] rb4native: the keyboard's player from the launcher
+ (rb4_keyboard_player)
+
+The keyboard plays as player 1 by default, or as the player the launcher's Controls > Keyboard >
+Player gives it (1 to 4), so a second player can use the keyboard while player 1 has a controller.
+---
+ src/rb4native/host/lib_pad.cpp | 32 ++++++++++++++++++++++----------
+ 1 file changed, 22 insertions(+), 10 deletions(-)
+
+diff --git a/src/rb4native/host/lib_pad.cpp b/src/rb4native/host/lib_pad.cpp
+index 88c41e26..56e75160 100644
+--- a/src/rb4native/host/lib_pad.cpp
++++ b/src/rb4native/host/lib_pad.cpp
+@@ -5,8 +5,9 @@
+ // reads it, through the controller's layout from the launcher (rb4/controller_remap.h), and becomes
+ // the PS4 pad report: buttons, sticks, analog triggers. A player who plays a guitar or a drum kit
+ // gets the instrument's report on top (input/instruments.h: the controller as an instrument, a
+-// MIDI kit or a USB dongle). Player 1 also has the keyboard, with the keys of the launcher's
+-// keyboard page (keybind_* in rb4_options.toml; user\input_config\default.ini without them).
++// MIDI kit or a USB dongle). One player also has the keyboard (player 1, or the launcher's
++// Controls > Keyboard > Player: rb4_keyboard_player), with the keys of the launcher's keyboard page
++// (keybind_* in rb4_options.toml; user\input_config\default.ini without them).
+ 
+ #include <algorithm>
+ #include <array>
+@@ -324,7 +325,7 @@ std::vector<KeyBinding> LauncherBindings() {
+ const std::vector<KeyBinding>& KeyBindings() {
+     static const std::vector<KeyBinding> bindings = [] {
+         if (auto launcher = LauncherBindings(); !launcher.empty()) {
+-            Log("input: %zu keyboard keys for player 1, from the launcher's keyboard page",
++            Log("input: %zu keyboard keys, from the launcher's keyboard page",
+                 launcher.size());
+             return launcher;
+         }
+@@ -363,7 +364,7 @@ const std::vector<KeyBinding>& KeyBindings() {
+                 out.push_back({key, 0, a->second.first, a->second.second});
+             }
+         }
+-        Log("input: %zu keyboard keys for player 1, from user\\input_config\\default.ini",
++        Log("input: %zu keyboard keys, from user\\input_config\\default.ini",
+             out.size());
+         return out;
+     }();
+@@ -504,6 +505,17 @@ void ApplyAutoStrum(int player, OrbisPadData& data) {
+ 
+ // ---- The report
+ 
++// The keyboard's player (rb4_keyboard_player, 1 to 4; 1 without it), read once.
++int KeyboardPlayer() {
++    static const int player = [] {
++        const std::string value = Option("rb4_keyboard_player");
++        const int p = value.size() == 1 && value[0] >= '1' && value[0] <= '4' ? value[0] - '0' : 1;
++        Log("input: the keyboard is player %d's", p);
++        return p;
++    }();
++    return player;
++}
++
+ u8 Stick(int value) {
+     return u8(std::clamp((value + 32768) >> 8, 0, 255));
+ }
+@@ -549,16 +561,16 @@ void ReadController(int player, OrbisPadData& data) {
+         data.connected = true;
+         data.connectedCount = 1;
+     }
+-    // A guitar or drum kit's report from the controller first; then player 1's keyboard: added to a
+-    // guitar's as a guitar (ApplyKeyboardGuitar), else as the controller's buttons.
++    // A guitar or drum kit's report from the controller first; then the keyboard's player's keyboard:
++    // added to a guitar's as a guitar (ApplyKeyboardGuitar), else as the controller's buttons.
+     Input::Instruments::Apply(player, pad, data);
+-    if (player == 1) {
+-        if (Input::Instruments::GetDeviceClass(1) == OrbisPadDeviceClass::Guitar) {
++    if (player == KeyboardPlayer()) {
++        if (Input::Instruments::GetDeviceClass(player) == OrbisPadDeviceClass::Guitar) {
+             ApplyKeyboardGuitar(data);
+         } else {
+             ApplyKeyboard(data);
+         }
+-        data.connected = true;  // player 1 always has the keyboard
++        data.connected = true;  // the keyboard's player always has it
+         data.connectedCount = 1;
+     }
+     if (Input::Instruments::GetDeviceClass(player) == OrbisPadDeviceClass::Guitar) {
+@@ -567,7 +579,7 @@ void ReadController(int player, OrbisPadData& data) {
+ }
+ 
+ bool Connected(int player) {
+-    return player == 1 || g_players[size_t(player - 1)].gamepad ||
++    return player == KeyboardPlayer() || g_players[size_t(player - 1)].gamepad ||
+            Input::Instruments::HasInstrumentDevice(player);
+ }
+ 
+-- 
+2.43.0
+

@@ -1852,6 +1852,39 @@ ControlSlot SlotOf(const Label& label) {
 }  // namespace
 
 #ifdef GAME_PS4_TITLE_ID
+// The keyboard's player (1-4; game.h's rb4_keyboard_player, RB4.exe's pad library gives it the keyboard).
+int App::KeyboardPlayer() const {
+  for (size_t i = 0; i < game::kChoices.size(); ++i) {
+    if (std::string_view(game::kChoices[i].cvar) == "rb4_keyboard_player") return settings_.o.choices[i] + 1;
+  }
+  return 1;
+}
+
+// The keyboard's rows of a PlayStation 4 game: its player, then that player's (PlayerRows).
+void App::KeyboardPlayerRows(std::vector<ControlRow>& rows) {
+  int choice = -1;
+  for (size_t i = 0; i < game::kChoices.size(); ++i) {
+    if (std::string_view(game::kChoices[i].cvar) == "rb4_keyboard_player") choice = int(i);
+  }
+  if (choice >= 0) {
+    ControlRow row;
+    row.kind = ControlRow::Kind::kChoice;
+    row.id = "keyboard_player";
+    row.label = t_.controls_col_player;
+    row.desc = t_.controls_keyboard_player_desc;
+    for (int n = 1; n <= 4; ++n) row.values.push_back(Format(t_.controls_player_n, std::to_string(n)));
+    row.index = settings_.o.choices[size_t(choice)];
+    row.default_index = 0;
+    row.wrap = false;
+    row.apply = [this, choice](int index) {
+      settings_.o.choices[size_t(choice)] = index;
+      Changed();
+    };
+    rows.push_back(std::move(row));
+  }
+  PlayerRows(KeyboardPlayer(), rows);
+}
+
 // A PlayStation 4 game's rows of player `player` (1-4; game.h's rb4_player<N>_instrument and _auto_strum): what it plays
 // in the game, and auto strum while that is a guitar.
 void App::PlayerRows(int player, std::vector<ControlRow>& rows) {
@@ -1972,6 +2005,9 @@ std::vector<ControlDevice> App::ControlDevices() {
     d.name = t_.device_keyboard;
     d.icon = Icon::kKeyboard;
     d.status = settings_.o.mnk ? t_.keyboard_status_on : t_.keyboard_status_off;
+#ifdef GAME_PS4_TITLE_ID
+    if (settings_.o.mnk) d.status = Format(t_.controls_player_n, std::to_string(KeyboardPlayer()));
+#endif
     d.dot = settings_.o.mnk ? col::kSuccess : 0;
     d.chosen = !pad && !microphone;
     devices.push_back(std::move(d));

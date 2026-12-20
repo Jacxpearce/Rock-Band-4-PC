@@ -588,7 +588,7 @@ index ee9a639..b320b22 100644
  bool WriteAchievementList(const std::filesystem::path& exe_dir);
  
 diff --git a/app.cpp b/app.cpp
-index 5d2949a..a0d02fd 100644
+index 5d2949a..caf1a49 100644
 --- a/app.cpp
 +++ b/app.cpp
 @@ -5,13 +5,18 @@
@@ -674,6 +674,15 @@ index 5d2949a..a0d02fd 100644
    // Without the first run (RecompLauncher set the game up: its Easy Setup and the --prepare step), a game without its
    // files says so on Home instead (setup_missing_).
    if (installing_ && !ModuleOn(gxnova::Module::kDiscInstall)) {
+@@ -226,7 +251,7 @@ bool App::Busy() const {
+   // focus_page_ waits for the page, which the first run's screens do not draw.
+   return listen_bind_ >= 0 || pad_listen_ >= 0 || song_listen_ >= 0 || whammy_cal_.step != WhammyCalibration::kOff ||
+          FocusRequested() ||
+-         Animating() || BackdropBusy() ||
++         Animating() || BackdropBusy() || top_pill_moving_ ||
+          (focus_page_ && !installing_ && profile_dialog_ == ProfileDialog::kNone) || controls_focus_mapping_ ||
+          std::chrono::steady_clock::now() < notice_until_ || achievements_loading_.valid() ||
+          std::chrono::steady_clock::now() < settings_moving_until_ ||
 @@ -236,6 +261,7 @@ bool App::Busy() const {
           dlc_install_.Get().state == DlcInstall::State::kRunning || mic_meter_.stream || preparing_ ||
           mod_packs_scan_.valid() || mod_pack_adding_.valid() ||
@@ -1022,7 +1031,7 @@ index 5d2949a..a0d02fd 100644
        if (!installing_ && page_ == Page::kModsPacks && event.drop.data) {
          AddModPackFrom(event.drop.data, false);
 diff --git a/app.h b/app.h
-index 013357c..ef61bfc 100644
+index 013357c..044d3f7 100644
 --- a/app.h
 +++ b/app.h
 @@ -27,6 +27,9 @@
@@ -1055,17 +1064,19 @@ index 013357c..ef61bfc 100644
    // The tab a page is under: the settings' categories are one; the profile's pages none (kCount).
    static Page TabOf(Page page);
    ImGuiID last_page_focus_ = 0;  // page_focus_ as the last frame left it
-@@ -335,6 +344,9 @@ class App {
+@@ -335,6 +344,11 @@ class App {
    void ChooseControlDevice(const ControlDevice& device);
    void PadControlRows(const ControlDevice& pad, std::vector<ControlRow>& rows);
    void KeyControlRows(std::vector<ControlRow>& rows);
 +#ifdef GAME_PS4_TITLE_ID
 +  void PlayerRows(int player, std::vector<ControlRow>& rows);  // a PlayStation 4 game's player's instrument, auto strum
++  void KeyboardPlayerRows(std::vector<ControlRow>& rows);       // the keyboard's player, then PlayerRows
++  int KeyboardPlayer() const;                                   // 1-4
 +#endif
    void MicControlRows(std::vector<ControlRow>& rows);
    void ResetControlDevice(const ControlDevice& device);
    void OpenControlTips(const ControlDevice& device);
-@@ -371,7 +383,11 @@ class App {
+@@ -371,7 +385,11 @@ class App {
    void ClearCalibration(SDL_JoystickID id, bool tilt);
    // The Settings tab's categories (launcher 3.28): Display, Graphics, Effects, Audio, Game, Mods and Online (pages
    // kDisplay to kOnline).
@@ -1078,7 +1089,7 @@ index 013357c..ef61bfc 100644
    // A Settings category's or Mods section's rows (page_settings.cpp), for `o` (the defaults' too: GXNova's reset).
    void SettingsRowsOf(Page page, Options& o, std::vector<OptionRow>& rows);
    // GXNova's Settings (page_settings_board.cpp, Gustavo's 2026-12-11 design): its sections (General is the Game
-@@ -444,7 +460,15 @@ class App {
+@@ -444,7 +462,15 @@ class App {
    std::unordered_map<uint64_t, bool> axes_over_;
    // The buttons' glyphs: the controller or the keyboard used last (ui::SetGlyphStyle); until then, a connected
    // controller's, or the keyboard's.
@@ -1095,7 +1106,7 @@ index 013357c..ef61bfc 100644
    ui::GlyphStyle glyph_style_ = ui::GlyphStyle::kKeyboard;
    const char* view_label_ = "View";
    bool glyphs_chosen_ = false;
-@@ -453,7 +477,7 @@ class App {
+@@ -453,7 +479,7 @@ class App {
    ImGuiID header_focus_ = 0;   // the header's control up from the page reaches: the current tab, or the avatar
    std::vector<ImGuiID> header_items_;  // the header's controls (tabs, Donate, avatar), this frame
    ImGuiID category_focus_ = 0; // the Settings tab's current category button
@@ -1104,7 +1115,7 @@ index 013357c..ef61bfc 100644
    std::string settings_row_id_;  // the id of that row on the page shown (the footer's hints)
    // The folding groups' rows that are open, by their keys (page_settings.cpp's fold_group; a module's lists too).
    std::map<std::string, bool> row_group_open_;
-@@ -543,6 +567,14 @@ class App {
+@@ -543,6 +569,14 @@ class App {
    // The Controls tab's microphone (page_microphone.cpp): chosen among the devices; its recording device heard for the
    // level meter while its rows are drawn (closed in the first frame without them).
    bool microphone_selected_ = false;
@@ -1119,7 +1130,7 @@ index 013357c..ef61bfc 100644
    struct MicMeter {
      SDL_AudioStream* stream = nullptr;
      std::string device;  // the usb_microphone_1 value it was opened for
-@@ -675,6 +707,12 @@ class App {
+@@ -675,6 +709,12 @@ class App {
    // The DLC page (dlc.h), in the game's mode (game::kDlcMode); the folder dialog, or a folder dropped on the window.
    // Both modes list the packages extracted into the game's content folder (ListDlc), each on or off.
    void BrowseDlc();
@@ -1132,7 +1143,7 @@ index 013357c..ef61bfc 100644
    void ListDlc();
    void PollDlc();
    // kFolder (page_dlc.cpp): the player's DLC folder, its packages read by the game where they are, each on or off; and
-@@ -686,10 +724,34 @@ class App {
+@@ -686,10 +726,40 @@ class App {
    void ReadDlcLibrary();
    // "Remove copies": the extracted copies of the folder's packages, deleted once the player confirms (its dialog).
    void DlcFreeDialog();
@@ -1163,11 +1174,17 @@ index 013357c..ef61bfc 100644
    std::future<DlcLibrary> dlc_scan_;
    std::optional<DlcLibrary> dlc_library_;
    bool dlc_rescan_ = false;  // a change while the folder was read: read it again
-+  bool dlc_stopped_for_update_ = false;  // StopDlcScans while an update runs (App::Poll)
++  bool dlc_stopped_for_update_ = false;
++  // The top bar's white pill (board_shell.cpp, TopBar): where it glides from and to (from the bar's left, pixels), since
++  // when (ImGui's time; < 0: not shown), and whether it moves (Busy draws on).
++  float top_pill_from_[2] = {};
++  float top_pill_to_[2] = {};
++  double top_pill_start_ = -1.0;
++  bool top_pill_moving_ = false;  // StopDlcScans while an update runs (App::Poll)
    std::future<FreedDlc> dlc_freeing_;
    bool dlc_free_confirm_ = false;  // the dialog shown
    bool dlc_free_opened_ = false;
-@@ -732,6 +794,78 @@ class App {
+@@ -732,6 +802,78 @@ class App {
    std::vector<std::string> dlc_installing_names_;  // the folders of the packages being installed
    std::set<std::string> dlc_new_;                  // installed this session: marked "New" in the list
  
@@ -1247,7 +1264,7 @@ index 013357c..ef61bfc 100644
    // the launcher opens (a pack updated is off before Play) and after each change; a pack added on a thread (the file
    // dialog, or a zip or a folder dropped on the window), one with patches prepared on another as it is switched on.
 diff --git a/board_shell.cpp b/board_shell.cpp
-index 60e6486..87ca076 100644
+index 60e6486..6f739ce 100644
 --- a/board_shell.cpp
 +++ b/board_shell.cpp
 @@ -105,13 +105,18 @@ void App::TopBar(const ImRect& window) {
@@ -1273,6 +1290,86 @@ index 60e6486..87ca076 100644
    constexpr Type kActive{Font::kUiBold, 18};
    constexpr Type kOther{Font::kUiSemiBold, 18};
    const float lb = KeyWidth(PadButton::kLB, KeyStyle::kBumper);
+@@ -130,11 +135,51 @@ void App::TopBar(const ImRect& window) {
+   float x = nav.Min.x + Px(13.0f);
+   DrawKey(PadButton::kLB, x, cy, KeyStyle::kBumper);
+   x += lb + Px(8.0f);
++  // The sections' places, then the white pill under the current one: it glides from the one before (180 ms, eased
++  // out), the labels it passes over turning dark as it covers them.
++  std::vector<ImRect> tabs;
++  int current = -1;
+   for (size_t i = 0; i < sections.size(); ++i) {
+-    const Section& section = sections[i];
+-    const bool active = is_active(section.page);
+     x += Px(4.0f);
+-    ImRect tab(ImVec2(x, cy - Px(24.0f)), ImVec2(x + widths[i], cy + Px(24.0f)));
++    tabs.emplace_back(ImVec2(x, cy - Px(24.0f)), ImVec2(x + widths[i], cy + Px(24.0f)));
++    if (is_active(sections[i].page)) current = int(i);
++    x = tabs.back().Max.x;
++  }
++  float pill_left = 0.0f, pill_right = 0.0f;
++  if (current < 0) {
++    top_pill_start_ = -1.0;  // none (the profile's pages): the next one shows at once
++    top_pill_moving_ = false;
++  } else {
++    constexpr double kGlide = 0.18;
++    const double now = ImGui::GetTime();
++    auto at = [&](double when) {
++      const float t = MotionEnabled() ? float(std::clamp((when - top_pill_start_) / kGlide, 0.0, 1.0)) : 1.0f;
++      const float e = 1.0f - (1.0f - t) * (1.0f - t) * (1.0f - t);
++      return std::pair{top_pill_from_[0] + (top_pill_to_[0] - top_pill_from_[0]) * e,
++                       top_pill_from_[1] + (top_pill_to_[1] - top_pill_from_[1]) * e};
++    };
++    const float to_left = tabs[size_t(current)].Min.x - nav.Min.x;
++    const float to_right = tabs[size_t(current)].Max.x - nav.Min.x;
++    if (top_pill_start_ < 0.0) {
++      top_pill_from_[0] = top_pill_to_[0] = to_left;
++      top_pill_from_[1] = top_pill_to_[1] = to_right;
++      top_pill_start_ = now - kGlide;
++    } else if (to_left != top_pill_to_[0] || to_right != top_pill_to_[1]) {
++      const auto [l, r] = at(now);  // from where it is now, mid-glide or not
++      top_pill_from_[0] = l, top_pill_from_[1] = r;
++      top_pill_to_[0] = to_left, top_pill_to_[1] = to_right;
++      top_pill_start_ = now;
++    }
++    const auto [l, r] = at(now);
++    top_pill_moving_ = MotionEnabled() && now - top_pill_start_ < kGlide;
++    pill_left = nav.Min.x + l;
++    pill_right = nav.Min.x + r;
++    FillRect(ImRect(ImVec2(pill_left, cy - Px(24.0f)), ImVec2(pill_right, cy + Px(24.0f))), ink::kWhite, kPill);
++  }
++  for (size_t i = 0; i < sections.size(); ++i) {
++    const Section& section = sections[i];
++    const bool active = int(i) == current;
++    const ImRect tab = tabs[i];
+     ItemState state;
+     // Home always (from Achievements and the profile's pages); the other sections are not redrawn yet: they open with
+     // --launcher_old_pages only.
+@@ -147,15 +192,17 @@ void App::TopBar(const ImRect& window) {
+       // Settings opens on its section shown last (General first).
+       if (state.pressed) Navigate(section.page == Page::kDisplay ? settings_last_ : section.page, PressedByNav());
+     }
+-    if (active) {
+-      FillRect(tab, ink::kWhite, kPill);
+-    } else if (state.hovered) {
+-      FillRect(tab, Hex(0xFFFFFF, 20), kPill);
+-    }
++    if (!active && state.hovered) FillRect(tab, Hex(0xFFFFFF, 20), kPill);
++    // How much of the label the pill covers: its color from the tab's to the dark one on white.
++    const float covered = std::clamp((std::min(pill_right, tab.Max.x) - std::max(pill_left, tab.Min.x)) / tab.GetWidth(),
++                                     0.0f, 1.0f);
++    const ImU32 idle = state.hovered ? ink::kWhite : ink::kTab;
+     LabelMid(active ? kActive : kOther, tab.Min.x + Px(active ? 24.0f : 22.0f), cy,
+-            active ? ink::kOnWhite : state.hovered ? ink::kWhite : ink::kTab, section.label);
++             covered > 0.0f ? ImGui::ColorConvertFloat4ToU32(ImLerp(ImGui::ColorConvertU32ToFloat4(idle),
++                                                                    ImGui::ColorConvertU32ToFloat4(ink::kOnWhite), covered))
++                            : idle,
++             section.label);
+     if (state.focused) FocusHalo(tab, kPill, 3.0f, 3.0f);
+-    x = tab.Max.x;
+   }
+   DrawKey(PadButton::kRB, x + Px(12.0f), cy, KeyStyle::kBumper);
+ 
 diff --git a/character_mods.cpp b/character_mods.cpp
 new file mode 100644
 index 0000000..f50dc7d
@@ -8337,7 +8434,7 @@ index 0000000..a0a25db
 +
 +}  // namespace launcher
 diff --git a/page_controls.cpp b/page_controls.cpp
-index 350982b..a4c65e6 100644
+index 350982b..5ae1bc1 100644
 --- a/page_controls.cpp
 +++ b/page_controls.cpp
 @@ -1,7 +1,8 @@
@@ -8932,9 +9029,6 @@ index 350982b..a4c65e6 100644
 +      FillRect(ImRect(ImVec2(origin.x, row_top), ImVec2(origin.x + width, y)), col::kCardRaised);
 +      (void)panel_top;
 +      dl->ChannelsSetCurrent(1);
-+    }
-+    if (i + 1 < pads.size()) {
-+      FillRect(ImRect(ImVec2(origin.x, y - Snap(Px(1.0f))), ImVec2(origin.x + width, y)), col::kHairline);
      }
 -    // "Connect another guitar…" at the foot, 28 dp over the footer.
 -    constexpr Type kNote{Font::kRegular, 14};
@@ -8942,6 +9036,9 @@ index 350982b..a4c65e6 100644
 -    float note_height = DrawParagraph(kNote, ImVec2(0, 0), note_width, 1.45f, 0, t_.connect_more, false);
 -    DrawParagraph(kNote, ImVec2(page_left + Px(56.0f), rect.Max.y - Px(28.0f) - note_height), note_width, 1.45f,
 -                  col::kTextDim, t_.connect_more);
++    if (i + 1 < pads.size()) {
++      FillRect(ImRect(ImVec2(origin.x, y - Snap(Px(1.0f))), ImVec2(origin.x + width, y)), col::kHairline);
++    }
 +    ImGui::PopID();
    }
 +  y += Px(4.0f);
@@ -9207,11 +9304,44 @@ index 350982b..a4c65e6 100644
  }
  
  // --- GXNova's Controls (page_controls_board.cpp draws them) ---
-@@ -1754,6 +1851,57 @@ ControlSlot SlotOf(const Label& label) {
+@@ -1754,6 +1851,90 @@ ControlSlot SlotOf(const Label& label) {
  
  }  // namespace
  
 +#ifdef GAME_PS4_TITLE_ID
++// The keyboard's player (1-4; game.h's rb4_keyboard_player, RB4.exe's pad library gives it the keyboard).
++int App::KeyboardPlayer() const {
++  for (size_t i = 0; i < game::kChoices.size(); ++i) {
++    if (std::string_view(game::kChoices[i].cvar) == "rb4_keyboard_player") return settings_.o.choices[i] + 1;
++  }
++  return 1;
++}
++
++// The keyboard's rows of a PlayStation 4 game: its player, then that player's (PlayerRows).
++void App::KeyboardPlayerRows(std::vector<ControlRow>& rows) {
++  int choice = -1;
++  for (size_t i = 0; i < game::kChoices.size(); ++i) {
++    if (std::string_view(game::kChoices[i].cvar) == "rb4_keyboard_player") choice = int(i);
++  }
++  if (choice >= 0) {
++    ControlRow row;
++    row.kind = ControlRow::Kind::kChoice;
++    row.id = "keyboard_player";
++    row.label = t_.controls_col_player;
++    row.desc = t_.controls_keyboard_player_desc;
++    for (int n = 1; n <= 4; ++n) row.values.push_back(Format(t_.controls_player_n, std::to_string(n)));
++    row.index = settings_.o.choices[size_t(choice)];
++    row.default_index = 0;
++    row.wrap = false;
++    row.apply = [this, choice](int index) {
++      settings_.o.choices[size_t(choice)] = index;
++      Changed();
++    };
++    rows.push_back(std::move(row));
++  }
++  PlayerRows(KeyboardPlayer(), rows);
++}
++
 +// A PlayStation 4 game's rows of player `player` (1-4; game.h's rb4_player<N>_instrument and _auto_strum): what it plays
 +// in the game, and auto strum while that is a guitar.
 +void App::PlayerRows(int player, std::vector<ControlRow>& rows) {
@@ -9265,7 +9395,7 @@ index 350982b..a4c65e6 100644
  std::vector<ControlDevice> App::ControlDevices() {
    std::vector<Pad> pads = ConnectedPads();
    // The chosen one: the controller picked while it stays connected, else the first guitar, drum kit or other
-@@ -1778,6 +1926,28 @@ std::vector<ControlDevice> App::ControlDevices() {
+@@ -1778,6 +1959,28 @@ std::vector<ControlDevice> App::ControlDevices() {
      d.icon = LookOf(p.kind, false).icon;
      d.dot = col::kSuccess;
      const std::string key = PadKey(p.id);
@@ -9294,7 +9424,17 @@ index 350982b..a4c65e6 100644
      // What it plays: a controller playing guitar says its style, or that it sings or plays drums.
      if (p.kind == SDL_JOYSTICK_TYPE_GAMEPAD && game::kHasMicrophones && Sings(key)) {
        const game::GameTexts& own = game::GameTextsFor(language_);
-@@ -1886,6 +2056,42 @@ void App::PadControlRows(const ControlDevice& device, std::vector<ControlRow>& r
+@@ -1802,6 +2005,9 @@ std::vector<ControlDevice> App::ControlDevices() {
+     d.name = t_.device_keyboard;
+     d.icon = Icon::kKeyboard;
+     d.status = settings_.o.mnk ? t_.keyboard_status_on : t_.keyboard_status_off;
++#ifdef GAME_PS4_TITLE_ID
++    if (settings_.o.mnk) d.status = Format(t_.controls_player_n, std::to_string(KeyboardPlayer()));
++#endif
+     d.dot = settings_.o.mnk ? col::kSuccess : 0;
+     d.chosen = !pad && !microphone;
+     devices.push_back(std::move(d));
+@@ -1886,6 +2092,42 @@ void App::PadControlRows(const ControlDevice& device, std::vector<ControlRow>& r
      rows.push_back(std::move(row));
    };
  
@@ -11166,7 +11306,7 @@ index aba8d39..1d6a33a 100644
              detected = t_.detected_none;
              break;
 diff --git a/page_keyboard.cpp b/page_keyboard.cpp
-index 00514b5..281fd44 100644
+index 00514b5..d0624c0 100644
 --- a/page_keyboard.cpp
 +++ b/page_keyboard.cpp
 @@ -498,7 +498,8 @@ float App::KeyRows(ImVec2 origin, float width) {
@@ -11222,10 +11362,10 @@ index 00514b5..281fd44 100644
    const bool keyboard_guitar = !drums && !sings;
    const bool gh3 = game::kHasGh3PadLayout && keyboard_guitar && o.gh3_keyboard;
 +#ifdef GAME_PS4_TITLE_ID
-+  // A PlayStation 4 game: the keyboard is player 1's; what player 1 plays (page_controls.cpp).
++  // A PlayStation 4 game: the keyboard's player, and what that player plays (page_controls.cpp).
 +  {
 +    const size_t first = rows.size();
-+    PlayerRows(1, rows);
++    KeyboardPlayerRows(rows);
 +    if (rows.size() > first) rows[first].group = t_.controls_in_game;
 +  }
 +  if (false)
@@ -13964,7 +14104,7 @@ index 9bea38c..cfdd980 100644
              return {{HintKey::kUpDown, t_.hint_navigate}, {HintKey::kA, t_.hint_select}, {HintKey::kY, t_.more_info},
                      {HintKey::kB, t_.hint_back}};
 diff --git a/texts.cpp b/texts.cpp
-index df25801..802b715 100644
+index df25801..d2b41f8 100644
 --- a/texts.cpp
 +++ b/texts.cpp
 @@ -2,10 +2,19 @@
@@ -14648,7 +14788,7 @@ index df25801..802b715 100644
 +      "Before you play, the game has to be installed. The launcher installs it from your PlayStation 4 packages; "
 +      "you only need to do it once.";
 +  t.settings_controls_note =
-+      "Keyboard: player 1 plays with the keys on Controls > Keyboard. Controllers work as they are.";
++      "Keyboard: its player (Controls > Keyboard) plays with its keys. Controllers work as they are.";
 +  t.need_iso = "Your PlayStation 4 packages";
 +  t.need_iso_hint =
 +      "Your copy of %s as fake packages (fPKG) in one folder: the game AND its update 2.21 (both are needed), and your "
@@ -14830,7 +14970,7 @@ index df25801..802b715 100644
  }
  
 diff --git a/texts.h b/texts.h
-index c8d33fb..3f69727 100644
+index c8d33fb..af0465b 100644
 --- a/texts.h
 +++ b/texts.h
 @@ -286,6 +286,22 @@ struct Texts {
@@ -14901,7 +15041,7 @@ index c8d33fb..3f69727 100644
    const char* part;  // a controller's row: what it plays
    const char* part_instrument;  // game.cpp's word first
    const char* part_vocals;  // game.cpp's word first
-@@ -883,6 +930,142 @@ struct Texts {
+@@ -883,6 +930,145 @@ struct Texts {
    const char* mod_packs_broken_large;   // %s: the patch's file
    const char* mod_packs_broken_folder;
    const char* mod_packs_unavailable;
@@ -15022,6 +15162,9 @@ index c8d33fb..3f69727 100644
 +  const char* controls_instrument_desc = "What player %s plays in the game: Vocals (a controller), Guitar or Drums.";
 +  const char* controls_auto_strum_desc = "On, pressing a fret plays the note: no strumming needed.";
 +  const char* controls_auto_strum_guitar = "Only for a player who plays Guitar.";
++  const char* controls_keyboard_player_desc =
++      "Which player the keyboard plays as in the game. Player 2 or more lets a second player use the keyboard while "
++      "player 1 has a controller.";
 +  // A PlayStation 4 game's DLC tab, its left column (page_convert.cpp, ConvertColumn).
 +  const char* dlc_add_title = "Add songs";
 +  const char* dlc_install_pkg = "Install .pkg";

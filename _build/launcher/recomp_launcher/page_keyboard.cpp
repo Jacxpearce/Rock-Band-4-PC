@@ -746,10 +746,10 @@ void App::KeyControlRows(std::vector<ControlRow>& rows) {
   const bool keyboard_guitar = !drums && !sings;
   const bool gh3 = game::kHasGh3PadLayout && keyboard_guitar && o.gh3_keyboard;
 #ifdef GAME_PS4_TITLE_ID
-  // A PlayStation 4 game: the keyboard is player 1's; what player 1 plays (page_controls.cpp).
+  // A PlayStation 4 game: the keyboard's player, and what that player plays (page_controls.cpp).
   {
     const size_t first = rows.size();
-    PlayerRows(1, rows);
+    KeyboardPlayerRows(rows);
     if (rows.size() > first) rows[first].group = t_.controls_in_game;
   }
   if (false)

@@ -251,7 +251,7 @@ bool App::Busy() const {
   // focus_page_ waits for the page, which the first run's screens do not draw.
   return listen_bind_ >= 0 || pad_listen_ >= 0 || song_listen_ >= 0 || whammy_cal_.step != WhammyCalibration::kOff ||
          FocusRequested() ||
-         Animating() || BackdropBusy() ||
+         Animating() || BackdropBusy() || top_pill_moving_ ||
          (focus_page_ && !installing_ && profile_dialog_ == ProfileDialog::kNone) || controls_focus_mapping_ ||
          std::chrono::steady_clock::now() < notice_until_ || achievements_loading_.valid() ||
          std::chrono::steady_clock::now() < settings_moving_until_ ||

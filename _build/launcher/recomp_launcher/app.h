@@ -346,6 +346,8 @@ class App {
   void KeyControlRows(std::vector<ControlRow>& rows);
 #ifdef GAME_PS4_TITLE_ID
   void PlayerRows(int player, std::vector<ControlRow>& rows);  // a PlayStation 4 game's player's instrument, auto strum
+  void KeyboardPlayerRows(std::vector<ControlRow>& rows);       // the keyboard's player, then PlayerRows
+  int KeyboardPlayer() const;                                   // 1-4
 #endif
   void MicControlRows(std::vector<ControlRow>& rows);
   void ResetControlDevice(const ControlDevice& device);
@@ -751,7 +753,13 @@ class App {
   std::future<DlcLibrary> dlc_scan_;
   std::optional<DlcLibrary> dlc_library_;
   bool dlc_rescan_ = false;  // a change while the folder was read: read it again
-  bool dlc_stopped_for_update_ = false;  // StopDlcScans while an update runs (App::Poll)
+  bool dlc_stopped_for_update_ = false;
+  // The top bar's white pill (board_shell.cpp, TopBar): where it glides from and to (from the bar's left, pixels), since
+  // when (ImGui's time; < 0: not shown), and whether it moves (Busy draws on).
+  float top_pill_from_[2] = {};
+  float top_pill_to_[2] = {};
+  double top_pill_start_ = -1.0;
+  bool top_pill_moving_ = false;  // StopDlcScans while an update runs (App::Poll)
   std::future<FreedDlc> dlc_freeing_;
   bool dlc_free_confirm_ = false;  // the dialog shown
   bool dlc_free_opened_ = false;

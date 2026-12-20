@@ -1047,6 +1047,9 @@ struct Texts {
   const char* controls_instrument_desc = "What player %s plays in the game: Vocals (a controller), Guitar or Drums.";
   const char* controls_auto_strum_desc = "On, pressing a fret plays the note: no strumming needed.";
   const char* controls_auto_strum_guitar = "Only for a player who plays Guitar.";
+  const char* controls_keyboard_player_desc =
+      "Which player the keyboard plays as in the game. Player 2 or more lets a second player use the keyboard while "
+      "player 1 has a controller.";
   // A PlayStation 4 game's DLC tab, its left column (page_convert.cpp, ConvertColumn).
   const char* dlc_add_title = "Add songs";
   const char* dlc_install_pkg = "Install .pkg";

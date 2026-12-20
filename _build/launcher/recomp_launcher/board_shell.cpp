@@ -135,11 +135,51 @@ void App::TopBar(const ImRect& window) {
   float x = nav.Min.x + Px(13.0f);
   DrawKey(PadButton::kLB, x, cy, KeyStyle::kBumper);
   x += lb + Px(8.0f);
+  // The sections' places, then the white pill under the current one: it glides from the one before (180 ms, eased
+  // out), the labels it passes over turning dark as it covers them.
+  std::vector<ImRect> tabs;
+  int current = -1;
+  for (size_t i = 0; i < sections.size(); ++i) {
+    x += Px(4.0f);
+    tabs.emplace_back(ImVec2(x, cy - Px(24.0f)), ImVec2(x + widths[i], cy + Px(24.0f)));
+    if (is_active(sections[i].page)) current = int(i);
+    x = tabs.back().Max.x;
+  }
+  float pill_left = 0.0f, pill_right = 0.0f;
+  if (current < 0) {
+    top_pill_start_ = -1.0;  // none (the profile's pages): the next one shows at once
+    top_pill_moving_ = false;
+  } else {
+    constexpr double kGlide = 0.18;
+    const double now = ImGui::GetTime();
+    auto at = [&](double when) {
+      const float t = MotionEnabled() ? float(std::clamp((when - top_pill_start_) / kGlide, 0.0, 1.0)) : 1.0f;
+      const float e = 1.0f - (1.0f - t) * (1.0f - t) * (1.0f - t);
+      return std::pair{top_pill_from_[0] + (top_pill_to_[0] - top_pill_from_[0]) * e,
+                       top_pill_from_[1] + (top_pill_to_[1] - top_pill_from_[1]) * e};
+    };
+    const float to_left = tabs[size_t(current)].Min.x - nav.Min.x;
+    const float to_right = tabs[size_t(current)].Max.x - nav.Min.x;
+    if (top_pill_start_ < 0.0) {
+      top_pill_from_[0] = top_pill_to_[0] = to_left;
+      top_pill_from_[1] = top_pill_to_[1] = to_right;
+      top_pill_start_ = now - kGlide;
+    } else if (to_left != top_pill_to_[0] || to_right != top_pill_to_[1]) {
+      const auto [l, r] = at(now);  // from where it is now, mid-glide or not
+      top_pill_from_[0] = l, top_pill_from_[1] = r;
+      top_pill_to_[0] = to_left, top_pill_to_[1] = to_right;
+      top_pill_start_ = now;
+    }
+    const auto [l, r] = at(now);
+    top_pill_moving_ = MotionEnabled() && now - top_pill_start_ < kGlide;
+    pill_left = nav.Min.x + l;
+    pill_right = nav.Min.x + r;
+    FillRect(ImRect(ImVec2(pill_left, cy - Px(24.0f)), ImVec2(pill_right, cy + Px(24.0f))), ink::kWhite, kPill);
+  }
   for (size_t i = 0; i < sections.size(); ++i) {
     const Section& section = sections[i];
-    const bool active = is_active(section.page);
-    x += Px(4.0f);
-    ImRect tab(ImVec2(x, cy - Px(24.0f)), ImVec2(x + widths[i], cy + Px(24.0f)));
+    const bool active = int(i) == current;
+    const ImRect tab = tabs[i];
     ItemState state;
     // Home always (from Achievements and the profile's pages); the other sections are not redrawn yet: they open with
     // --launcher_old_pages only.
@@ -152,15 +192,17 @@ void App::TopBar(const ImRect& window) {
       // Settings opens on its section shown last (General first).
       if (state.pressed) Navigate(section.page == Page::kDisplay ? settings_last_ : section.page, PressedByNav());
     }
-    if (active) {
-      FillRect(tab, ink::kWhite, kPill);
-    } else if (state.hovered) {
-      FillRect(tab, Hex(0xFFFFFF, 20), kPill);
-    }
+    if (!active && state.hovered) FillRect(tab, Hex(0xFFFFFF, 20), kPill);
+    // How much of the label the pill covers: its color from the tab's to the dark one on white.
+    const float covered = std::clamp((std::min(pill_right, tab.Max.x) - std::max(pill_left, tab.Min.x)) / tab.GetWidth(),
+                                     0.0f, 1.0f);
+    const ImU32 idle = state.hovered ? ink::kWhite : ink::kTab;
     LabelMid(active ? kActive : kOther, tab.Min.x + Px(active ? 24.0f : 22.0f), cy,
-            active ? ink::kOnWhite : state.hovered ? ink::kWhite : ink::kTab, section.label);
+             covered > 0.0f ? ImGui::ColorConvertFloat4ToU32(ImLerp(ImGui::ColorConvertU32ToFloat4(idle),
+                                                                    ImGui::ColorConvertU32ToFloat4(ink::kOnWhite), covered))
+                            : idle,
+             section.label);
     if (state.focused) FocusHalo(tab, kPill, 3.0f, 3.0f);
-    x = tab.Max.x;
   }
   DrawKey(PadButton::kRB, x + Px(12.0f), cy, KeyStyle::kBumper);
 
