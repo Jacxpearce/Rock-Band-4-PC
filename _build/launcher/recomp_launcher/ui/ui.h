@@ -39,9 +39,12 @@ inline ImVec2 Snap(ImVec2 p) { return {Snap(p.x), Snap(p.y)}; }
 
 // --- Type ---
 
-// The text in Source Sans 3 (400, 500, 600, 700), the titles in Oswald (the display fonts: 500, 600, 700).
+// The text in Source Sans 3 (400, 500, 600, 700), the titles in Oswald (the display fonts: 500, 600, 700). GXNova's
+// screens: the text in Manrope (kUi: 400 to 800), the versions and labels in JetBrains Mono (400, 500, 700), the titles
+// in Unbounded (kTitle: 800).
 enum class Font : int {
-  kRegular, kMedium, kSemiBold, kBold, kDisplayMedium, kDisplaySemiBold, kDisplayBold, kCount
+  kRegular, kMedium, kSemiBold, kBold, kDisplayMedium, kDisplaySemiBold, kDisplayBold,
+  kUiRegular, kUiMedium, kUiSemiBold, kUiBold, kUiExtraBold, kMono, kMonoMedium, kMonoBold, kTitle, kCount
 };
 
 // Source Sans 3 and Oswald (SIL OFL 1.1, recomp_launcher/fonts), embedded in the executable. Sizes are em sizes, as in
@@ -121,6 +124,28 @@ enum class Icon : int {
   kChevronRight,
   kChevronLeft,
   kMicrophone,
+  kList,      // a list (Custom > Characters' lists)
+  kListPlus,  // a list with a plus at its corner: put into a list
+  // GXNova's (its design's own strokes).
+  kCup,
+  kMonitor,
+  kDownload,
+  kHeartOpen,
+  kExit,
+  kWarning,
+  kTimer,
+  kGlobe,
+  kStar,
+  kGamerscore,
+  kCheckCircle,
+  kFire,
+  kSlidersH,  // Settings > General
+  kImage,     // Settings > Graphics
+  kSparkles,  // Settings > Effects
+  kSpeaker,   // Settings > Audio
+  kHighway,   // Customize > Highway
+  kBolt,      // Customize > Gameplay
+  kVenue,     // Customize > Stage
   kCount
 };
 
@@ -159,6 +184,10 @@ ItemState Item(ImGuiID id, const ImRect& rect, bool enabled = true);
 // every window, sliding from the item that had the focus before.
 void FocusRing(const ImRect& rect, float rounding);
 void FocusRow(const ImRect& rect, float rounding);
+// GXNova's focus: a light ring `width` dp wide, `gap` dp of the window's color between it and the item.
+void FocusHalo(const ImRect& rect, float rounding, float gap, float width);
+// The same drawn at once, for an item that is the page's default without the focus.
+void DrawHalo(const ImRect& rect, float rounding, float gap, float width);
 // A row of values the controller changes (launcher 3.19.1, as before 3.18): A on it starts changing it, then left and
 // right step its value and up and down stay, until A, B (App::Frame) or the focus leaves it. Otherwise left and right
 // move the focus. RowEditing: whether `id` is changing; SetRowEditing(0) ends it; AnyRowEditing for the footer;
@@ -166,8 +195,12 @@ void FocusRow(const ImRect& rect, float rounding);
 bool RowEditing(ImGuiID id);
 void SetRowEditing(ImGuiID id);
 bool AnyRowEditing();
+// The row being changed, whatever has the focus now (B's: ImGui's own cancel moves the focus out of a list first).
+ImGuiID EditingRowId();
 int EditingStep(ImGuiID id);
 void DrawFocusFrame();
+// Draws no outline this frame: something drawn over every window has the focus (the on-screen keyboard).
+void DropFocus();
 
 // --- Motion ---
 
@@ -198,7 +231,9 @@ bool PressedByNav();
 // --- The controller's buttons as the player sees them ---
 
 // A button of the launcher's controller layout, by position (A is the bottom face button, as on an Xbox controller).
-enum class PadButton { kA, kB, kX, kY, kLB, kRB, kView };
+// LT and RT (GXNova): a page's own sections (Settings'), Z and C on the keyboard. Start: the on-screen keyboard's
+// Done, Enter on the keyboard.
+enum class PadButton { kA, kB, kX, kY, kLB, kRB, kView, kLT, kRT, kStart };
 // How the buttons are drawn: as on the controller in use (an Xbox controller's letters on their colors, a PlayStation
 // controller's symbols, a Switch controller's letters by position) or as the keyboard's keys that do the same (Enter,
 // Esc, F, R, Q, E, P).
@@ -210,6 +245,8 @@ GlyphStyle CurrentGlyphStyle();
 // them), not by the launcher; nullptr draws them again. The keyboard's key caps stay drawn.
 inline constexpr int kPadButtonCount = 7;
 void SetGlyphPictures(const ImTextureID* pictures);
+// What is written on a button ("A", "LB", "Enter"; "" for a PlayStation controller's face buttons, which are drawn).
+const char* GlyphLabel(PadButton button);
 // A button's glyph, `size` dp high: a disc (a face button), a pill (a bumper, View) or a key cap; its width in pixels.
 // `on_accent`: inside an accent button, on col::kGlyphOnAccent.
 float GlyphWidth(PadButton button, float size);
@@ -253,6 +290,10 @@ bool Toggle(const char* id, ImVec2 pos, bool* value, bool enabled = true, bool m
 // A switch drawn, not an item (a row that is the item draws its own value as one).
 void DrawToggle(ImVec2 pos, bool value, bool enabled = true, bool mixed = false, bool hovered = false);
 
+// A chevron of a row's value, 28 x 28 dp at `pos`, the mouse's only (the controller steps the row with left and right
+// while it changes). `active`: the row is changing (the accent). True when clicked.
+bool ArrowButton(const char* id, ImVec2 pos, bool left, bool active = false);
+
 // A small chip beside a value ("Your screen", "Recommended", "Experimental"), 24 dp high, its left edge at `pos.x` and
 // centred on `pos.y`; its width in pixels. `warning`: written in the warning color (what is experimental).
 float ChipWidth(std::string_view text);
@@ -284,11 +325,24 @@ void DrawRoundedTexture(ImTextureID texture, const ImRect& rect, float rounding_
 
 // A one-line text field: `value` (UTF-8) edited in place, at most `max_chars` characters, `hint` while empty. True
 // when the text changed.
-bool TextField(const char* id, const ImRect& rect, std::string* value, size_t max_chars, std::string_view hint);
+struct FieldLook {
+  Type type{Font::kMedium, 16};
+  float radius = 12;
+  float padding = 14;
+  float border = 1;
+  ImU32 fill = col::kField;
+  ImU32 line = col::kFieldBorder;
+  ImU32 hovered = col::kTextDim;
+  ImU32 focused = 0;  // its border while typed in or with the focus (0: the rows' outline, FocusRow)
+  ImU32 hint = col::kTextDim;
+};
+bool TextField(const char* id, const ImRect& rect, std::string* value, size_t max_chars, std::string_view hint,
+               const FieldLook* look = nullptr);
 
 // Rounded rectangles on the current window.
 void FillRect(const ImRect& rect, ImU32 color, float rounding_dp = 0, ImDrawFlags corners = 0);
 void StrokeRect(const ImRect& rect, ImU32 color, float rounding_dp = 0, float thickness_dp = 1);
-void DashedRect(const ImRect& rect, ImU32 color, float rounding_dp, float dash_dp = 4, float gap_dp = 3);
+void DashedRect(const ImRect& rect, ImU32 color, float rounding_dp, float dash_dp = 4, float gap_dp = 3,
+                float thickness_dp = 1);
 
 }  // namespace ui

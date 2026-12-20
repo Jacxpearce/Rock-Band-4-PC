@@ -21,7 +21,9 @@
 
 #include "app.h"
 #include "net.h"
+#include "module.h"
 #include "pages.h"
+#include "settings_rows.h"
 
 namespace launcher {
 
@@ -31,39 +33,16 @@ namespace {
 
 std::string SizeText(Size size) { return std::to_string(size.first) + " × " + std::to_string(size.second); }
 
-// One option of a category: its values, the one chosen, and what choosing another does.
-struct OptionRow {
-  std::string id;
-  std::string title;
-  std::string sub;   // the short line under the title (one per value when `subs` is given)
-  std::vector<std::string> subs;
-  std::string help;  // the help panel's text
-  std::vector<std::string> values;
-  std::vector<std::string> tags;  // per value: "" or a badge ("RECOMMENDED", "EXPERIMENTAL")
-  std::vector<bool> tag_accent;   // the badge on accent (recommended), else on the warning yellow
-  int index = 0;
-  bool locked = false;            // shown with a lock: `locked_value`, no arrows
-  std::string locked_value;
-  std::string group;              // a group's title above the row (launcher 3.28: "Screen", "Upscaling", ...)
-  bool child = false;             // it depends on the row above: indented under it, a line at its left (3.28)
-  std::string notice;             // a line in a dashed box under the row (3.28: what Xenos lacks)
-  bool is_switch = false;         // on (index 0) or off (index 1): drawn as a switch
-  std::function<void(int)> apply;
-  // A row that does something when chosen (A, a click) instead of stepping its value (launcher 3.20: a sheet to type the
-  // value in, a copy to the clipboard); its icon before the value.
-  std::function<void()> activate;
-  Icon icon = Icon::kNone;
-  std::vector<std::string> bullets;  // the help panel's list under its text
-
-  std::string Value() const {
-    if (locked) return locked_value;
-    return values.empty() ? std::string() : values[size_t(std::clamp(index, 0, int(values.size()) - 1))];
+// The game's own name for a value a preset sets (GameTexts::preset_values, kPresetValues' order). Optional: a game
+// whose GameTexts has no such field names none.
+template <typename Texts>
+const char* PresetValueName(const Texts& texts, size_t index) {
+  if constexpr (requires(const Texts& t) { t.preset_values[0]; }) {
+    return index < std::size(texts.preset_values) ? texts.preset_values[index] : nullptr;
+  } else {
+    return nullptr;
   }
-  std::string Sub() const { return subs.empty() ? sub : subs[size_t(std::clamp(index, 0, int(subs.size()) - 1))]; }
-  std::string Tag() const {
-    return locked || tags.empty() ? std::string() : tags[size_t(std::clamp(index, 0, int(tags.size()) - 1))];
-  }
-};
+}
 
 // The mockup's ".row" (launcher 3.28, "propuesta A v2"): 48 dp, the focused one 86 dp with 4 dp around it; its text
 // 20 dp in, an indented row's 46 dp in (its focus 38 dp in, a line at 27 dp beside it).
@@ -93,37 +72,57 @@ constexpr float kNoticeBelow = 5.0f;
 constexpr Type kNoticeText{Font::kRegular, 15};
 
 // The categories (launcher 3.30): the Mods tab's sections, then the Settings tab's categories, each in its pages' order
-// (Page::kModsHighway to Page::kModsPacks, Page::kDisplay to Page::kUpdates).
+// (Page::kModsImport to Page::kModsInstruments, Page::kDisplay to Page::kUpdates).
+// GHWoRRecomp 2026-12-10: the Custom tab's sections between them (Page::kCustomCharacters to Page::kCustomSongs).
 enum Category {
-  kCategoryHighway, kCategoryGameplay, kCategoryStage, kCategorySound, kCategoryTools, kCategoryPacks,
-  kCategoryDisplay, kCategoryGraphics, kCategoryEffects, kCategoryAudio, kCategoryGame, kCategoryOnline, kCategoryUpdates,
+  kCategoryImport, kCategoryHighway, kCategoryGameplay, kCategoryTiming, kCategoryStage, kCategorySound, kCategoryTools, kCategoryPacks,
+  kCategoryCharacters, kCategoryInstruments, kCategoryCustomCharacters, kCategoryCustomSongs, kCategoryDisplay,
+  kCategoryGraphics, kCategoryEffects, kCategoryAudio, kCategoryGame, kCategoryOnline, kCategoryUpdates,
   // Launcher next: the Controls tab's sections (Controllers is the controls page, page_controls.cpp).
   kCategoryControllers, kCategoryGlyphs,
   kCategoryCount
 };
-static_assert(int(Page::kModsPacks) - int(Page::kModsHighway) == kCategoryPacks - kCategoryHighway);
+static_assert(int(Page::kModsInstruments) - int(Page::kModsImport) == kCategoryInstruments - kCategoryImport);
+static_assert(int(Page::kCustomSongs) - int(Page::kCustomCharacters) == kCategoryCustomSongs - kCategoryCustomCharacters);
 static_assert(int(Page::kUpdates) - int(Page::kDisplay) == kCategoryUpdates - kCategoryDisplay);
 
 int CategoryOf(Page page) {
   if (page == Page::kControls) return kCategoryControllers;
   if (page == Page::kControlsGlyphs) return kCategoryGlyphs;
-  if (IsModsPage(page)) return kCategoryHighway + (int(page) - int(Page::kModsHighway));
+  if (IsModsPage(page)) return kCategoryImport + (int(page) - int(Page::kModsImport));
+  if (IsCustomPage(page)) return kCategoryCustomCharacters + (int(page) - int(Page::kCustomCharacters));
   return kCategoryDisplay + std::clamp(int(page) - int(Page::kDisplay), 0, kCategoryUpdates - kCategoryDisplay);
 }
 
+// A list of ids switched off (imported_venues_off, imported_instruments_off): whether `id` is in it, and it put in or
+// taken out.
+bool Listed(const std::vector<std::string>& list, const std::string& id) {
+  return std::find(list.begin(), list.end(), id) != list.end();
+}
+void SetListed(std::vector<std::string>& list, const std::string& id, bool in) {
+  auto it = std::find(list.begin(), list.end(), id);
+  if (in && it == list.end()) list.push_back(id);
+  if (!in && it != list.end()) list.erase(it);
+}
 // Whether the game has a switch in that group (launcher 3.37: a group's title only where it has rows).
-bool HasToggles(game::ToggleGroup group) {
+bool GameHasToggles(game::ToggleGroup group) {
   for (const game::Toggle& t : game::kToggles) {
     if (t.group == group) return true;
   }
   return false;
 }
 
-// A Mods section with rows in this game (launcher 3.30): Highway with the gallery or a switch or row of its groups,
-// Gameplay (launcher 3.38),
-// Stage and Sound with one of theirs, Tools always (the launcher's Debug keys); launcher next, Packs where the game has
-// mod packs.
-bool ModsSectionHasRows(int section) {
+Page PageOf(int category) {
+  if (category == kCategoryControllers) return Page::kControls;
+  if (category == kCategoryGlyphs) return Page::kControlsGlyphs;
+  if (category < kCategoryCustomCharacters) return Page(int(Page::kModsImport) + category - kCategoryImport);
+  if (category < kCategoryDisplay) return Page(int(Page::kCustomCharacters) + category - kCategoryCustomCharacters);
+  return Page(int(Page::kDisplay) + category - kCategoryDisplay);
+}
+// A Mods section with rows in this game (launcher 3.30): Highway, Gameplay (3.38), Stage and Sound with a switch or row
+// of their groups, Tools always (the launcher's Debug keys), Packs where the game has mod packs; and any section the
+// module has something for (module.h).
+bool ModsSectionHasRows(const Module& module, int category) {
   auto has = [](std::initializer_list<game::ToggleGroup> groups) {
     for (const game::Toggle& t : game::kToggles) {
       if (std::find(groups.begin(), groups.end(), t.group) != groups.end()) return true;
@@ -133,29 +132,29 @@ bool ModsSectionHasRows(int section) {
     }
     return false;
   };
-  switch (section) {
-    case 0:
-      return game::kHighwayPreview || has({game::ToggleGroup::kModsHighway, game::ToggleGroup::kModsHighwayLook,
-                                           game::ToggleGroup::kModsNoteEffects});
-    case 1:
+  if (module.HasPage(PageOf(category))) return true;
+  switch (category) {
+    case kCategoryHighway:
+      return has({game::ToggleGroup::kModsHighway, game::ToggleGroup::kModsHighwayLook,
+                  game::ToggleGroup::kModsNoteEffects});
+    case kCategoryGameplay:
       return has({game::ToggleGroup::kModsGameplay});
-    case 2:
+    case kCategoryTiming:
+      return has({game::ToggleGroup::kModsTiming});
+    case kCategoryStage:
       return has({game::ToggleGroup::kModsStage, game::ToggleGroup::kModsVenues});
-    case 3:
+    case kCategorySound:
       return has({game::ToggleGroup::kModsSound});
-    case 5:
+    case kCategoryPacks:
       return game::kHasModPacks;
-    default:
+    case kCategoryTools:
       return true;
+    default:
+      return false;  // the module's sections
   }
 }
 
-Page PageOf(int category) {
-  if (category == kCategoryControllers) return Page::kControls;
-  if (category == kCategoryGlyphs) return Page::kControlsGlyphs;
-  return category < kCategoryDisplay ? Page(int(Page::kModsHighway) + category - kCategoryHighway)
-                                     : Page(int(Page::kDisplay) + category - kCategoryDisplay);
-}
+
 // Launcher 3.22, the rows as an accordion: the mouse's row opens after it rests there this long (crossing the list
 // opens nothing), over this long.
 constexpr double kHoverDelay = 0.08;
@@ -174,19 +173,6 @@ void FadeVertices(ImDrawList* draw, int start, float alpha) {
     uint32_t a = (c >> IM_COL32_A_SHIFT) & 0xFF;
     c = (c & ~IM_COL32_A_MASK) | (uint32_t(float(a) * std::max(alpha, 0.0f) + 0.5f) << IM_COL32_A_SHIFT);
   }
-}
-
-// A chevron of the focused row (the mouse's; the controller steps with left and right).
-bool ArrowButton(const char* id, ImVec2 pos, bool left, bool active = false) {
-  ImRect rect(pos, ImVec2(pos.x + Px(28.0f), pos.y + Px(28.0f)));
-  ImGui::PushItemFlag(ImGuiItemFlags_NoNav, true);
-  ItemState state = Item(id, rect);
-  ImGui::PopItemFlag();
-  if (state.hovered) FillRect(rect, Fade(col::kFocus, 0.08f), 14.0f);
-  // While the row is changing (A), the arrows in the accent: left and right step it.
-  DrawIcon(left ? Icon::kChevronLeft : Icon::kChevronRight, ImVec2(pos.x + Px(2.0f), pos.y + Px(2.0f)), 24.0f,
-           active ? col::kAccent : state.hovered ? col::kText : col::kTextSoft, active ? 2.4f : 1.9f);
-  return state.pressed;
 }
 
 // "experimental" as a chip's text: its first letter in capitals (the five languages' words start with an ASCII one).
@@ -260,51 +246,63 @@ const std::vector<net::LocalAddress>& LocalAddresses() {
 
 }  // namespace
 
-void App::SettingsPage(const ImRect& rect, int card_category, const char* card_id) {
-  // A card of the Settings grid (SettingsGrid): one category's rows in `rect`, no categories, intro nor foot.
-  const bool card = card_category >= 0;
-  Options& o = settings_.o;
-  const game::GameTexts& own = game::GameTextsFor(language_);
-  bool changed = false;
-  // The category (launcher 3.30): a section of the Mods tab, or a category of the Settings tab.
-  if (IsModsPage(page_) && !ModsSectionHasRows(CategoryOf(page_) - kCategoryHighway)) {
-    for (int c = kCategoryHighway; c <= kCategoryTools; ++c) {
-      if (ModsSectionHasRows(c - kCategoryHighway)) {
-        page_ = PageOf(c);
-        break;
-      }
+// The SDK's developer keys (debug_hotkeys); on, the ones on the keyboard's controls are named: they play there.
+OptionRow App::DebugKeysRow(Options& o) {
+  OptionRow row;
+  row.id = "debug_hotkeys";
+  row.title = t_.debug_keys;
+  row.sub = t_.debug_keys_hint;
+  row.help = t_.debug_keys_help;
+  row.values = {t_.on, t_.off};
+  row.is_switch = true;
+  row.index = o.debug_hotkeys ? 0 : 1;
+  if (o.debug_hotkeys) {
+    std::string on_controls = DebugKeysOnControls();
+    if (!on_controls.empty()) {
+      char sub[320];
+      std::snprintf(sub, sizeof(sub), t_.debug_keys_conflict, on_controls.c_str());
+      row.sub = sub;
     }
   }
-  const bool mods_tab = IsModsPage(page_);
-  const bool controls_tab = IsControlsPage(page_);
-  const int category = card ? card_category : CategoryOf(page_);
+  row.apply = [&o](int index) { o.debug_hotkeys = index == 0; };
+  return row;
+}
 
-  // --- The rows of the category ---
-  std::vector<OptionRow> rows;
-  const char* online_intro = game::kOnlineByAddress ? t_.settings_intro_online : t_.settings_intro_online_steam;
-  const char* const category_labels[] = {t_.group_highway, t_.group_gameplay, t_.group_stage,  t_.group_sound,
-                                         t_.group_tools,   t_.group_packs,    t_.nav_display,  t_.nav_graphics,
-                                         t_.nav_effects,   t_.nav_audio,      t_.nav_game,     t_.nav_online,
-                                         t_.nav_updates,   t_.group_controllers, t_.group_glyphs};
-  const char* const intros[] = {t_.mods_intro_highway,     t_.mods_intro_gameplay,    t_.mods_intro_stage,
-                                t_.mods_intro_sound,       t_.mods_intro_tools,       t_.mods_intro_packs,
-                                t_.settings_intro_display, t_.settings_intro_graphics, t_.settings_intro_effects,
-                                t_.settings_intro_audio,   t_.settings_intro_game,    online_intro,
-                                t_.settings_intro_updates, "",                        t_.glyphs_intro};
-  static_assert(std::size(category_labels) == kCategoryCount && std::size(intros) == kCategoryCount);
-  const char* category_label = category_labels[category];
-  const char* intro = intros[category];
+// GXNova's Customize tab (page_settings_board.cpp): Highway, Gameplay (with Sound's rows), Stage, Packs; each where the
+// game has rows for it.
+std::vector<App::SettingsSection> App::ModsSections() const {
+  std::vector<SettingsSection> sections;
+  if (ModsSectionHasRows(*module_, kCategoryHighway)) sections.push_back({Page::kModsHighway, t_.group_highway, Icon::kHighway});
+  if (ModsSectionHasRows(*module_, kCategoryGameplay) || ModsSectionHasRows(*module_, kCategorySound)) {
+    sections.push_back({Page::kModsGameplay, t_.group_gameplay, Icon::kBolt});
+  }
+  if (ModsSectionHasRows(*module_, kCategoryTiming)) sections.push_back({Page::kModsTiming, t_.group_timing, Icon::kTimer});
+  if (ModsSectionHasRows(*module_, kCategoryStage)) sections.push_back({Page::kModsStage, t_.group_stage, Icon::kVenue});
+  if (ModsSectionHasRows(*module_, kCategoryPacks)) sections.push_back({Page::kModsPacks, t_.group_packs, Icon::kPackage});
+  return sections;
+}
+
+void App::SettingsRowsOf(Page page, Options& o, std::vector<OptionRow>& rows) {
+  const game::GameTexts& own = game::GameTextsFor(language_);
+  const int category = CategoryOf(page);
   Size output = settings_.OutputSize();
   double aspect = ImageAspect(output, o.native_aspect);
 
   // Rows go in groups (launcher 3.28): group() names the next one, push() adds a row, the first after group() under
   // its title (a group with no rows shows nothing).
   std::string next_group;
-  auto group = [&](const char* title) { next_group = title ? title : ""; };
+  std::string next_group_note;
+  // `note`: a few words after the title in GXNova's Settings ("Upscaling  NativeXRenderer only").
+  auto group = [&](const char* title, const char* note = nullptr) {
+    next_group = title ? title : "";
+    next_group_note = note ? note : "";
+  };
   auto push = [&](OptionRow&& row) {
     if (!next_group.empty()) {
       row.group = std::move(next_group);
+      row.group_note = std::move(next_group_note);
       next_group.clear();
+      next_group_note.clear();
     }
     rows.push_back(std::move(row));
   };
@@ -375,6 +373,15 @@ void App::SettingsPage(const ImRect& rect, int card_category, const char* card_i
         row.sub = needs;
       }
     }
+    // The switches that need this one, said in its panel (GXNova): turned off, they go off too.
+    for (size_t k = 0; k < game::kToggles.size(); ++k) {
+      if (game::kToggles[k].needs && std::string_view(game::kToggles[k].needs) == toggle.cvar) {
+        char affects[256];
+        std::snprintf(affects, sizeof(affects), t_.needs_this, own.toggles[k * 2]);
+        row.affects = affects;
+        break;
+      }
+    }
     row.apply = [&o, i](int index) {
       o.toggles[i] = index == 0;
       // Turned off, the switches that need it go off too (GH Metallica: the color correction takes the grain).
@@ -388,7 +395,80 @@ void App::SettingsPage(const ImRect& rect, int card_category, const char* card_i
     };
     push(std::move(row));
   };
-  auto toggle_rows = [&](game::ToggleGroup toggle_group, bool children = false) {
+  // A game's group that folds (GHWoRRecomp 2026-12-02: Mods > Stage's venues and Mods > Instruments, as Mods >
+  // Characters' list): its row (folded at first; its switch sets all its items, mixed while some are on), then a row
+  // per item while it is open. `off`: the ids switched off (imported_venues_off, imported_instruments_off).
+  // `first`: rows of the game's own pushed first while it is open (Mods > Stage's brightness).
+  auto fold_group = [&](const std::string& key, const char* name, const char* help, std::vector<std::string>& off,
+                        const std::vector<FoldItem>& items, const std::function<void()>& first = nullptr) {
+    std::vector<std::string> ids;
+    size_t on = 0;
+    for (const FoldItem& item : items) {
+      ids.push_back(item.id);
+      on += Listed(off, item.id) ? 0 : 1;
+    }
+    const bool open = row_group_open_[key];
+    OptionRow row;
+    row.id = "fold:" + key;
+    row.title = name;
+    row.help = help;
+    row.values = {t_.on, t_.off};
+    row.is_switch = true;
+    row.index = on == items.size() ? 0 : 1;
+    row.mixed = on > 0 && on < items.size();
+    row.open = open;
+    char count[64];
+    std::snprintf(count, sizeof(count), t_.characters_group_on, int(on), int(items.size()));
+    row.count = count;
+    std::vector<std::string>* list = &off;
+    row.apply = [list, ids](int index) {
+      for (const std::string& id : ids) SetListed(*list, id, index == 1);
+    };
+    row.fold = [this, key] { row_group_open_[key] = !row_group_open_[key]; };
+    push(std::move(row));
+    if (!open) return;
+    if (first) first();
+    for (const FoldItem& item : items) {
+      OptionRow r;
+      r.id = key + ":" + item.id;
+      r.title = item.title;
+      r.sub = item.sub;
+      r.help = help;
+      r.values = {t_.on, t_.off};
+      r.is_switch = true;
+      r.child = true;
+      r.index = Listed(off, item.id) ? 1 : 0;
+      const std::string id = item.id;
+      r.apply = [list, id](int index) { SetListed(*list, id, index == 1); };
+      push(std::move(r));
+    }
+  };
+  // A row's value in use: its own, or the preset's while one governs it.
+  auto choice_value = [&](int c) -> std::string_view {
+    const game::Choice& choice = game::kChoices[size_t(c)];
+    if (const int p = choice_index(choice.preset); p >= 0) {
+      const game::Choice& preset = game::kChoices[size_t(p)];
+      const std::string_view chosen = preset.values[size_t(std::clamp(o.choices[size_t(p)], 0, int(preset.values.size()) - 1))];
+      if (chosen != game::kPresetCustom) {
+        for (const game::PresetValue& v : game::kPresetValues) {
+          if (std::string_view(v.preset_cvar) == preset.cvar && chosen == v.preset && std::string_view(v.cvar) == choice.cvar) return v.value;
+        }
+      }
+    }
+    return choice.values[size_t(std::clamp(o.choices[size_t(c)], 0, int(choice.values.size()) - 1))];
+  };
+  auto choice_shown = [&](const game::Choice& choice) {
+    const int c = choice_index(choice.shown_row);
+    if (c < 0) return true;
+    const std::string_view value = choice_value(c);
+    for (std::string_view left = choice.shown_values; !left.empty();) {
+      const size_t end = left.find('|');
+      if (left.substr(0, end) == value) return true;
+      left = end == std::string_view::npos ? std::string_view() : left.substr(end + 1);
+    }
+    return false;
+  };
+  auto switch_rows = [&](game::ToggleGroup toggle_group, bool children = false) {
     for (size_t i = 0; i < game::kToggles.size(); ++i) {
       const game::Toggle& toggle = game::kToggles[i];
       if (toggle.group != toggle_group || !toggle_shown(toggle)) continue;
@@ -396,10 +476,15 @@ void App::SettingsPage(const ImRect& rect, int card_category, const char* card_i
       if (choice_index(toggle.needs) >= 0) continue;
       toggle_row(i, children);
     }
-    // Then the group's rows with several values (launcher 3.29), in game.h's order.
+  };
+  // The group's rows with several values (launcher 3.29), in game.h's order: all, those no preset governs, or those one
+  // does (under a title of their own, so not indented).
+  enum class ChoiceRows { kAll, kFree, kGoverned };
+  auto choice_rows = [&](game::ToggleGroup toggle_group, bool children = false, ChoiceRows which = ChoiceRows::kAll) {
     for (size_t i = 0; i < game::kChoices.size(); ++i) {
       const game::Choice& choice = game::kChoices[i];
-      if (choice.group != toggle_group) continue;
+      if (choice.group != toggle_group || !choice_shown(choice)) continue;
+      if (which != ChoiceRows::kAll && (choice_index(choice.preset) >= 0) != (which == ChoiceRows::kGoverned)) continue;
       OptionRow row;
       row.id = choice.cvar;
       row.title = own.choices[i * 2];
@@ -491,7 +576,57 @@ void App::SettingsPage(const ImRect& rect, int card_category, const char* card_i
           }
         }
       }
-      row.apply = [&o, i, value_of](int index) { o.choices[i] = value_of[size_t(index)]; };
+      // GXNova: a row a preset governs, locked with the preset's value unless that row is at kPresetCustom.
+      if (const int p = choice_index(choice.preset); p >= 0) {
+        const game::Choice& preset = game::kChoices[size_t(p)];
+        const std::string_view chosen = preset.values[size_t(std::clamp(o.choices[size_t(p)], 0, int(preset.values.size()) - 1))];
+        row.child = which != ChoiceRows::kGoverned;
+        if (chosen != game::kPresetCustom) {
+          row.locked = true;
+          row.locked_value = "-";
+          for (size_t k = 0; k < std::size(game::kPresetValues); ++k) {
+            const game::PresetValue& v = game::kPresetValues[k];
+            if (std::string_view(v.preset_cvar) != preset.cvar || chosen != v.preset || std::string_view(v.cvar) != choice.cvar) continue;
+            // The game's name for it; else the row's own; else, a value the row does not list (a preset may set one
+            // the player cannot choose), the value and the row's suffix.
+            if (const char* name = PresetValueName(own, k)) {
+              row.locked_value = name;
+              continue;
+            }
+            row.locked_value = std::string(v.value) + choice.suffix;
+            for (size_t j = 0; j < choice.values.size(); ++j) {
+              if (std::string_view(choice.values[j]) != v.value) continue;
+              row.locked_value = row.values[j];
+              row.help_part = int(j);
+            }
+          }
+          size_t preset_at = 0;
+          while (preset_at + 1 < preset.values.size() && std::string_view(preset.values[preset_at]) != chosen) ++preset_at;
+          const char* label = preset_at < own.choice_values[size_t(p)].size() ? own.choice_values[size_t(p)][preset_at] : nullptr;
+          char set_by[200];
+          std::snprintf(set_by, sizeof(set_by), t_.set_by_preset, label ? label : preset.values[preset_at]);
+          row.sub = set_by;
+        }
+      }
+      row.apply = [&o, i, choice_index, value_of](int shown) {
+        // The row's values may be fewer than the choice's (the render resolution's): the one shown's own.
+        const int index = value_of[size_t(shown)];
+        const game::Choice& choice = game::kChoices[i];
+        const int before = o.choices[i];
+        o.choices[i] = index;
+        // A preset row turned to kPresetCustom: the rows it governs start from the preset chosen before.
+        if (before == index || std::string_view(choice.values[size_t(index)]) != game::kPresetCustom) return;
+        const std::string_view previous = choice.values[size_t(std::clamp(before, 0, int(choice.values.size()) - 1))];
+        for (const game::PresetValue& v : game::kPresetValues) {
+          if (std::string_view(v.preset_cvar) != choice.cvar || previous != v.preset) continue;
+          const int row = choice_index(v.cvar);
+          if (row < 0) continue;
+          const game::Choice& governed = game::kChoices[size_t(row)];
+          for (size_t j = 0; j < governed.values.size(); ++j) {
+            if (std::string_view(governed.values[j]) == v.value) o.choices[size_t(row)] = int(j);
+          }
+        }
+      };
       push(std::move(row));
       // The switches that need this row, right under it (launcher 3.32).
       for (size_t k = 0; k < game::kToggles.size(); ++k) {
@@ -500,6 +635,32 @@ void App::SettingsPage(const ImRect& rect, int card_category, const char* card_i
       }
     }
   };
+  auto toggle_rows = [&](game::ToggleGroup toggle_group, bool children = false) {
+    switch_rows(toggle_group, children);
+    choice_rows(toggle_group, children);
+  };
+
+  // The same for the module's sections (settings_rows.h).
+  struct ModuleRows final : SettingsRows {
+    std::function<void(const char*)> on_group;
+    std::function<void(OptionRow&&)> on_push;
+    std::function<void(game::ToggleGroup)> on_toggles;
+    std::function<void(const std::string&, const char*, const char*, std::vector<std::string>&,
+                       const std::vector<FoldItem>&, const std::function<void()>&)>
+        on_fold;
+    void Group(const char* title) override { on_group(title); }
+    void Push(OptionRow&& row) override { on_push(std::move(row)); }
+    void Toggles(game::ToggleGroup toggle_group) override { on_toggles(toggle_group); }
+    bool HasToggles(game::ToggleGroup toggle_group) const override { return GameHasToggles(toggle_group); }
+    void Fold(const std::string& key, const char* name, const char* help, std::vector<std::string>& off,
+              const std::vector<FoldItem>& items, const std::function<void()>& first) override {
+      on_fold(key, name, help, off, items, first);
+    }
+  } module_rows;
+  module_rows.on_group = group;
+  module_rows.on_push = push;
+  module_rows.on_toggles = [&](game::ToggleGroup toggle_group) { toggle_rows(toggle_group); };
+  module_rows.on_fold = fold_group;
 
   if (category == kCategoryDisplay) {
     // Where the game opens and how it fills the screen; then how smooth it is.
@@ -531,6 +692,7 @@ void App::SettingsPage(const ImRect& rect, int card_category, const char* card_i
       row.sub = t_.display_hint;
       row.help = t_.display_hint;
       row.values = {t_.fullscreen, t_.borderless, t_.window};
+      row.affects = t_.display_affects;
       row.index = o.display;
       row.apply = [&o](int index) { o.display = index; };
       push(std::move(row));
@@ -550,9 +712,8 @@ void App::SettingsPage(const ImRect& rect, int card_category, const char* card_i
         row.help = t_.fullscreen_follows_render;
       } else if (o.display != kWindow) {
         row.locked = true;
-        char value[96];
-        std::snprintf(value, sizeof(value), t_.from_monitor, SizeText(settings_.CurrentMonitor().size).c_str());
-        row.locked_value = value;
+        row.locked_value = SizeText(settings_.CurrentMonitor().size);
+        row.lock_note = t_.uses_monitor;
         row.sub = t_.from_monitor_hint;
         row.help = t_.resolution_hint_screen;
       } else if (const auto followed = settings_.FollowedWindow()) {
@@ -664,6 +825,10 @@ void App::SettingsPage(const ImRect& rect, int card_category, const char* card_i
         row.sub = t_.framerate_above_240;
       }
       row.help = row.sub;
+      for (size_t i = 0; i < rates.size(); ++i) {
+        if (rates[i].value == game::kFrameRateDefault) row.default_index = int(i);
+        if (rates[i].fps > 60) row.warn = t_.framerate_warn;
+      }
       row.apply = [&o, rates](int index) { o.frame_rate = rates[size_t(index)].value; };
       push(std::move(row));
     }
@@ -677,6 +842,7 @@ void App::SettingsPage(const ImRect& rect, int card_category, const char* card_i
       row.values = {t_.on, t_.off};
       row.is_switch = true;
       row.index = o.vsync ? 0 : 1;
+      row.affects = t_.vsync_affects;
       row.apply = [&o](int index) { o.vsync = index == 0; };
       if (settings_.FrameGenerationOn()) {
         // Its frames are shown a refresh apart (NativeXRenderer forces FIFO).
@@ -721,7 +887,9 @@ void App::SettingsPage(const ImRect& rect, int card_category, const char* card_i
       row.tags = {t_.recommended, ""};
       row.tag_accent = {true, false};
       row.index = o.native ? 0 : 1;
-      row.help = std::string(settings_.has_vulkan ? t_.native_text : t_.native_missing) + " " + t_.xenos_text;
+      row.affects = t_.renderer_affects;
+      row.help = "|" + std::string(settings_.has_vulkan ? t_.native_text : t_.native_missing) + "|" +
+                 (settings_.has_vulkan ? "" : std::string(t_.native_missing) + " ") + t_.xenos_text;
       if (!settings_.has_vulkan) {
         row.locked = true;
         row.locked_value = "Xenos";
@@ -774,7 +942,7 @@ void App::SettingsPage(const ImRect& rect, int card_category, const char* card_i
       }
       push(std::move(row));
     }
-    group(o.native ? t_.scaling : t_.group_image);
+    group(o.native ? t_.scaling : t_.group_image, o.native ? t_.native_only : nullptr);
     // NativeXRenderer's upscaling (launcher 3.9, settings.h): off, AMD FSR 1, NVIDIA NIS, and AMD FSR 3.1 and NVIDIA DLSS
     // where the game marks its views (game::kHasDlaa); then its quality, which sets the internal resolution.
     if (o.native) {
@@ -800,6 +968,8 @@ void App::SettingsPage(const ImRect& rect, int card_category, const char* card_i
         row.subs.push_back(t_.scaling_dlss_sub);
       }
       row.index = int(std::find(upscalers.begin(), upscalers.end(), o.upscaler) - upscalers.begin());
+      row.help_parts = upscalers;  // in Upscaler's order
+      row.affects = t_.scaling_affects;
       row.apply = [&o, upscalers, output, aspect](int index) {
         int previous = o.upscaler;
         o.upscaler = upscalers[size_t(index)];
@@ -846,6 +1016,22 @@ void App::SettingsPage(const ImRect& rect, int card_category, const char* card_i
         row.tag_accent.push_back(false);
         if (quality == o.upscale_quality) row.index = int(row.values.size()) - 1;
       }
+      row.help_parts = qualities;  // in UpscaleQuality's order
+      // Its reset: FSR 3.1's and DLSS's antialiasing alone (as when they are chosen), else the default quality.
+      const int reset_quality = IsTemporal(o.upscaler) ? kQualityNative
+                                                       : FitUpscaleQuality(o.upscaler, Options{}.upscale_quality, output, aspect);
+      for (size_t i = 0; i < qualities.size(); ++i) {
+        if (qualities[i] == reset_quality) row.default_index = int(i);
+      }
+      {
+        const Size from = IsTemporal(o.upscaler) || LowersScene(o)
+                              ? TemporalInputSize(o.upscaler, output, aspect, o.upscale_quality)
+                              : NativeRenderSize(output, aspect, SpatialHeight(output, aspect, o.upscale_quality));
+        char affects[256];
+        std::snprintf(affects, sizeof(affects), t_.quality_affects, row.Value().c_str(), SizeText(from).c_str(),
+                      SizeText(output).c_str());
+        row.affects = affects;
+      }
       row.apply = [&o, qualities](int index) { o.upscale_quality = qualities[size_t(index)]; };
       row.child = true;  // under Upscaling
       push(std::move(row));
@@ -863,6 +1049,7 @@ void App::SettingsPage(const ImRect& rect, int card_category, const char* card_i
       row.tags = {t_.recommended, "", ""};
       row.tag_accent = {true, false, false};
       row.index = std::clamp(o.dlss_model, 0, kDlssModelCount - 1);
+      row.default_index = 0;
       row.apply = [&o](int index) { o.dlss_model = index; };
       row.child = true;  // under Upscaling
       push(std::move(row));
@@ -877,6 +1064,7 @@ void App::SettingsPage(const ImRect& rect, int card_category, const char* card_i
       row.help = t_.upscaler_texture_detail_help;
       row.values = {t_.off, t_.on};
       row.index = o.upscaler_texture_detail ? 1 : 0;
+      row.default_index = 0;
       row.apply = [&o](int index) { o.upscaler_texture_detail = index == 1; };
       row.child = true;  // under Upscaling
       push(std::move(row));
@@ -926,6 +1114,7 @@ void App::SettingsPage(const ImRect& rect, int card_category, const char* card_i
       row.help = row.sub;
       if (o.native && IsSpatial(o.upscaler) && !LowersScene(o)) {
         row.locked = true;
+        row.info = true;
         row.locked_value = SizeText(NativeRenderSize(output, aspect, SpatialHeight(output, aspect, o.upscale_quality)));
         row.sub = t_.internal_by_quality;
       } else if (o.native && (IsTemporal(o.upscaler) || IsSpatial(o.upscaler))) {
@@ -933,6 +1122,7 @@ void App::SettingsPage(const ImRect& rect, int card_category, const char* card_i
         // the screen's, which the upscaler rebuilds the scene at (launcher 3.9.1: 3.9 showed the screen's size here).
         // FSR 1 and NIS too where they take the 3D scene only (3.27, LowersScene).
         row.locked = true;
+        row.info = true;
         row.locked_value = SizeText(TemporalInputSize(o.upscaler, output, aspect, o.upscale_quality));
         row.sub = t_.internal_scene_only;
         row.help = t_.internal_scene_help;
@@ -1007,7 +1197,10 @@ void App::SettingsPage(const ImRect& rect, int card_category, const char* card_i
       row.index = std::clamp(o.native_aa, 0, kNativeAntialiasingCount - 1);
       if (game::kHasDlaa && IsTemporal(o.upscaler)) {
         row.locked = true;
-        row.locked_value = o.upscaler == kUpscaleDlss ? "NVIDIA DLSS" : "AMD FSR 3.1";
+        row.locked_value = row.values[size_t(row.index)];
+        char note[96];
+        std::snprintf(note, sizeof(note), t_.done_by, o.upscaler == kUpscaleDlss ? "DLSS" : "FSR 3.1");
+        row.lock_note = note;
         row.sub = t_.antialiasing_by_upscaler;
       }
       row.apply = [&o](int index) { o.native_aa = index; };
@@ -1157,6 +1350,7 @@ void App::SettingsPage(const ImRect& rect, int card_category, const char* card_i
       row.help = t_.audio_volume_help;
       for (int v = 0; v <= 200; v += 10) row.values.push_back(std::to_string(v) + " %");
       row.index = std::clamp((o.audio_volume + 5) / 10, 0, 20);
+      row.slider = true;
       row.apply = [&o](int index) { o.audio_volume = index * 10; };
       push(std::move(row));
     }
@@ -1184,6 +1378,7 @@ void App::SettingsPage(const ImRect& rect, int card_category, const char* card_i
       row.values = {t_.on, t_.off};
       row.is_switch = true;
       row.index = o.audio_exclusive ? 0 : 1;
+      row.warn = t_.low_latency_warn;
       row.apply = [&o](int index) { o.audio_exclusive = index == 0; };
       push(std::move(row));
     }
@@ -1223,98 +1418,44 @@ void App::SettingsPage(const ImRect& rect, int card_category, const char* card_i
     toggle_rows(game::ToggleGroup::kStart);
     group(t_.group_game_other);
     toggle_rows(game::ToggleGroup::kGame);
-  } else if (category == kCategoryHighway) {
-    // The Mods tab (launcher 3.30): the note highway's picture (the gallery, game::kHighwayGallery), its shape and its
-    // look (launcher 3.39: the pictures only where the game reads them, kHighwayPictures).
-    if (kHighwayPictures) {
-      if (!highway_pictures_) highway_pictures_ = std::make_unique<highway::Pictures>();
-      highway_pictures_->Refresh(o.highway_folder);
-      group(t_.group_highway_background);
-      // The folder: A chooses another (its last name shown).
-      {
-        OptionRow row;
-        row.id = "highway_folder";
-        row.title = t_.highway_folder;
-        row.sub = t_.highway_folder_sub;
-        row.help = t_.highway_folder_help;
-        std::string shown = o.highway_folder;
-        while (!shown.empty() && (shown.back() == '\\' || shown.back() == '/')) shown.pop_back();
-        const size_t last = shown.find_last_of("\\/");
-        if (last != std::string::npos && last > 0) shown = "\xE2\x80\xA6" + shown.substr(last);
-        row.values = {shown};
-        row.icon = Icon::kFolder;
-        // A list under it (launcher 3.30.1): open it in Explorer, or change it. Called right after the row's item.
-        row.activate = [this] {
-          folder_menu_ = HighwayFolderMenu{};
-          folder_menu_.open = true;
-          folder_menu_.anchor = ImRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
-        };
-        push(std::move(row));
-      }
-      // The picture: A opens the gallery; its line counts the folder's pictures and favorites.
-      {
-        OptionRow row;
-        row.id = "highway_image";
-        row.title = t_.highway_image;
-        const auto& list = highway_pictures_->List();
-        int favorites = 0;
-        for (const highway::Picture& picture : list) favorites += IsHighwayFavorite(o, picture.name) ? 1 : 0;
-        char sub[192];
-        std::snprintf(sub, sizeof(sub), t_.highway_image_sub, int(list.size()), favorites);
-        row.sub = list.empty() ? std::string(t_.highway_image_sub_empty) : std::string(sub);
-        row.help = t_.highway_image_help;
-        row.values = {HighwayImageLabel()};
-        row.icon = Icon::kChevronRight;
-        row.activate = [this] { OpenHighwayGallery(); };
-        push(std::move(row));
-      }
-      // Where Random's picture comes from.
-      {
-        OptionRow row;
-        row.id = "highway_random_from";
-        row.title = t_.highway_random_from;
-        row.sub = t_.highway_random_from_sub;
-        row.help = t_.highway_random_from_help;
-        row.values = {t_.highway_all, t_.highway_favorites};
-        row.index = o.highway_random_favorites ? 1 : 0;
-        row.apply = [&o](int index) { o.highway_random_favorites = index == 1; };
-        push(std::move(row));
-      }
+    // GXNova: the tools (Customize had them in the older pages) under General.
+    if (!old_pages_) {
+      group(t_.group_tools);
+      toggle_rows(game::ToggleGroup::kModsTools);
+      push(DebugKeysRow(o));
     }
+  } else if (module_->PageRows(page, module_rows)) {
+    // A Mods section whose rows are the module's.
+  } else if (category == kCategoryHighway) {
+    // The Mods tab (launcher 3.30): the note highway's shape and its look.
     group(t_.group_highway_shape);
     toggle_rows(game::ToggleGroup::kModsHighway);
     group(t_.group_highway_look);
     toggle_rows(game::ToggleGroup::kModsHighwayLook);
-    // Every picture darkened (each one's own in the gallery, Y).
-    if (kHighwayPictures) {
-      OptionRow row;
-      row.id = "highway_dim";
-      row.title = t_.highway_dim;
-      row.sub = t_.highway_dim_sub;
-      row.help = t_.highway_dim_help;
-      for (const char* value : kHighwayDims) {
-        const std::string_view v(value);
-        row.values.push_back(v == "off" ? std::string(t_.off) : v == "auto" ? std::string(t_.highway_dim_auto)
-                                                                            : std::string(v) + " %");
-      }
-      row.index = 0;
-      for (size_t i = 0; i < std::size(kHighwayDims); ++i) {
-        if (o.highway_dim == kHighwayDims[i]) row.index = int(i);
-      }
-      row.apply = [&o](int index) { o.highway_dim = kHighwayDims[size_t(index)]; };
-      push(std::move(row));
-    }
     // Launcher 3.37: the flames and sparks on the strike line, where the game has switches for them.
-    if (HasToggles(game::ToggleGroup::kModsNoteEffects)) {
+    if (GameHasToggles(game::ToggleGroup::kModsNoteEffects)) {
       group(t_.group_note_effects);
       toggle_rows(game::ToggleGroup::kModsNoteEffects);
     }
   } else if (category == kCategoryGameplay) {
+    // GXNova's Customize > Gameplay: what is played, then the sounds (Sound's section in the older pages).
+    if (!old_pages_) group(t_.gx_group_playing);
     toggle_rows(game::ToggleGroup::kModsGameplay);
+    if (!old_pages_) {
+      group(t_.gx_group_sounds);
+      toggle_rows(game::ToggleGroup::kModsSound);
+    }
+  } else if (category == kCategoryTiming) {
+    // GXNova's Customize > Hit window (GHWoRRecomp 2026-12-13): the preset, the switches that work with any of them,
+    // then what the preset sets.
+    choice_rows(game::ToggleGroup::kModsTiming, false, ChoiceRows::kFree);
+    switch_rows(game::ToggleGroup::kModsTiming);
+    group(t_.group_preset_values);
+    choice_rows(game::ToggleGroup::kModsTiming, false, ChoiceRows::kGoverned);
   } else if (category == kCategoryStage) {
     toggle_rows(game::ToggleGroup::kModsStage);
     // Launcher 3.37: the venues the game may pick at random, a switch each.
-    if (HasToggles(game::ToggleGroup::kModsVenues)) {
+    if (GameHasToggles(game::ToggleGroup::kModsVenues)) {
       group(t_.group_venues);
       toggle_rows(game::ToggleGroup::kModsVenues);
     }
@@ -1332,28 +1473,12 @@ void App::SettingsPage(const ImRect& rect, int card_category, const char* card_i
     }
   } else if (category == kCategoryTools) {
     toggle_rows(game::ToggleGroup::kModsTools);
-    // The SDK's developer keys (debug_hotkeys); on, the ones on the keyboard's controls are named: they play there.
-    {
-      OptionRow row;
-      row.id = "debug_hotkeys";
-      row.title = t_.debug_keys;
-      row.sub = t_.debug_keys_hint;
-      row.help = t_.debug_keys_help;
-      row.values = {t_.on, t_.off};
-      row.is_switch = true;
-      row.index = o.debug_hotkeys ? 0 : 1;
-      if (o.debug_hotkeys) {
-        std::string on_controls = DebugKeysOnControls();
-        if (!on_controls.empty()) {
-          char sub[320];
-          std::snprintf(sub, sizeof(sub), t_.debug_keys_conflict, on_controls.c_str());
-          row.sub = sub;
-        }
-      }
-      row.apply = [&o](int index) { o.debug_hotkeys = index == 0; };
-      push(std::move(row));
-    }
-  } else if (category == kCategoryOnline) {
+    push(DebugKeysRow(o));
+  }
+
+  // The online rows: their own category in the older pages, under General in GXNova's (Gustavo's 2026-12-11 design).
+  if (category == kCategoryOnline || (category == kCategoryGame && game::kHasOnline)) {
+    if (category == kCategoryGame) group(t_.nav_online);
     // Launcher 3.20: online play between friends (the SDK's online_play, experimental). While it is off, the other rows
     // are locked with their values.
     auto lock_while_off = [&](OptionRow& row) {
@@ -1376,6 +1501,7 @@ void App::SettingsPage(const ImRect& rect, int card_category, const char* card_i
       row.tag_accent = {false, false};
       row.is_switch = true;
       row.index = o.online ? 0 : 1;
+      row.warn = t_.online_warn;
       row.apply = [&o](int index) { o.online = index == 0; };
       push(std::move(row));
     }
@@ -1530,6 +1656,7 @@ void App::SettingsPage(const ImRect& rect, int card_category, const char* card_i
         row.index = o.online && has_steam ? 0 : 1;
         row.locked_value = row.values[size_t(row.index)];
         row.locked = true;
+        row.info = true;
         row.sub = !o.online ? t_.online_needs_on : has_steam ? t_.online_steam_auto : t_.online_steam_missing;
         row.activate = nullptr;
         row.icon = Icon::kNone;
@@ -1539,25 +1666,83 @@ void App::SettingsPage(const ImRect& rect, int card_category, const char* card_i
       push(std::move(row));
     }
   }
+  // GXNova's Launcher group under General: its buttons' glyphs (automatic: the controller's).
+  if (category == kCategoryGame) {
+    group(t_.group_launcher);
+    OptionRow row;
+    row.id = "launcher_glyphs";
+    row.title = t_.launcher_glyphs;
+    row.sub = t_.launcher_glyphs_help;
+    row.help = t_.launcher_glyphs_help;
+    row.values = {t_.automatic, "Xbox", "PlayStation"};
+    row.index = std::clamp(o.ui_glyphs, 0, 2);
+    row.default_index = 0;
+    row.apply = [&o](int index) { o.ui_glyphs = index; };
+    push(std::move(row));
+  }
+}
+
+void App::SettingsPage(const ImRect& rect, int card_category, const char* card_id) {
+  // A card of the Settings grid (SettingsGrid): one category's rows in `rect`, no categories, intro nor foot.
+  const bool card = card_category >= 0;
+  (void)card_id;
+  Options& o = settings_.o;
+  const game::GameTexts& own = game::GameTextsFor(language_);
+  bool changed = false;
+  module_->Prepare(page_);
+  // The category (launcher 3.30): a section of the Mods tab, or a category of the Settings tab.
+  if (IsModsPage(page_) && !ModsSectionHasRows(*module_, CategoryOf(page_))) {
+    for (int c = kCategoryImport; c <= kCategoryTools; ++c) {
+      if (ModsSectionHasRows(*module_, c)) {
+        page_ = PageOf(c);
+        break;
+      }
+    }
+  }
+  const bool mods_tab = IsModsPage(page_);
+  const bool custom_tab = IsCustomPage(page_);
+  const bool controls_tab = IsControlsPage(page_);  // a PlayStation 4 game's Glyphs section (an older page)
+  const int category = card ? card_category : CategoryOf(page_);
+
+  // --- The rows of the category ---
+  const char* online_intro = game::kOnlineByAddress ? t_.settings_intro_online : t_.settings_intro_online_steam;
+  const char* const category_labels[] = {t_.group_import,  t_.group_highway, t_.group_gameplay,   t_.group_timing, t_.group_stage,
+                                         t_.group_sound,   t_.group_tools,   t_.group_packs,      t_.group_characters,
+                                         t_.group_instruments, t_.group_custom_characters, t_.group_custom_songs,
+                                         t_.nav_display,   t_.nav_graphics,
+                                         t_.nav_effects,   t_.nav_audio,      t_.nav_game,     t_.nav_online,
+                                         t_.nav_updates,   t_.group_controllers, t_.group_glyphs};
+  const char* const intros[] = {t_.mods_intro_import,      t_.mods_intro_highway,     t_.mods_intro_gameplay,    t_.gx_intro_timing,
+                                t_.mods_intro_stage,       t_.mods_intro_sound,       t_.mods_intro_tools,
+                                t_.mods_intro_packs,       t_.mods_intro_characters,  t_.mods_intro_instruments,
+                                t_.custom_intro_characters, t_.custom_intro_songs,
+                                t_.settings_intro_display, t_.settings_intro_graphics, t_.settings_intro_effects,
+                                t_.settings_intro_audio,   t_.settings_intro_game,    online_intro,
+                                t_.settings_intro_updates, "",                        t_.glyphs_intro};
+  static_assert(std::size(category_labels) == kCategoryCount && std::size(intros) == kCategoryCount);
+  const char* category_label = category_labels[category];
+  const char* intro = intros[category];
+  std::vector<OptionRow> rows;
+  SettingsRowsOf(card ? PageOf(card_category) : page_, o, rows);
+  Size output = settings_.OutputSize();
 
   // --- The layout (dp from the page's top left; the mockup's 1280 x 760 board, "propuesta A v2"): the title at 56,
   // 12; the categories at 40, 112, 46 apart; the intro at 300, 28; the rows from 300, 68 to 56 from the right edge; the
   // foot 52 high at 576 ---
   ImGuiContext& g = *GImGui;
   const float page_left = rect.Min.x;
-  const float page_top = card ? rect.Min.y - Px(68.0f) : rect.Min.y;  // a card's rows start at its top
-  const float rows_left = card ? page_left : page_left + Px(300.0f);
-  // The Highway section (launcher 3.30): its rows 430 dp wide, its preview or gallery at their right to 56 dp from the
-  // edge.
-  const bool highway_panel = category == kCategoryHighway && game::kHighwayPreview;
-  const float rows_right = card ? rect.Max.x - Px(16.0f) : highway_panel ? rows_left + Px(430.0f) : rect.Max.x - Px(56.0f);
-  const float foot_top = card ? rect.Max.y + Px(8.0f) : rect.Max.y - Px(60.0f);
+  const float page_top = rect.Min.y;
+  const float rows_left = page_left + Px(300.0f);
+  // A module's section can have something at its rows' right (the Highway section's preview, launcher 3.30).
+  const float module_rows_width = module_->RowsWidth(page_);
+  const float rows_right = module_rows_width > 0.0f ? rows_left + Px(module_rows_width) : rect.Max.x - Px(56.0f);
+  const float foot_top = rect.Max.y - Px(60.0f);
 
   // The title and the categories: a dot marks the current one; up and down change it at once, right (or A) goes to
   // its rows.
   if (!card) {
     Type title{Font::kDisplaySemiBold, 44, 0.015f};
-    std::string label = Title(mods_tab ? t_.nav_mods : controls_tab ? t_.nav_controls : t_.nav_settings);
+    std::string label = Title(mods_tab ? t_.nav_mods : custom_tab ? t_.nav_custom : controls_tab ? t_.nav_controls : t_.nav_settings);
     // No wider than the column, clear of the intro at 300 (German's EINSTELLUNGEN).
     float width = MeasureText(title, label).x;
     if (width > Px(216.0f)) title.size *= Px(216.0f) / width;
@@ -1570,8 +1755,8 @@ void App::SettingsPage(const ImRect& rect, int card_category, const char* card_i
     });
     // The Mods tab's sections that have rows (the Tools' Debug keys in every game), Settings' categories.
     std::vector<std::pair<Page, const char*>> categories;
-    const int first = mods_tab ? kCategoryHighway : controls_tab ? kCategoryControllers : kCategoryDisplay;
-    const int last = mods_tab ? kCategoryPacks : controls_tab ? kCategoryGlyphs : kCategoryUpdates;
+    const int first = mods_tab ? kCategoryImport : custom_tab ? kCategoryCustomCharacters : controls_tab ? kCategoryControllers : kCategoryDisplay;
+    const int last = mods_tab ? kCategoryInstruments : custom_tab ? kCategoryCustomSongs : controls_tab ? kCategoryGlyphs : kCategoryUpdates;
     for (int c = first; c <= last; ++c) {
       if ((c == kCategoryEffects && !has_effects) || (c == kCategoryOnline && !game::kHasOnline)) continue;
 #ifdef GAME_PS4_TITLE_ID
@@ -1579,7 +1764,8 @@ void App::SettingsPage(const ImRect& rect, int card_category, const char* card_i
       // has its own rows (the picture's, above).
       if (c == kCategoryAudio) continue;
 #endif
-      if (mods_tab && c != kCategoryTools && !ModsSectionHasRows(c - kCategoryHighway)) continue;
+      if (mods_tab && !ModsSectionHasRows(*module_, c)) continue;
+      if (custom_tab && !module_->HasPage(PageOf(c))) continue;
       categories.push_back({PageOf(c), category_labels[c]});
     }
     std::vector<std::array<ImGuiID, 2>> category_ids;
@@ -1623,7 +1809,7 @@ void App::SettingsPage(const ImRect& rect, int card_category, const char* card_i
     ColumnNav(category_ids);
     constexpr Type kNote{Font::kRegular, 15};
     float note_width = Px(236.0f);
-    const char* note = mods_tab ? t_.mods_note : controls_tab ? t_.glyphs_note : t_.settings_controls_note;
+    const char* note = mods_tab || custom_tab ? t_.mods_note : controls_tab ? t_.glyphs_note : t_.settings_controls_note;
     float note_height = DrawParagraph(kNote, ImVec2(0, 0), note_width, 1.5f, 0, note, false);
     DrawParagraph(kNote, ImVec2(page_left + Px(56.0f), rect.Max.y - Px(65.0f) - note_height), note_width, 1.5f,
                   col::kTextMuted, note);
@@ -1651,6 +1837,8 @@ void App::SettingsPage(const ImRect& rect, int card_category, const char* card_i
               t_.autosave);
     return;
   }
+  // A section the module draws whole (Mods > Import and Characters, the Custom tab).
+  if (module_->DrawPage(page_, SectionLayout{rect, rows_left, rows_right, page_top + Px(68.0f), foot_top, intro_y})) return;
   // Mods > Packs (launcher next): the Mods folder and its packs, page_mod_packs.cpp's; at the foot what the packs do
   // and do not do.
   if (category == kCategoryPacks) {
@@ -1668,9 +1856,10 @@ void App::SettingsPage(const ImRect& rect, int card_category, const char* card_i
     DrawParagraph(kNote, ImVec2(note_x, note_y), note_width, 1.4f, col::kTextMuted, t_.mod_packs_note);
     return;
   }
-  // The Highway section's preview or gallery (launcher 3.30), at the rows' right.
-  if (highway_panel) {
-    HighwayPanel(ImRect(ImVec2(rows_right + Px(40.0f), page_top + Px(68.0f)), ImVec2(rect.Max.x - Px(56.0f), foot_top - Px(8.0f))));
+  // What the module draws at its section's rows' right.
+  if (module_rows_width > 0.0f) {
+    module_->DrawPanel(page_, ImRect(ImVec2(rows_right + Px(40.0f), page_top + Px(68.0f)),
+                                     ImVec2(rect.Max.x - Px(56.0f), foot_top - Px(8.0f))));
   }
 
   // The rows, scrolling when they do not fit; the scroll bar 16 dp right of them.
@@ -1757,6 +1946,7 @@ void App::SettingsPage(const ImRect& rect, int card_category, const char* card_i
   settings_row_rects_.assign(rows.size(), ImRect());
   settings_rects_category_ = category;
   std::vector<std::array<ImGuiID, 2>> row_ids;
+  bool fold_x = false;  // X set a folding group's rows: not the category's reset
   for (int i = 0; i < int(rows.size()); ++i) {
     OptionRow& row = rows[size_t(i)];
     // A group's title (launcher 3.28): Oswald, a line under it from the text to the scroll bar's side.
@@ -1788,7 +1978,10 @@ void App::SettingsPage(const ImRect& rect, int card_category, const char* card_i
     // An indented row (3.28): its focus from kChildLeft, its text at kChildText; the others' text kRowPad in.
     const float r_left = row.child ? row_left + Px(kChildLeft) : row_left;
     ImRect r(ImVec2(r_left, y), ImVec2(row_right, y + Px(kRowHeight + (kFocusedRowHeight - kRowHeight) * e)));
-    const float text_left = row.child ? row_left + Px(kChildText) : r.Min.x + Px(kRowPad);
+    // A folding group's title after its chevron.
+    const float text_left = row.child  ? row_left + Px(kChildText)
+                            : row.fold ? r.Min.x + Px(kRowPad) + Px(20.0f) + Px(12.0f)
+                                       : r.Min.x + Px(kRowPad);
     settings_row_rects_[size_t(i)] = r;
     // The arrows are drawn over the row: a click on one steps the value at once.
     ImGui::SetNextItemAllowOverlap();
@@ -1830,7 +2023,15 @@ void App::SettingsPage(const ImRect& rect, int card_category, const char* card_i
     const ImVec2 toggle_pos(r.Max.x - pad - Px(52.0f), r.GetCenter().y - Px(15.0f));
     const ImRect toggle_hit(ImVec2(toggle_pos.x - Px(8.0f), toggle_pos.y - Px(8.0f)),
                             ImVec2(toggle_pos.x + Px(60.0f), toggle_pos.y + Px(38.0f)));
-    if (state.pressed) {
+    if (state.pressed && row.fold) {
+      // A folding group: A (or a click on the row) opens or closes it; a click on its switch sets all its rows.
+      if (!PressedByNav() && toggle_hit.Contains(ImGui::GetIO().MouseClickedPos[ImGuiMouseButton_Left])) {
+        step(1);
+      } else {
+        row.fold();
+      }
+      selected = i;
+    } else if (state.pressed) {
       if (row.activate) {
         row.activate();
       } else if (PressedByNav()) {
@@ -1852,6 +2053,12 @@ void App::SettingsPage(const ImRect& rect, int card_category, const char* card_i
       selected = i;
     }
 
+    // X on a folding group in focus: all its rows on, or off when all are (as Mods > Characters' games).
+    if (row.fold && nav_here && !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId) &&
+        ButtonPressed(PadButton::kX)) {
+      step(1);
+      fold_x = true;
+    }
     // The row: a hairline under it from its text, or the focus's fill and outline when it is the big one (both through
     // its opening).
     if (big && state.focused) {
@@ -1873,7 +2080,16 @@ void App::SettingsPage(const ImRect& rect, int card_category, const char* card_i
     if (row.is_switch) {
       bool on = row.locked ? row.locked_value == std::string(t_.on) : row.index == 0;
       value_left = r.Max.x - pad - Px(52.0f);
-      DrawToggle(toggle_pos, on, !row.locked, false, state.hovered && toggle_hit.Contains(ImGui::GetIO().MousePos));
+      DrawToggle(toggle_pos, on, !row.locked, row.mixed, state.hovered && toggle_hit.Contains(ImGui::GetIO().MousePos));
+      // A folding group's count before its switch, and its chevron before its title.
+      if (row.fold) {
+        const float count_width = MeasureText(kRowDescription, row.count).x;
+        value_left -= Px(12.0f) + count_width;
+        DrawLabel(kRowDescription, ImVec2(value_left, r.GetCenter().y - LineHeight(kRowDescription) * 0.5f),
+                  col::kTextMuted, row.count);
+        DrawIcon(row.open ? Icon::kChevronDown : Icon::kChevronRight,
+                 ImVec2(r.Min.x + Px(kRowPad), r.GetCenter().y - Px(10.0f)), 20.0f, col::kTextMuted, 2.0f);
+      }
       if (row.locked) {
         DrawIcon(Icon::kLock, ImVec2(value_left - Px(10.0f) - Px(18.0f), r.GetCenter().y - Px(9.0f)), 18.0f,
                  col::kTextDim, 1.8f);
@@ -2037,7 +2253,7 @@ void App::SettingsPage(const ImRect& rect, int card_category, const char* card_i
     ImGui::PushItemFlag(ImGuiItemFlags_NoNav, true);
     bool reset_pressed = Button("##reset", ImVec2(foot.Max.x - button_width, foot.GetCenter().y - Px(17.0f)), spec, reset);
     ImGui::PopItemFlag();
-    if (reset_pressed || (!popup && ButtonPressed(PadButton::kX))) {
+    if (reset_pressed || (!popup && !fold_x && ButtonPressed(PadButton::kX))) {
       switch (category) {
         case kCategoryDisplay:
           ResetDisplay(o);
@@ -2062,8 +2278,13 @@ void App::SettingsPage(const ImRect& rect, int card_category, const char* card_i
         case kCategoryGameplay:
           ResetModsGameplay(o);
           break;
+        case kCategoryTiming:
+          ResetModsTiming(o);
+          break;
         case kCategoryStage:
           ResetModsStage(o);
+          break;
+        case kCategoryInstruments:  // the module's alone
           break;
         case kCategorySound:
           ResetModsSound(o);
@@ -2078,6 +2299,7 @@ void App::SettingsPage(const ImRect& rect, int card_category, const char* card_i
           ResetOnline(o);
           break;
       }
+      if (mods_tab) module_->ResetPage(page_);
       changed = true;
     }
   }
@@ -2085,7 +2307,7 @@ void App::SettingsPage(const ImRect& rect, int card_category, const char* card_i
   // Y: the current row's whole help.
   if (!popup && !rows.empty() && (!card || card_focus) && ButtonPressed(PadButton::kY)) {
     const OptionRow& row = rows[size_t(selected)];
-    OpenInfo(t_.more_info, row.title, row.help.empty() ? row.Sub() : row.help, row.bullets);
+    OpenInfo(t_.more_info, row.title, row.Help(), row.bullets);
   }
 
   if (changed) {

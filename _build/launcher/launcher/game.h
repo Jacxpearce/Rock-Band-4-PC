@@ -11,10 +11,24 @@
 #include <vector>
 
 #include "game_types.h"
+#include "gxnova_mode.h"
 #include "project.h"
 #include "version.h"
 
 namespace launcher::game {
+
+// Where each of GXNova's modules runs (launcher 4.0, gxnova_mode.h): standalone, or under RecompLauncher.
+// No save backups: they back up an Xbox profile's saves, and Rock Band 4's are the emulator's (user\savedata).
+inline constexpr gxnova::ModuleTable kModules = {{
+    gxnova::kDefaultModules[gxnova::Module::kUpdates],
+    gxnova::kDefaultModules[gxnova::Module::kDiscInstall],
+    gxnova::kDefaultModules[gxnova::Module::kShaderPrep],
+    gxnova::kNowhere,  // kSaveBackups
+    gxnova::kDefaultModules[gxnova::Module::kGameInputInstall],
+    gxnova::kDefaultModules[gxnova::Module::kDataMove],
+}};
+// What a preset row sets (launcher 4.0, game_types.h's PresetValue): Rock Band 4 has no preset rows.
+inline constexpr std::array<PresetValue, 0> kPresetValues{};
 
 // --- Names ---
 

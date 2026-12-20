@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 
 namespace launcher {
@@ -473,7 +474,9 @@ struct Texts {
   const char* from_monitor;  // %s: the monitor's resolution
   const char* from_monitor_hint;
   const char* screen_effects_needs;  // %s: the switch it needs
-  const char* needs_other_value;  // launcher 3.32: %s the row with several values a switch needs, %s its default
+  const char* needs_other_value;
+  const char* set_by_preset;  // GXNova: %s the preset that sets a row (Choice::preset)  // launcher 3.32: %s the row with several values a switch needs, %s its default
+  const char* group_preset_values;  // Customize > Hit window: the title over what the preset sets (GHWoRRecomp 2026-12-15)
   const char* renderer_title;
   const char* renderer_native_sub;
   const char* renderer_xenos_sub;
@@ -503,6 +506,7 @@ struct Texts {
   const char* dlc_foreign_unused;
   const char* dlc_foreign_damaged;
   const char* dlc_foreign_all;
+  const char* dlc_foreign_songs;  // launcher 3.43: DlcForeign::kSongsFail
   // Launcher 3.16: the DLC folder.
   const char* dlc_library_found;  // %d packages, %d the game reads
   const char* dlc_library_unavailable;
@@ -614,7 +618,6 @@ struct Texts {
   const char* not_installed;
   const char* game_stats_line;  // %d / %d achievements, %d / %d G; then the showcase
   const char* showcase_count;  // %d of 3
-  const char* preview_kicker;  // upper case when drawn
   const char* your_name;  // the preview without a name; upper case when drawn
   const char* new_profile_sub;
   const char* motto_label;
@@ -686,6 +689,7 @@ struct Texts {
   const char* dlc_folder_short;
   const char* dlc_drop_hint;
   const char* dlc_not_for_game;
+  const char* dlc_covered_by_import;  // a package whose songs the songs imported from the player's discs all have
   const char* dlc_hint_fold;
   const char* dlc_hint_all_on;
   const char* dlc_hint_all_off;
@@ -724,6 +728,16 @@ struct Texts {
   const char* drum_kit;
   const char* drum_kit_five;
   const char* drum_kit_four;
+  // The keyboard as the singer's controller (3.41): the Layout row and kPadLayouts' names (settings.cpp's ids menus,
+  // pcsx2, retro, xenia), and the name of keys of the player's own.
+  const char* pad_layout;
+  const char* pad_layout_recommended;
+  const char* pad_layout_menus;
+  const char* pad_layout_pcsx2;
+  const char* pad_layout_retro;
+  const char* pad_layout_xenia;
+  const char* pad_layout_custom;
+  const char* help_tip_pad_layout;
   const char* help_tip_drum_kit;
   // Launcher 3.20: Settings > Online (game::kHasOnline).
   const char* nav_online;
@@ -822,8 +836,6 @@ struct Texts {
   const char* mods_intro_tools;
   const char* mods_note;
   const char* settings_intro_updates;
-  // The Highway section's groups and rows.
-  const char* group_highway_background;
   const char* group_highway_shape;
   const char* group_highway_look;
   // Launcher 3.37: the Highway section's "Note effects" group and the Stage section's "Venues in Quickplay" one
@@ -832,60 +844,9 @@ struct Texts {
   const char* group_venues;
   // Launcher 3.38: the Mods tab's Gameplay section (game::ToggleGroup::kModsGameplay): its name and intro.
   const char* group_gameplay;
+  const char* group_timing;  // GXNova: Customize > Hit window (game::ToggleGroup::kModsTiming)
   const char* mods_intro_gameplay;
-  const char* highway_folder;
-  const char* highway_folder_sub;
-  const char* highway_folder_help;
-  const char* highway_image;
-  const char* highway_image_sub;
-  const char* highway_image_sub_empty;
-  const char* highway_image_help;
-  const char* highway_original;
-  const char* highway_random;
-  const char* highway_random_from;
-  const char* highway_random_from_sub;
-  const char* highway_random_from_help;
-  const char* highway_all;
-  const char* highway_favorites;
-  const char* highway_dim;
-  const char* highway_dim_sub;
-  const char* highway_dim_help;
-  const char* highway_dim_auto;
-  // The preview and the gallery.
-  const char* preview_title;
-  const char* preview_badge;
-  const char* preview_note;
-  const char* preview_no_game;
-  const char* gallery_title;
-  const char* gallery_count_all;
-  const char* gallery_count_favorites;
-  const char* gallery_recent;
-  const char* gallery_by_name;
-  const char* gallery_position;
-  const char* gallery_favorite;
-  const char* gallery_random_all;
-  const char* gallery_random_favorites;
-  const char* gallery_original;
-  const char* gallery_no_favorites_title;
-  const char* gallery_no_favorites;
   const char* see_all;
-  const char* gallery_no_recent_title;
-  const char* gallery_no_recent;
-  const char* gallery_empty_title;
-  const char* gallery_empty;
-  const char* gallery_open_folder;
-  const char* gallery_unreadable;
-  const char* gallery_no_preview;
-  const char* gallery_dim;
-  const char* gallery_dim_as_all;
-  const char* hint_use;
-  const char* hint_favorite;
-  const char* hint_dim;
-  const char* hint_choose_image;
-  const char* hint_choose_folder;
-  // Launcher 3.30.1: the Folder row's list.
-  const char* highway_folder_open;
-  const char* highway_folder_change;
   // Settings > Updates and Play's update button.
   const char* updates_last_check;
   const char* update_available_title;
@@ -1081,6 +1042,313 @@ struct Texts {
   const char* chars_added = "Added %s.";
   const char* chars_add_failed = "Not added: %s";
   const char* chars_play_waits = "Starting once the characters are built\xE2\x80\xA6";
+  // The names and intros of the module's sections (the rest of their texts: guitar_hero/gh_texts.h).
+  const char* group_characters;
+  const char* mods_intro_characters;
+  const char* characters_group_on;      // %d on, %d in all
+  const char* group_import;
+  const char* mods_intro_import;
+  const char* group_instruments;
+  const char* mods_intro_instruments;
+  // The Custom tab (GHWoRRecomp 2026-12-10: the community's content; "Custom" in every language).
+  const char* nav_custom;
+  const char* group_custom_characters;
+  const char* group_custom_songs;
+  const char* custom_intro_characters;
+  const char* custom_intro_songs;
+  // GXNova's Home (launcher 4).
+  const char* nav_home;
+  const char* nav_customize;
+  const char* support;
+  const char* quit_accept;
+  const char* home_achievements;  // %d of %d, %d gamerscore
+  const char* home_display;
+  const char* home_new;           // the new version's badge
+  const char* home_update_ready;  // %s: the version
+  const char* home_update_press;  // %s: the button
+  const char* vsync_on;
+  const char* vsync_off;
+  const char* start_failed;
+  const char* error_code;  // %s
+  // GXNova's profiles and achievements (launcher 4).
+  const char* your_profile;
+  const char* achievements_unlocked_word;  // under "34 / 50"
+  const char* stat_hours_short;
+  const char* stat_progress;
+  const char* games_opened;  // over the profile's games
+  const char* showcase_free;
+  const char* showcase_full;
+  const char* profile_preview;
+  const char* avatar_names;  // fox, owl, robot, cat, skull, between commas
+  const char* photo_formats;
+  const char* delete_again;
+  const char* delete_note;
+  const char* migrate_installation_text;
+  const char* migrate_profile_text;  // %s: the profile
+  const char* migrate_backups_note;
+  // GXNova's first run and "Compiling shaders" (launcher 4).
+  const char* first_start;
+  const char* space_needed;  // %s GB
+  const char* space_free;    // %s GB
+  const char* extract_failed_hint;
+  const char* stopped;
+  const char* iso_ok;
+  const char* preparing;  // names the folder backups\ itself
+  const char* nav_general;  // Settings > General (GXNova)
+  const char* board_intro_general;
+  const char* board_intro_effects;
+  const char* board_intro_audio;
+  const char* board_intro_updates;
+  const char* changes_none;  // how many rows differ from their default
+  const char* changes_one;
+  const char* changes_many;  // %d: the count
+  const char* panel_options;  // the detail panel: "OPTIONS · ← → TO CHANGE" (written in capitals)
+  const char* panel_to_change;
+  const char* default_chip;
+  const char* reset_to;  // followed by the default value
+  const char* right_now;
+  const char* info_only;
+  const char* locked_word;
+  const char* depends_on;  // %s: the row it depends on
+  const char* slider_steps;
+  const char* group_launcher;
+  const char* native_only;
+  const char* launcher_glyphs;
+  const char* launcher_glyphs_help;
+  const char* framerate_warn;
+  const char* online_warn;
+  const char* vsync_affects;
+  const char* display_affects;
+  const char* renderer_affects;
+  const char* scaling_affects;
+  const char* quality_affects;  // %s: the quality, then the size drawn and the screen's
+  const char* needs_this;  // %s: the row that needs this one
+  const char* low_latency_warn;
+  const char* uses_monitor;
+  const char* done_by;  // %s: DLSS or FSR 3.1
+  const char* hint_navigate;
+  const char* installed_version;  // Settings > Updates (GXNova)
+  const char* last_search;
+  const char* today_at;  // %s: the time
+  const char* new_version_kicker;
+  const char* ready_to_install;  // %s: the version
+  const char* install_keeps;
+  const char* up_to_date_kicker;
+  const char* latest_title;
+  const char* latest_sub;  // %s: the version
+  const char* check_now;
+  const char* downloading_kicker;  // %d: percent
+  const char* downloading_title;  // %s: the version
+  const char* downloading_sub;
+  const char* error_kicker;
+  const char* update_failed_title;
+  const char* retry;
+  const char* see_details;
+  const char* checking_kicker;
+  const char* not_checked_kicker;
+  const char* preferences;
+  const char* open_whats_new;
+  const char* whats_new_kicker;  // %s: the version
+  const char* whats_new_title;
+  const char* full_notes;
+  // GXNova's Controls (page_controls_board.cpp).
+  const char* controls_kicker;
+  const char* devices_title;
+  const char* saved_at_once;
+  const char* reset_buttons;
+  const char* plays_guitar;
+  const char* device_connected;
+  const char* calibrating_whammy;
+  const char* calibrating_tilt;
+  const char* instrument_desc;
+  const char* instrument_affects;
+  const char* group_sensors;
+  const char* sensors_note;
+  const char* whammy_desc;
+  const char* tilt_desc;
+  const char* step_saved;
+  const char* step_time;  // %s: whammy_failed
+  const char* live_position;
+  const char* axis_of;  // %s: RX, LT...
+  const char* auto_strum;
+  const char* auto_strum_help;
+  const char* auto_strum_affects;
+  const char* section_song;
+  const char* section_menus;
+  const char* tilt_key_desc;
+  const char* whammy_song_desc;
+  const char* tilt_song_desc;
+  const char* axis_slot;
+  const char* tilt_sensor;
+  const char* whammy_min;
+  const char* whammy_max;
+  const char* tilt_min;
+  const char* tilt_max;
+  const char* swap_nav;
+  const char* swap_song;
+  const char* bind_desc_nav;  // %s: a controller's button
+  const char* bind_desc_button;  // %s: a game function
+  const char* bind_desc_key;  // %s: a game function
+  const char* dpad_fixed_desc;
+  const char* song_note;
+  const char* nav_note;
+  const char* group_fixed;
+  const char* fixed_note;
+  const char* fixed_chip;
+  const char* fixed_panel;  // followed by its button's name
+  const char* help_tip_assign;
+  const char* slots_two;
+  const char* slot_one;
+  const char* keys_two;
+  const char* key_one;
+  const char* slot_primary;
+  const char* slot_secondary;
+  const char* default_is;  // %s: the default buttons
+  const char* hint_assign;
+  const char* hint_back_list;
+  const char* hint_calibrate;
+  const char* calibrating;
+  const char* hint_automatic;
+  // GXNova's DLC tab (Gustavo's 2026-12-11 design, WoR-DLC-*; page_dlc_board.cpp): its sections, the official DLC's
+  // page and its panel. gx_dlc_other_note: %s the "Not for this game" note; gx_dlc_group_text: %d on, %d in all;
+  // gx_dlc_copies_text: %d copies, %s their size.
+  const char* gx_dlc_official;
+  const char* gx_dlc_official_intro;
+  const char* gx_dlc_import;
+  const char* gx_dlc_custom;
+  const char* gx_dlc_drop_short;
+  const char* gx_dlc_grouped;
+  const char* gx_dlc_not_this_game;
+  const char* gx_dlc_package;
+  const char* gx_dlc_on_text;
+  const char* gx_dlc_off_text;
+  const char* gx_dlc_size;
+  const char* gx_dlc_format;
+  const char* gx_dlc_package_game;
+  const char* gx_dlc_file;
+  const char* gx_dlc_other_note;
+  const char* gx_dlc_folder_foot;
+  const char* gx_dlc_more_folder;
+  const char* gx_dlc_group_kicker;
+  const char* gx_dlc_group_text;
+  const char* gx_dlc_copies_text;
+  const char* gx_dlc_no_folder;
+  const char* gx_soon;
+  const char* gx_hint_section;
+  // GXNova's Customize tab (Gustavo's 2026-12-11 design, WoR-Personalizar-*; page_settings_board.cpp,
+  // page_mod_packs_board.cpp). gx_packs_count: %d packs, %d on; gx_pack_clash, gx_pack_clash_note: %s the other pack;
+  // gx_pack_preparing: %d percent.
+  const char* gx_intro_highway;
+  const char* gx_intro_gameplay;
+  const char* gx_intro_timing;
+  const char* gx_intro_stage;
+  const char* gx_intro_packs;
+  const char* gx_group_playing;
+  const char* gx_group_sounds;
+  const char* gx_open_gallery;
+  const char* gx_choose_folder;
+  const char* gx_default_is;
+  const char* gx_add_mod;
+  const char* gx_packs_count;
+  const char* gx_packs_drop;
+  const char* gx_packs_foot;
+  const char* gx_pack_to_prepare;
+  const char* gx_pack_other_files;
+  const char* gx_pack_other_game;
+  const char* gx_pack_broken;
+  const char* gx_pack_clash;
+  const char* gx_pack_clash_note;
+  const char* gx_pack_preparing;
+  const char* gx_pack_patches_note;
+  const char* gx_mod_on;
+  const char* gx_mod_off;
+  const char* gx_pack_state;
+  const char* gx_pack_state_on;
+  const char* gx_pack_state_off;
+  const char* gx_pack_state_preparing;
+  const char* gx_pack_files;
+  const char* gx_delete_pack;
+  // The on-screen keyboard a controller types a text field with (ui/keyboard.h): the text sheet's hint for A, and the
+  // keyboard's own words (its Select and Cancel are hint_select and cancel).
+  const char* keyboard_type;
+  const char* keyboard_erase;
+  const char* keyboard_space;
+  const char* keyboard_shift;
+  const char* keyboard_symbols;
+  const char* keyboard_cursor;
+  const char* keyboard_done;
+  // GHWoRRecomp 2026-12-17: Settings > Saves (page_saves.cpp) and Settings > Updates' versions (page_updates.cpp).
+  const char* nav_saves;  // Settings > Saves: the section's name
+  const char* board_intro_saves;
+  const char* saves_profile;
+  const char* saves_installation;
+  const char* saves_last;
+  const char* saves_none_yet;
+  const char* saves_auto;
+  const char* saves_backup_now;
+  const char* saves_backup_now_value;
+  const char* saves_open_folder;
+  const char* saves_list;  // "Backups (%d)"
+  const char* saves_empty;
+  const char* saves_kind_auto;
+  const char* saves_kind_manual;
+  const char* saves_kind_before_restore;
+  const char* saves_kind_before_version;
+  const char* saves_pinned;
+  const char* saves_restore;
+  const char* saves_pin;
+  const char* saves_unpin;
+  const char* saves_pin_hint;
+  const char* saves_delete;
+  const char* saves_restore_title;
+  const char* saves_restore_text;  // %s: the backup's date
+  const char* saves_delete_title;
+  const char* saves_delete_text;  // %s: the backup's date
+  const char* saves_made;
+  const char* saves_unchanged_pinned;
+  const char* saves_nothing;
+  const char* saves_restored;
+  const char* saves_failed;  // %s: why
+  const char* saves_game_running;
+  const char* saves_panel_title;
+  const char* saves_panel_about;  // %d: the automatic backups kept
+  const char* saves_panel_kept;
+  const char* saves_backup_kicker;
+  const char* saves_fact_size;
+  const char* saves_fact_files;
+  const char* saves_fact_version;
+  const char* saves_restore_note;
+  const char* versions_group;  // Settings > Updates' list of versions
+  const char* versions_none;
+  const char* version_stable;
+  const char* version_beta;
+  const char* version_latest_stable;
+  const char* version_installed;
+  const char* version_install;
+  const char* version_go_back;
+  const char* version_older_title;  // %s: the version
+  const char* version_newer_title;  // %s: the version
+  const char* version_older_text;  // %s: the chosen version, %s: the installed one
+  const char* version_newer_text;  // %s: the chosen version, %s: the installed one
+  // GXNova's modules under RecompLauncher (gxnova_mode.h): who does what now, the data of before (data_import.h).
+  const char* gx_updates_by_recomplauncher;
+  const char* gx_saves_by_recomplauncher;
+  const char* gx_gameinput_by_hand;
+  const char* gx_open_game_folder;
+  const char* gx_setup_missing;
+  const char* gx_data_title;
+  const char* gx_data_text;
+  const char* gx_data_action;
+  const char* gx_not_now;
+  const char* gx_data_button;
+  const char* gx_data_done;
+  const char* gx_data_failed;  // %s: why
+  const char* gx_data_working_title;
+  const char* gx_data_working_text;
+  const char* gx_data_ready_title;
+  const char* gx_data_ready_text;  // %d: profiles copied, %d: items moved, %d: seconds before the new start
+  const char* gx_restart_now;
+  const char* gx_data_failed_title;
 };
 
 // The Windows display language as an XLanguage id, like the SDK's user_language: 1 English, 3 German,
@@ -1100,5 +1368,19 @@ inline constexpr LauncherLanguage kLauncherLanguages[] = {
 uint32_t TextsLanguage(uint32_t chosen);
 // A launcher language's name (kLauncherLanguages), English's for another id.
 const char* LauncherLanguageName(uint32_t id);
+
+// A language's texts with the English ones where it lacks any. Every member of a struct of texts is a string, or an array
+// of them.
+template <typename T>
+T CompleteTexts(const T& texts, const T& english) {
+  static_assert(sizeof(T) % sizeof(const char*) == 0);
+  T complete = texts;
+  auto* entries = reinterpret_cast<const char**>(&complete);
+  auto* fallback = reinterpret_cast<const char* const*>(&english);
+  for (size_t i = 0; i < sizeof(T) / sizeof(const char*); ++i) {
+    if (!entries[i]) entries[i] = fallback[i];
+  }
+  return complete;
+}
 
 }  // namespace launcher

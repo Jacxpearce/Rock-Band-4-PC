@@ -64,6 +64,13 @@ inline constexpr ImU32 kOnGlyphY = Hex(0x2A2205);
 inline constexpr ImU32 kGhostFill = Hex(0x0C0A10, 179);
 inline constexpr ImU32 kGhostBorder = Hex(0xFFFFFF, 46);
 
+// The board's glass (launcher 4.0, GXNova's shell): dark panels over the art, the veil under a dialog.
+inline constexpr ImU32 kGlass = Hex(0x0C0A10, 140);
+inline constexpr ImU32 kGlassCard = Hex(0x141218, 168);
+inline constexpr ImU32 kGlassDark = Hex(0x07060B, 190);
+inline constexpr ImU32 kGlassPanel = Hex(0x141218, 214);
+inline constexpr ImU32 kVeil = Hex(0x05080F, 200);
+
 inline constexpr float kRoundness = 1.0f;
 
 }  // namespace ui::col

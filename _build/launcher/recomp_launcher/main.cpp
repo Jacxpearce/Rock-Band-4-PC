@@ -1,10 +1,10 @@
 // The game's launcher (game.h names it and the game): options, the first run from the player's ISO,
-// achievements and updates, in a separate executable, so that the game's own starts right away (for example
-// from Steam Big Picture).
+// achievements and updates. It is gxnova.dll, whose only function is GXNovaRun (gxnova.h): a small program of its own
+// opens it (gxnova_host.cpp), or the game's executable does, before the game.
 //
 // Launcher 2 (made for POTCAWERecomp; the RecompLauncher repository, a submodule of every game, launcher_version.h):
-// Gustavo's mockup on SDL3 and Dear ImGui, drawn with Direct3D 11, all from the SDK tree and linked statically, so it
-// is one executable without the SDK's DLLs.
+// Gustavo's mockup on SDL3 and Dear ImGui, drawn with Direct3D 11, from the SDK tree. Dear ImGui is linked into the DLL,
+// apart from the one the SDK's own libraries export to the game.
 // It reads the game's base settings and the options file (game::kConfigFile, game::kOptionsFile, next to this
 // exe and the game's), saves every change to the options file at once (settings.cpp), which the game loads at
 // startup (src/options.cpp), and works with the mouse, the keyboard and any controller SDL knows (the
@@ -47,10 +47,15 @@
 
 #include "app.h"
 #include "game.h"
+#include "game_process.h"
+#include "gxnova.h"
 #include "controllers.h"
 #include "launcher_log.h"
 #include "launcher_version.h"
+#include "prepare.h"
+#include "ui/backdrop.h"
 #include "ui/gfx.h"
+#include "ui/keyboard.h"
 #include "ui/ui.h"
 
 namespace {
@@ -82,7 +87,8 @@ bool EnvironmentIs(const char* name, const char* value) {
 // Windows environment): the launcher fills the screen there.
 bool SteamWantsFullscreen() { return EnvironmentIs("SteamDeck", "1") || EnvironmentIs("SteamGamepadUI", "1"); }
 
-std::filesystem::path ExecutableFolder() {
+// The program this is running in: the launcher's own, or the game's.
+std::filesystem::path Executable() {
   std::wstring path(MAX_PATH, L'\0');
   for (;;) {
     DWORD length = GetModuleFileNameW(nullptr, path.data(), DWORD(path.size()));
@@ -92,7 +98,7 @@ std::filesystem::path ExecutableFolder() {
     }
     path.resize(path.size() * 2);
   }
-  return std::filesystem::path(path).parent_path();
+  return std::filesystem::path(path);
 }
 
 // What follows the program name on the command line, verbatim (with the leading space).
@@ -159,10 +165,9 @@ class GameProcess {
  public:
   ~GameProcess() { Close(); }
 
-  // `arguments` with their leading spaces. False with a message shown when it could not start.
-  bool Start(const std::filesystem::path& exe, const std::wstring& arguments) {
+  // `command_line`: the program in quotes and its arguments. False when it could not start (error()).
+  bool Start(const std::filesystem::path& exe, std::wstring command_line) {
     Close();
-    std::wstring command_line = L"\"" + exe.wstring() + L"\"" + arguments;
     // Killed with the launcher: when Steam stops the program it started (this one), the game goes too. Nested
     // in Steam's own job, if any (Windows 8 and later).
     job_ = CreateJobObjectW(nullptr, nullptr);
@@ -177,8 +182,8 @@ class GameProcess {
     std::filesystem::path folder = exe.parent_path();
     if (!CreateProcessW(exe.c_str(), command_line.data(), nullptr, nullptr, FALSE, CREATE_SUSPENDED, nullptr,
                         folder.c_str(), &startup, &process)) {
-      std::string text = "CreateProcess: " + std::to_string(GetLastError());
-      ShowError(text.c_str());
+      error_ = GetLastError();
+      launcher::Log("CreateProcess: error %lu", error_);
       Close();
       return false;
     }
@@ -191,6 +196,17 @@ class GameProcess {
     process_ = process.hProcess;
     id_ = process.dwProcessId;
     return true;
+  }
+
+  // Why it could not start (Windows' error code).
+  DWORD error() const { return error_; }
+  // Ends it at once, and what it started.
+  void Kill() {
+    if (job_) {
+      TerminateJobObject(job_, 0);
+    } else if (process_) {
+      TerminateProcess(process_, 0);
+    }
   }
 
   HANDLE handle() const { return process_; }
@@ -236,6 +252,7 @@ class GameProcess {
   HANDLE process_ = nullptr;
   HANDLE job_ = nullptr;
   DWORD id_ = 0;
+  DWORD error_ = 0;
 };
 
 // The launcher's window in front again after the game: Windows lets only the foreground window's thread give the
@@ -360,23 +377,34 @@ const char* FocusText(SDL_Window* window) {
 
 }  // namespace
 
-int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
+extern "C" __declspec(dllexport) int __cdecl GXNovaRun(const GXNovaStart* start) {
   // Physical pixels everywhere (monitors, modes, window) and sharp with display scaling.
   SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
 
-  std::filesystem::path exe_dir = ExecutableFolder();
+  const std::filesystem::path program = Executable();
+  const std::filesystem::path exe_dir = program.parent_path();
   launcher::OpenLog(exe_dir);
   launcher::Log("%s %s, %s %s, Windows %s", launcher::game::kLauncherName, RECOMP_LAUNCHER_VERSION_STR,
                 launcher::game::kRecompExecutable, launcher::game::kVersion, WindowsVersion().c_str());
   launcher::Log("folder: %s", launcher::LogText(exe_dir.wstring()).c_str());
+  launcher::Log("opened by %s%s", launcher::LogText(program.filename().wstring()).c_str(),
+                start && start->in_game ? ", the game's own program" : "");
   if (std::wstring arguments = ForwardedArguments(); !arguments.empty()) {
     launcher::Log("arguments:%s", launcher::LogText(arguments).c_str());
+  }
+  launcher::Log("mode: %s", gxnova::ModeName(gxnova::CurrentMode()));
+  // RecompLauncher's setup step (prepare.h): no window.
+  if (gxnova::HasArgument(launcher::kPrepareArgument)) {
+    const int code = launcher::RunPrepare(exe_dir);
+    launcher::Log("prepare: exit code %d", code);
+    return code;
   }
   launcher::Settings settings = launcher::LoadSettings(exe_dir);
   uint32_t language = launcher::TextsLanguage(settings.o.launcher_language);
   const launcher::Texts& t = launcher::TextsFor(language);
 
   SDL_SetMainReady();
+  launcher::UseGamepadMappingsFile();
   launcher::ChooseGameInputReports();
   if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) {
     ShowError(SDL_GetError());
@@ -424,6 +452,21 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   }
   if (fullscreen) {
     SDL_SetWindowFullscreen(window, true);
+  }
+
+  // The background picture read while Direct3D, the fonts and the App start, at the size the window will have when it
+  // is shown (a full screen's is its monitor's): the first frame has it.
+  {
+    int width = window_width;
+    int height = window_height;
+    if (fullscreen) {
+      width = monitor_info.rcMonitor.right - monitor_info.rcMonitor.left;
+      height = monitor_info.rcMonitor.bottom - monitor_info.rcMonitor.top;
+    } else if (settings.o.ui_maximized) {
+      width = work_width;
+      height = work_height;
+    }
+    ui::PrefetchBackdrop(width, height);
   }
 
   HWND hwnd = HWND(SDL_GetPointerProperty(SDL_GetWindowProperties(window), SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr));
@@ -488,6 +531,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   std::unordered_map<uint32_t, uint32_t> window_events;
   launcher::Page logged_page = launcher::Page::kCount;
   bool hidden = false;  // the game's window is on screen
+  bool start_cancelled = false;  // Cancel on "Starting the game…": the game was ended
   bool shown = false;
   bool primed = false;
   int idle_frames = 0;
@@ -509,6 +553,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       LogGamepads("after GameInput's installer");
     }
     // Play: the game starts, and the launcher stays.
+    if (app.result() == App::Result::kPlay && app.RefusePlayWithoutSetup()) {
+      continue;
+    }
     if (app.result() == App::Result::kPlay) {
       if (!save()) {
         ShowError(Formatted(app.texts().save_failed, launcher::game::kOptionsFile).c_str());
@@ -531,31 +578,43 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         }
       }
       bool found = std::filesystem::exists(exe);
-      if (!found) {
-        ShowError(Formatted(app.texts().game_missing, launcher::game::kRecompExecutable, launcher::game::kLauncherName)
-                      .c_str());
-      }
       // The launcher's own options are not the game's.
       std::wstring game_arguments = ArgumentsWithout({L"--launcher_"});
+      app.BackupSavesBeforePlay();
       launcher::Log("Play: starting %s%s", launcher::LogText(exe.wstring()).c_str(),
                     launcher::LogText(game_arguments).c_str());
-      if (found && game.Start(exe, game_arguments)) {
+      if (found && game.Start(exe, launcher::GameCommandLine(exe) + game_arguments)) {
         launcher::Log("the game runs (process %u)", game.id());
         game_started_at = SDL_GetTicks();
         app.GameStarted();
       } else {
-        launcher::Log("the game did not start");
+        launcher::Log(found ? "the game did not start" : "the game's program is missing");
         launcher::ChooseGameInputReports();
         SDL_InitSubSystem(SDL_INIT_GAMEPAD);
         launcher::OpenControllers();
         app.GameExited(0);
+        if (!found) {
+          app.StartFailed(Formatted(app.texts().game_missing, launcher::game::kRecompExecutable,
+                                    launcher::game::kLauncherName),
+                          "");
+        } else {
+          char code[16];
+          std::snprintf(code, sizeof(code), "0x%08lX", game.error());
+          app.StartFailed(app.texts().start_failed, Formatted(app.texts().error_code, code));
+        }
       }
     }
     if (app.GameRunning()) {
       app.GameTick();
+      if (app.StartCancelled() && !start_cancelled && !hidden) {
+        launcher::Log("the start was cancelled");
+        start_cancelled = true;
+        game.Kill();
+      }
       if (game.Exited()) {
         // Back: the launcher on the Play page, in front, with the controllers.
-        uint32_t exit_code = game.ExitCode();
+        uint32_t exit_code = start_cancelled ? 0 : game.ExitCode();
+        start_cancelled = false;
         launcher::Log("the game exited (code 0x%08X) after %.1f s", exit_code,
                       double(SDL_GetTicks() - game_started_at) / 1000.0);
         game.Close();
@@ -607,8 +666,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
 
     // Nothing changed for a while: wait for input instead of drawing the same frame.
     const bool idle = idle_frames > 30 && !app.Busy() && !GamepadHeld();
+    const uint64_t still = app.Progressing() ? 33 : 250;  // between two frames while idle, in ms
     if (idle) {
-      SDL_WaitEventTimeout(nullptr, 250);
+      SDL_WaitEventTimeout(nullptr, int(still));
     }
     bool input = false;
     SDL_Event event;
@@ -645,8 +705,15 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       if (event.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED) {
         ui::gfx::Resize(event.window.data1, event.window.data2);
       }
-      // While the game starts the launcher takes no input, and cannot be closed (the game would close with it).
+      // While the game starts the launcher cannot be closed (the game would close with it), and takes no input but
+      // Cancel's: the mouse's, and Escape.
       if (app.GameRunning()) {
+        if (event.type == SDL_EVENT_KEY_DOWN && event.key.key == SDLK_ESCAPE && !event.key.repeat) {
+          app.CancelStart();
+        } else if (event.type == SDL_EVENT_MOUSE_MOTION || event.type == SDL_EVENT_MOUSE_BUTTON_DOWN ||
+                   event.type == SDL_EVENT_MOUSE_BUTTON_UP) {
+          ImGui_ImplSDL3_ProcessEvent(&event);
+        }
         continue;
       }
       if (event.type == SDL_EVENT_QUIT ||
@@ -678,9 +745,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     if (app.result() == App::Result::kPlay) {
       continue;
     }
-    // Idle, and what came changes nothing on screen (a controller's noise): no frame, unless a quarter of a second passed
-    // since the last one.
-    if (idle && !input && SDL_GetTicks() - last_drawn < 250) {
+    // Idle, and what came changes nothing on screen (a controller's noise): no frame, unless a quarter of a second (a
+    // progress bar's: 33 ms) passed since the last one.
+    if (idle && !input && SDL_GetTicks() - last_drawn + 1 < still) {
       continue;
     }
     if (SDL_GetWindowFlags(window) & SDL_WINDOW_MINIMIZED) {
@@ -690,6 +757,19 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
 
     int pixel_width = 0;
     int pixel_height = 0;
+    if (!shown) {
+      // Shown before its first frame, which is then drawn at the size it has on screen: drawn while hidden it was at
+      // the windowed size, and a full screen showed it for a moment in its corner on black. Its background picture
+      // first (PrefetchBackdrop), for half a second at most.
+      ui::WaitForBackdrop(500);
+      SDL_ShowWindow(window);
+      SDL_RaiseWindow(window);
+      shown = true;
+      int shown_width = 0;
+      int shown_height = 0;
+      SDL_GetWindowSizeInPixels(window, &shown_width, &shown_height);
+      if (shown_width > 0 && shown_height > 0) ui::gfx::Resize(shown_width, shown_height);
+    }
     SDL_GetWindowSizeInPixels(window, &pixel_width, &pixel_height);
     if (float s = ScaleFor(pixel_width, pixel_height); s != scale) {
       scale = s;
@@ -720,10 +800,17 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       logged_page = app.page();
       launcher::Log("page: %s", launcher::PageName(logged_page));
     }
-    if (primed && !app.Listening() && !app.GamepadLocked() && !app.GameRunning()) {
+    // Nor while the on-screen keyboard is open (ui/keyboard.h): it alone reads the controller and the keyboard.
+    const bool typing = ui::KeyboardOpen();
+    if (primed && !app.Listening() && !app.GamepadLocked() && !app.GameRunning() && !typing) {
       io.ConfigFlags |= ImGuiConfigFlags_NavEnableGamepad;
     } else {
       io.ConfigFlags &= ~ImGuiConfigFlags_NavEnableGamepad;
+    }
+    if (typing) {
+      io.ConfigFlags &= ~ImGuiConfigFlags_NavEnableKeyboard;
+    } else {
+      io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
     }
 
     ImGui_ImplDX11_NewFrame();
@@ -755,14 +842,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       window_frames = 0;
       window_events.clear();
     }
-    if (!shown) {
-      SDL_ShowWindow(window);
-      SDL_RaiseWindow(window);
-      shown = true;
-    }
   }
 
-  launcher::Log(app.result() == App::Result::kRestart ? "closing for the new version" : "closing");
+  launcher::Log(app.result() == App::Result::kRestart ? "closing to start again" : "closing");
   watchdog.Closing();
   launcher::Log(save() ? "options saved" : "the options could not be saved");
   // After an update: the new launcher, in place of this one. This process waits for it (and is gone only then), so
@@ -772,8 +854,19 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   if (app.result() == App::Result::kRestart) {
     std::wstring arguments = ArgumentsWithout({L"--launcher_updated_from", L"--launcher_first_run"});
     std::string from = app.UpdatedFromArgument();
-    arguments += L" " + std::wstring(from.begin(), from.end());
-    restarted = next.Start(exe_dir / launcher::game::kLauncherExecutable, arguments);
+    if (!from.empty()) arguments += L" " + std::wstring(from.begin(), from.end());
+    // The launcher's own program when there is one (every version ships it, gxnova_host.cpp since GXNova): opened from
+    // the game's, an older version installed from Settings > Updates would start the game (its program had no
+    // launcher before GXNova).
+    std::filesystem::path restart = program;
+    std::error_code ec;
+    if (const std::filesystem::path host = exe_dir / launcher::game::kLauncherExecutable;
+        !(program.filename() == host.filename()) && std::filesystem::exists(host, ec)) {
+      restart = host;
+    }
+    launcher::Log("starting %s", launcher::LogText(restart.wstring()).c_str());
+    restarted = next.Start(restart, L"\"" + restart.wstring() + L"\"" + arguments);
+    if (!restarted) ShowError(("CreateProcess: " + std::to_string(next.error())).c_str());
   }
   app.WaitForTasks();
   app.ReleaseTextures();
@@ -787,6 +880,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   SDL_Quit();
   launcher::Log("closed");
   if (restarted) {
+    watchdog.Stop();
     WaitForSingleObject(next.handle(), INFINITE);
     return int(next.ExitCode());
   }

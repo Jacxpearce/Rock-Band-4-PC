@@ -95,6 +95,14 @@ inline constexpr double kSharpnessCas[] = {0.0, 0.3, 0.6, 1.0};
 // The keyboard's controls: the SDK's keybind_* cvars (thirdparty/rexglue-sdk/src/input/mnk), in the Keyboard
 // page's order. Each is a comma-separated list of key names; the page edits the first two (primary and
 // secondary) and keeps any others.
+// The keyboard's song keys (GXNova, the SDK's keybind_song_* and keybind_drum_*), and each one's control in the menus
+// (its default comes from that control's keys).
+inline constexpr int kSongKeys = 11;
+inline constexpr const char* kSongKeyNames[kSongKeys] = {"green", "red",  "yellow",   "blue",       "orange", "open",
+                                                         "star",  "whammy", "strum_up", "strum_down", "tilt"};
+inline constexpr int kDrumKeys = 7;
+inline constexpr const char* kDrumKeyNames[kDrumKeys] = {"red", "yellow", "blue", "orange", "green", "kick", "star"};
+
 enum class Bind : int {
   kLStickUp,
   kLStickDown,
@@ -209,19 +217,6 @@ struct Options {
   // The SDK's developer keys (debug_hotkeys: F3 the debug overlay, F4 its settings window, ` the console); off, those
   // keys do nothing in the game. A key bound to a control plays it either way.
   bool debug_hotkeys = false;
-  // The Mods tab's Highway section (game::kHighwayPreview, launcher 3.30), game::kHighwayGallery's cvars: the folder of
-  // pictures (its default, game::kHighwayGallery.folder in the game's user data folder, set by LoadSettings), the
-  // picture ("" the game's own, kHighwayRandom a random one at each song), a random one among the favorites only, the
-  // favorites (file names), the darkening of every picture (kHighwayDims' values) and each picture's own (a file name
-  // and its value), and the gallery's recent pictures (launcher_highway_recent, the newest first).
-  std::string highway_folder;
-  std::string highway_default_folder;
-  std::string highway_image;
-  bool highway_random_favorites = false;
-  std::vector<std::string> highway_favorites;
-  std::string highway_dim = "off";
-  std::vector<std::pair<std::string, std::string>> highway_image_dims;
-  std::vector<std::string> highway_recent;
   // Settings > Online (launcher 3.20, game::kHasOnline): online play between friends, the SDK's online_play. This PC's
   // game hosts (online_host "") or joins the friend at `online_address` ("a.b.c.d:port": online_host), through its
   // UDP port (online_port); Steam adds the Steam friends, invites and relays (online_steam: rexsteam.exe, experimental).
@@ -251,6 +246,15 @@ struct Options {
   // guitar's stay as they were: launcher_drums_keybind_* in the options file. While the keyboard is a drum kit
   // (gamepad_device_subtypes' keyboard=8) they are written as keybind_*, the guitar's as launcher_guitar_keybind_*.
   std::array<std::string, int(Bind::kCount)> drum_binds;
+  // The keyboard's keys while it is the singer's controller (game::kHasMicrophones, its Instrument on Vocals; launcher
+  // 3.41): an Xbox 360 controller's, apart from the guitar's and the drums' so that neither changes:
+  // launcher_pad_keybind_* in the options file, written as keybind_* while the keyboard sings (the guitar's then as
+  // launcher_guitar_keybind_*). The Keyboard page's Layout row fills them from kPadLayouts.
+  std::array<std::string, int(Bind::kCount)> pad_binds;
+  // GXNova (2026-12-11): the keyboard's keys in a song, apart from the menus' above (the SDK's keybind_song_* and
+  // keybind_drum_*, with keybind_song_only): a guitar's (kSongKeyNames) and a drum kit's (kDrumKeyNames).
+  std::array<std::string, kSongKeys> song_keys;
+  std::array<std::string, kDrumKeys> drum_keys;
 
   // The controllers' buttons moved to other Xbox 360 controls: the SDK's gamepad_remap (recomp change 36: one layout
   // per type of controller, as launchers before 3.4 wrote them) and gamepad_device_remap (change 59: one per
@@ -262,6 +266,10 @@ struct Options {
   // menus' above: the SDK's gamepad_song_binds (recomp change 113), "controller:action=input|input,..." sections joined
   // by ';', a controller by its serial number or GUID; an action left out keeps Guitar Hero III's.
   std::string song_binds;
+  // GXNova (2026-12-11): the same for a controller strummed as a guitar (its Auto strum off) and playing drums: the SDK's
+  // gamepad_strum_song_binds and gamepad_drum_song_binds; an action left out keeps an Xbox 360 guitar's or drum kit's.
+  std::string strum_song_binds;
+  std::string drum_song_binds;
   // Each controller's own play style (game::kHasGh3PadLayout): the SDK's gamepad_device_guitar_layout, "controller=gh3"
   // or "controller=guitar" comma-separated, a controller by its serial number or GUID; one not named plays on gh3_pad's.
   std::string guitar_layouts;
@@ -291,6 +299,9 @@ struct Options {
   uint32_t launcher_language = 0;
   bool check_updates = true;    // launcher_check_updates
   bool beta_updates = false;    // launcher_beta_updates: pre-releases offered too (the Updates page, launcher 3.22)
+  bool save_backups = true;     // launcher_save_backups: the saves backed up at Play when they changed (Settings > Saves)
+  int save_backups_kept = 10;   // launcher_save_backups_kept: the automatic backups kept (1-50)
+  int ui_glyphs = 0;            // launcher_glyphs (GXNova): the buttons drawn as the controller's (0), Xbox's (1), PlayStation's (2)
   int64_t last_update_check = 0;  // launcher_last_update_check: when a check last answered (Unix time); 0 = never
   bool ui_fullscreen = true;    // launcher_ui_fullscreen: the launcher's window (fullscreen by default)
   bool ui_maximized = false;    // launcher_ui_maximized
@@ -299,23 +310,6 @@ struct Options {
 
 // usb_microphone_1's value for the system's default recording device.
 inline constexpr const char* kSystemMicrophone = "default";
-
-// The Highway gallery (launcher 3.30): the picture's value for a random one at each song; the darkenings, every
-// picture's and each one's ("off" as it is, "auto" as much as a picture is bright, a brightness in percent); how many
-// recent pictures are kept.
-inline constexpr const char* kHighwayRandom = "<random>";
-inline constexpr const char* kHighwayDims[] = {"off", "auto", "90", "80", "70", "60", "50", "40"};
-inline constexpr size_t kHighwayRecentCount = 12;
-// Launcher 3.39: the Highway section's pictures (the gallery, the folder, the darkening), where the game reads them
-// (kHighwayGallery's folder_cvar); without them the section has the preview and the shape and look rows only.
-inline constexpr bool kHighwayPictures = game::kHighwayPreview && game::kHighwayGallery.folder_cvar != nullptr;
-// A picture's own darkening ("" when it takes every picture's), and the list with it set ("" removes it).
-std::string HighwayImageDim(const Options& o, std::string_view name);
-void SetHighwayImageDim(Options& o, std::string_view name, std::string_view value);
-bool IsHighwayFavorite(const Options& o, std::string_view name);
-void ToggleHighwayFavorite(Options& o, std::string_view name);
-// The picture used: first in the recent ones.
-void AddHighwayRecent(Options& o, std::string_view name);
 
 // A friend's address as typed ("a.b.c.d" or "a.b.c.d:port", spaces around it ignored) as the SDK's online_host takes
 // it, "a.b.c.d:port" (`default_port` when it names none); "" when it is neither. Only IPv4 numbers: the SDK resolves no
@@ -348,22 +342,39 @@ void ResetDisplay(Options& o);
 void ResetGraphics(Options& o);
 void ResetEffects(Options& o);
 void ResetGame(Options& o);
-// The Mods tab's sections (launcher 3.30). Highway keeps the favorites, each picture's darkening and the recent ones.
+// The Mods tab's sections (launcher 3.30).
 void ResetModsHighway(Options& o);
 void ResetModsStage(Options& o);
 void ResetModsGameplay(Options& o);
+void ResetModsTiming(Options& o);
 void ResetModsSound(Options& o);
 void ResetModsTools(Options& o);
 void ResetControlsGlyphs(Options& o);  // launcher next: Controls > Glyphs
 void ResetAudio(Options& o);
 void ResetOnline(Options& o);
 void ResetKeyboard(Options& o);
+// The keyboard's song keys from the menus' keys of the same controls (the frets on A, B, Y, X and LB's...), and back to
+// the defaults (the default keys' own).
+void SongKeysFromMenus(Options& o);
+void ResetSongKeys(Options& o);
 // The keyboard's drum keys by default (game::kDrumKeyboardDefaults, or ...FourLanes); whether they are those.
 void ResetDrumKeys(Options& o, bool four_lanes);
 bool DrumKeysAreDefault(const Options& o, bool four_lanes);
 // The keyboard playing drums with the other kit's default keys gets its own kit's (the kit chosen again after the
 // guitar, or an options file written by hand).
 void FitDrumKeys(Options& o);
+// The keyboard as the singer's controller (game::kHasMicrophones, its Instrument on Vocals; launcher 3.41).
+bool KeyboardSings(const Options& o);
+// The keyboard's layouts as an Xbox 360 controller (launcher 3.41): a name for the texts and each control's keys, in
+// Bind's order; the first is the default. The Keyboard page's Layout row while the keyboard sings applies one to
+// pad_binds; PadLayoutOf says which one they are, -1 for keys of the player's own.
+struct PadLayout {
+  const char* id;
+  std::array<const char*, int(Bind::kCount)> keys;
+};
+extern const std::vector<PadLayout> kPadLayouts;
+int PadLayoutOf(const Options& o);
+void ApplyPadLayout(Options& o, int layout);
 
 // --- The game's base settings and the options file ---
 
@@ -485,8 +496,12 @@ struct Settings {
   std::vector<Size> window_sizes;  // of the chosen monitor (physical pixels)
   unsigned primary_dpi = 96;
   bool has_vulkan = false;  // vulkan-1.dll present (ships with the video driver)
+  // The options file: next to the program standalone, in RecompLauncher's data folder when it started the launcher
+  // with the game's recomplauncher.json (gxnova_mode.h). The game's base settings (game::kConfigFile) beside it.
   std::filesystem::path options_path;
   std::string profile_name;  // the current profile's name, UTF-8 (a PlayStation 4 game: its user name)
+  // The program's folder (the game's files, gxnova.dll, the release's files).
+  std::filesystem::path exe_dir;
 
   const Monitor& CurrentMonitor() const;
   // Display mode Window with a game whose render resolution the window follows (game::kWindowFollowsChoice: Rock
@@ -515,5 +530,10 @@ Settings LoadSettings(const std::filesystem::path& exe_dir);
 
 // Writes the options file. False if it could not be written.
 bool SaveOptions(const Settings& s);
+
+// Reads the game's own rows (its switches and its rows with several values, game::kToggles and game::kChoices, and the
+// module's options) from the options file again, as LoadSettings does: the game may have changed them while it ran
+// (the SDK's game menu, which writes them into the file), and the launcher's next SaveOptions would undo that.
+void ReloadGameRows(Settings& s);
 
 }  // namespace launcher

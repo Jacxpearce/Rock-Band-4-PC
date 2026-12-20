@@ -2,6 +2,881 @@
 
 The launcher's versions (`launcher_version.h`). Each game shows its own version beside it.
 
+## Unreleased
+
+- GXNova's modes and modules (`gxnova_mode.h`, GHWoRRecomp's local_docs/172): started by RecompLauncher
+  (`RECOMPLAUNCHER=1`) the launcher no longer updates itself (Settings > Updates says RecompLauncher does) nor starts the
+  GameInput installer (its button opens the game's folder). With the game's `recomplauncher.json`
+  (`RECOMPLAUNCHER_DATA`) also: everything in that data folder (`userdata\`, `logs\`, the options, `profile_store\`: a
+  profiles' store of the game's own; `profile_store.h`), no first run from the ISO (Home says to set the game up in
+  RecompLauncher when its files are missing), no save backups (Settings > Saves says RecompLauncher does them). Each
+  game says where each module runs: `game.h`'s `kModules` (`gxnova::kDefaultModules`). Standalone, nothing changes.
+- `--prepare [--game=<ISO or folder>]` (`prepare.h`): the first run and "Compiling shaders" with no window, for
+  RecompLauncher's setup step: RecompLauncher's progress lines, `wrong-input game <why>` for a wrong copy,
+  `progress 1 Already built` when this version is set up (`gxnova_prepared.toml`).
+- The data of before (`data_import.h`): a folder played standalone and then started by RecompLauncher has its
+  `userdata\`, its settings and the shared profiles offered once at the start, and in Settings > Saves while there is
+  something: moved (the profiles copied) at the player's press, the launcher started again.
+- Achievements for RecompLauncher (GHWoR-Ultimate-Edition issue #24): an installation's own unlock files are renamed
+  `<TITLEID>.toml.migrated` once its data is in a profile (`profiles::SetAsideOldUnlocks`, by `Migrate` and at the
+  start for one migrated before), so that RecompLauncher no longer takes the stale copy for the game's.
+- The watchdog stops once the launcher has closed and its process only waits for the launcher started again in its
+  place (after an update, or the data move): that wait wrote a `launcher_NNN_closing.dmp` after 10 s for nothing.
+- The data move in steps: its dialog stays and says the move runs (on a thread, no buttons), then what came (profiles
+  copied, items moved) and counts the launcher's new start down from 5 s, with Restart now; a failure says why, with
+  Close. Pressing Move and import closed the launcher at once, which looked like a crash.
+- The confirmation's buttons: two, the action alone, or none (a step that runs), and a turning ring for a step.
+- The window opens whole: its background picture is read while it starts (shown with it, half a second at most), and
+  it is shown before its first frame, which is then drawn at its size on screen (in a full screen the first frame had
+  the windowed size, in a corner on black). The achievements' list for the other launchers is copied on a thread (1.7 s
+  after the data move), and the profile's games are never read twice at once (a future replaced waited for the first:
+  0.1 s).
+- The confirmation's Cancel can have its own label and action (`ConfirmDialog::cancel_label`, `decline`).
+
+## 4.0.0
+
+- Guitar Hero: the imported games' bands in their songs and their guest artists on by default (GHWoRRecomp's
+  local_docs/171, GHWoR: Ultimate Edition): GH Metallica's and GH Van Halen's bands in their normal looks, every game's
+  guests on. An options file written before (`launcher_import_defaults` missing or 1) has its "off" values turned on
+  once, and the file remembers it (`launcher_import_defaults = 2`). The import page marks the new defaults.
+- Guitar Hero: Guitar Hero World Tour and Guitar Hero: Aerosmith as import sources (GHWoRRecomp's local_docs/168).
+  World Tour: its 86 songs (the version-0 animations converted to WoR's, `ska_v0`), its nine guest characters, its 16
+  highways (World Tour's own Punk, Glam, Goth, Pop and Clive Winston named "... (2008)") and its 17 venues (its 0x70
+  scene records laid out as GH Van Halen's 0x90). GH Aerosmith: its characters (styles 1-4 too) and its four new
+  highways.
+  World Tour's venues as in their game (read from both engines' code, GHWoRRecomp's local_docs/168 section 13): a
+  burning particle gets `burnpervertex = [1, 1, 1, 1]` (World Tour has none, and WoR's burn shader multiplies the burn by
+  it, so every burn was a plain alpha blend covering what was behind it: its colored washes turned into haze), and an
+  object without a light group joins `imported_none` (a missing one gets no light in WoR: Times Square's ball was black).
+  GH Metallica's and GH Van Halen's venues too, the same engine (GHWoRRecomp's local_docs/168 section 17): their burning
+  particles (160 and 44, mostly smoke) and the objects without a light group (73 and 109: speaker cones, walkways,
+  light rigs, Meadowlands' encore bulbs). GH Metallica's smoke no longer has its burn halved: without burnpervertex the
+  halving changed nothing, with it the smoke burns as in GH Metallica. Smash Hits unchanged.
+  DLC > Import: Import again for a game imported from a disc image or a folder chosen by hand (no installed recomp
+  found, as World Tour's ISO) asks for it again; it was missing.
+- Guitar Hero: Custom > Songs' Scan again asks first (GHWoRRecomp's local_docs/168, `feat/rescan-choice`). A window
+  counts what changed in the player's folders by reason (new songs, notes or song.ini changed, audio changed, a newer
+  chart converter, a newer audio measure, songs not compatible before, songs gone) and by folder (each chosen folder
+  and its playlists), with what converting each takes on this PC; what is ticked is converted, the rest stays as it was
+  and is offered again. A newer converter, a newer measure and the songs left out are not ticked by default. Each part
+  of a song keeps its own version in library.txt (`chart_files`, `audio_files`, `converter`, `rock_band`,
+  `audio_measure`, `channels`; a library of before is recognized by its stamps, nothing converted), so a converter
+  change converts the notes again without reading any audio: the audio's numbers are reused (1,996 songs from two hard
+  disks in 61 s, every pak the same byte for byte). This PC's speed is measured at each scan, per drive
+  (`scan_rates.txt`), and the state line says the time left. A cancel keeps the songs converted until then. A folder
+  (its menu) or a playlist (its menu) is scanned again alone; a song is converted again from its panel (its notes only,
+  or its audio too), and a song left out is tried again. The drummers' generation converts only the notes too.
+- Controllers through adapters and PS4 / PS5 Rock Band guitars (GHWoRRecomp issues #19 and #23, `feat/controller-adapters`):
+  `gamecontrollerdb.txt` beside the launcher is read, as the game reads it (`UseGamepadMappingsFile`, AletheiaXeno's
+  patch: a Wii guitar through a raphnet adapter has no mapping in SDL and was missing from Controls); the updater puts
+  that file in place only when there is none and never deletes it (`PlayersOwn`); the menus' layout assigns the D-pad's
+  four directions (`gamepad_device_remap`'s `dpup` ... `dpright`, the SDK's next-7) instead of a fixed row, and a game's
+  functions on the D-pad (a guitar's strum) are rows too; a PS4 or PS5 Rock Band guitar's tilt meter shows the
+  accelerometer's X from 0 to 7998 (`IsPlayStationRockBandGuitar`, the SDK's next-8).
+- Settings > Saves (GHWoRRecomp's local_docs/166, every game): the saves backed up at Play when they changed since a
+  backup kept (`save_backups.h`: the profile's `B13EBABEBABEBABE\<TITLEID>\` and `<TITLEID>\`, in
+  `<store>\save_backups\<profile>\<TITLEID>\`; not the achievements nor the playtime), up to 10 automatic ones
+  (`launcher_save_backups`, `launcher_save_backups_kept`), pinned ones kept, Back up now, and any backup restored (the
+  current saves kept first as "before restoring"; a restore costs no backup, since the next start finds the saves
+  already kept). A backup's row: A restores, X pins, Y deletes.
+- Settings > Updates lists the versions (stable ones, betas with "Get beta versions"), the newest stable one marked;
+  any of them installed, an older one too after a question, the saves backed up first ("before changing version").
+  The updater writes `install-files.txt` and deletes, at the next update, the listed files the new archive lacks.
+  After an update the launcher's own program is started when there is one (an older version's game program would
+  start the game).
+- Guitar Hero: Band Hero's Don't Speak and Just A Girl play every clip of No Doubt's capture (GHWoRRecomp's
+  local_docs/126, "Don't Speak's guitarist"). Band Hero keeps some of their clips' animations in "moment" loop paks
+  (`L_<part>_Moment_<song>_anims.pak.xen`) that WoR never loads, so in Don't Speak the guitarist stayed on the bassist's
+  spot; `WithMomentAnims` puts them into the song pak (8 and 4 animations). Every other song unchanged byte for byte.
+  Import Band Hero's songs again to have it.
+- Guitar Hero: GH III's band among its imported characters (GHWoRRecomp's local_docs/164 section 4): Male Singer, Female
+  Singer, Bret Michaels, Bassist and Drummer (`kGuests` with a sex; their band profiles' skeletons, 121 / 125 / 100
+  bones), and GH III's template 4EC03414 (the male singer's and Bret's) as SkinShader's seven parameters. The other 70
+  looks unchanged byte for byte; the Python prototype (build_gh3_cast.py) gives the same pack. Import GH III's
+  characters again to have them.
+- Guitar Hero: the guest artists play their songs of other games and their downloads too (GHWoRRecomp's local_docs/164
+  section 5): `[song]` blocks by WoR's name of the song only (`song=dlcNNN`, no title or artist keys: a download's
+  are not in our tables), `WtSong::wor_song` and `singer_plays` (`vocalist_guitar`, `vocalist_bass`). GH5: Kurt Cobain
+  right-handed in About A Girl, Heart-Shaped Box and the six Nirvana downloads, Matt Bellamy in Assassin without a
+  guitar. Band Hero: No Doubt in Spiderwebs, Ex-Girlfriend and New, Adam Levine in Harder To Breathe and This Love,
+  Taylor Swift in Our Song. GH Metallica: Lemmy with his bass in Overkill, Jailbait, Iron Fist and Love Me Like A
+  Reptile; the band in Trapped Under Ice and The End Of The Line. GH III: Tom Morello the guitarist of Killing In The
+  Name, Bret Michaels the singer of Nothin' But A Good Time and Every Rose Has Its Thorn, with GH III's own "Guest
+  artists" row (`imported_guests_gh3`, off). Import those games' characters again to have them.
+- Guitar Hero: GH Van Halen's Ice Cream Man gives David Lee Roth his acoustic (`vocalist_instrument = VH_DLR_Acoustic`
+  in `kGhvhSongs`): he sang it with his look's Red Frankenstrat. Import GH Van Halen's characters again to have it
+  (GHWoRRecomp's local_docs/164 section 2).
+- Guitar Hero: Rock Band's songs keep their own show (`guitar_hero/rb_performance.*`, GHWoRRecomp's local_docs/163, phase
+  5), translated to the game's: the cameras' cuts and who is in each, the lights with their flashes, strobes and
+  silhouettes, the spots and the pyro; when each member rests, plays softly, hard or a solo; the left hands' places on the
+  neck; the drummer's strokes, hand by hand. The singer is still not shown silent, and a shot of over eight seconds, a dark
+  or a strobe of over six, are cut short. The Beatles' songs have only the hands and Ringo's strokes; a song without any
+  of it has the show made from its chart, as before. Every song is converted again at the next scan (converter 13).
+- Guitar Hero: the others of the band sing too in the player's own songs (`guitar_hero/backing_voices.*`, GHWoRRecomp's
+  local_docs/163, phase 4), only while they do. The Beatles' songs: each one by his own face animation. Rock Band's:
+  the guitarist, the bassist and the drummer where the song marks them singing along, with the harmonies' own words
+  (HARM2, HARM3) where it has them, else the singer's. A chart: the guitarist and the bassist sing the lyrics in
+  parentheses; without any, every other line of the choruses (all of the last one's), but in metal. Each one a little
+  behind the singer, with eyes of their own. Every song is converted again at the next scan (converter 12).
+- Guitar Hero: the band of the player's own songs changes its faces with the song's parts (GHWoRRecomp's local_docs/163,
+  phase 3): the game's own sets (hard, a frown, the teeth clenched, the mouth open, a smile, the eyes shut), by the part, the
+  instrument and the genre, on the cameras' cuts, and the guitarist's every few seconds in a solo. The singer's changes
+  only while nothing is sung. **Fixed with it:** the set's name was written as a name and not as a text, so the game
+  looked for one that does not exist and left the faces of the whole band still, without blinking, in every song but the
+  pop ones. Every song is converted again at the next scan (converter 11).
+- Guitar Hero: the face made from a song's lyrics moves as Rock Band's own singers' (`guitar_hero/lip_sync.*`, GHWoRRecomp's
+  local_docs/163, phase 2). Each word's sounds come from the CMU Pronouncing Dictionary (129,057 words, 0.7 MB in the
+  launcher: `lip_words.bin`), a word cut in syllables read whole, else from its spelling; Spanish's and the others' as
+  they are written. The mouth's shapes over each sound and their timing were learned from 170 songs with their own face
+  (`lip_model.inc`), as the length of a syllable whose end the chart does not say. Against the originals, where
+  there is singing, the lips' opening correlates 0.80 (0.65 before) and they open as much (they opened a half more). The eyes
+  half close and shut on long notes, the brows change every second or two, all harder in a chorus and in harder
+  genres; the clips no longer overlap. Every song is converted again at the next scan.
+- Guitar Hero: Rock Band's songs keep their own singers' faces (`guitar_hero/rb_face.*`, GHWoRRecomp's local_docs/163). A
+  package's `.milo_xbox` holds the face animation made for its song, which was dropped and one made from the lyrics
+  instead. Its shapes are now turned into the game's face (`rb_poses.inc`, learned from songs both games have): the mouth, the
+  brows, the squints and the blinks. The Beatles' have their own controls, by hand, and a face a member: the one who
+  sings is used, and blinks where the original leaves the eyes open. A song with no such file, or one that does not go
+  with its singing, has the face from the lyrics as before. Every Rock Band song is converted again at the next scan.
+- Guitar Hero: the band of the player's own songs changes what it does (GHWoRRecomp's local_docs/162). Each of the guitarist,
+  the bassist and the singer had one animation for the whole song, the singer's a singing one; now, as in Warriors of
+  Rock's own songs, one for the verses, one for the choruses, one for the calm parts and one for solos, changed on the
+  cameras' cuts (`band_playloop`, the loops listed in the song's `gh6_actor_loops`; `guitar_hero/band_loops.inc`).
+  In a pause of 4 seconds or more the singer takes the microphone down. The cameras take the singer only while there is
+  singing, and a lyric that is a whole line counts for all of it. Every song is converted again at the next scan.
+- Guitar Hero: the content index may be 4 MiB less 64 KB (`kDlcIndexMaxBytes`), not 960 KB: GH Warriors of Rock makes
+  `heap_downloads` 4 MiB (`ghwor_downloads_heap_extra_mb` 3). A collection of 500 packages with an index made 1008 KB, was not
+  written, and the game loaded only the highest package's songs (GHWoRRecomp 2026-12-15, its docs/dlc.md). A game
+  that keeps the console's 1 MiB heap must set the cap back to 960 KB.
+- Guitar Hero: Custom > Songs by playlists, redrawn (GHWoRRecomp 2026-12-15, its local_docs/159).
+  - Playlists as Clone Hero's (`guitar_hero/playlists.*`): the first folder inside the chosen one, the folders inside it
+    its sections, song.ini's `playlist` / `sub_playlist` over them; the same name in two chosen folders is one playlist;
+    songs in `playlist_track`'s order. The library's `list=` no longer starts with the chosen folder, and `track=` is
+    new: a library of before is read again once, when the launcher opens. Names given to folders go to their playlists.
+  - The page: the folders in a button's menu (open, stop reading, add, take all out), the parts as filters over the table
+    that work inside a playlist, vocals among them, album, charter and drummer columns where the window is wide,
+    duplicates apart from the songs that can't be used, each part's difficulty, the song's folder to open, and the songs
+    added to the folders since the last scan announced when the page opens.
+  - Adding a folder reads that folder only (it read every chosen one, twice).
+  - The sheet that animates the drummers says what they are, what each way does and how long it takes, in two steps; a
+    single song's from the panel; songs of the earlier detector offered in plain words. This PC's speed is measured once
+    and kept (`drum_rates.txt`), and counts the whole work (the time said was under half of the real one).
+  - The older page (`--launcher_old_pages`) is gone.
+- Work on a thread with only a progress bar moving draws 30 frames a second, not the display's (`Module::Progressing`).
+- Guitar Hero: no crash on leaving Custom > Songs' "Can't be used" for a list.
+
+- Guitar Hero: the drummer's pieces told apart in a song's separated drums (`guitar_hero/drum_classify.*`, GHWoRRecomp's
+  local_docs/161). The AI's hits were a kick, a snare, or a cymbal only where neither sounded, so a hi-hat under a kick
+  or a snare was never heard (23 % of the cymbals) and a tom never. Now each onset of five bands (low, body, snare's snap,
+  the high band and the top) is described by 36 numbers (how its bands rose, fell and rang) and a small model per piece,
+  trained on 48 songs with real drum charts (24 rock, 24 metal), says which pieces it is: kick, snare, hi-hat, ride,
+  crash and a tom, high / middle / floor by its pitch. Against the charts (each song left out of its own training):
+  kick 92-95 % found (90 % right; was 73 %), snare 81-84 % (87 %), hi-hat 46-68 % (48-51 %; was 23 %), crash 41-42 %
+  (29-39 %), toms 36-50 %; the ride is not told from the hi-hat (5-10 % found). Records made by the AI are version 2:
+  "Also redo older records" makes them again, the others stay as they are. `drum_model.inc` is made by the training
+  scripts of GHWoRRecomp's local_docs/evidence/161_drum_stem_analogs/detector_eval.
+
+- The detail panel explains the chosen value only (GHWoRRecomp 2026-12-15, Gustavo: every value's explanation at once took
+  the room of the values): a row's help may be split by value with '|' ("what the row is|first value|second|...",
+  `OptionRow::Help`, `help_parts`, `help_part`), in the shared rows (renderer, upscaling, its quality, DLSS's model, what a
+  lower resolution lowers, ambient occlusion, texture detail, the channels, hosting or joining) and in the games' own
+  (`GameTexts::choice_help`); a text without '|' shows whole, so other games need no change.
+- A row with several values may be shown only while another one uses it (`Choice::shown_row` / `shown_values`), and
+  Customize > Hit window lists the preset, the switches that work with any preset, then what the preset sets under a title
+  of its own (`group_preset_values`, five languages), no longer indented. GH Warriors of Rock's went from thirteen rows to
+  ten at most.
+
+- Guitar Hero: the content index of every package (`guitar_hero/dlc_index.*`, `game::kDlcIndex`; GHWoRRecomp's
+  local_docs/159). A game of Guitar Hero 5's engine loads the song lists of one package only, the one whose content
+  index (`cdl<N>.pak`) has the highest number, so a community package's songs were missing whenever another package's
+  number was higher (GH Warriors of Rock: "El Noa Noa" behind "GH World Tour Missing Exports", the official track packs'
+  83 songs behind it too unless "GH:WoR Customs Database" was on, which leaves out every package it does not list).
+  Before each Play the launcher merges the indexes of everything the game reads into one of its own, numbered
+  2147483647, in the DLC folder (`gxnova-dlc-index`): each source's song list and its props, the disc's first, the
+  higher index winning a song both define; `gh_songlist` left out (the game's own sources, Clone Hero's among them,
+  stay), what a package changes of a disc source's heading or icon written to `songlist_sources.txt` for the game to
+  apply ("BH2 Missing Exports" names the disc's "GH 5 2" "Band Hero 2"); a list that comes out as the disc's not
+  written; the texts the written items name. Made again only when a source's index files or the disc's scripts change
+  (`sources.txt`), off the UI thread, Play waiting for it. Past 960 KB (the game's `heap_downloads` is 1 MiB) it is not
+  written and the game loads the highest package's, as before.
+- `dlc.h`: `ReadRootFiles` (the files at a package's root, STFS or a folder), `GameContentSources` (the game's package
+  list and the DLC folder's folders), `IsLauncherFolder` (`gxnova-`: left out of the DLC page and the copies' search).
+
+- A row a preset governs shows every value the preset sets: one the row does not list (a preset may set a value the
+  player cannot choose, e.g. GH Warriors of Rock's 216 ms window) as the value and the row's suffix instead of "-", and
+  a game may name them in its own texts (`GameTexts::preset_values`, in `kPresetValues`' order; optional, read only
+  where the game's `GameTexts` has it, so other games need no change).
+
+- The game's own rows read again when the game ends (`ReloadGameRows`, called by `App::GameExited`; The Beatles: Rock
+  Band's 3.46.0 on its own branch): its switches and rows with several values, and the module's options (Guitar Hero:
+  the highway's picture and its darkening), as the game left them in the options file. GH Warriors of Rock's in-game
+  menu (BACK in a song's pause) changes them while it runs; the launcher's next save no longer undoes that.
+
+- Guitar Hero's custom songs at the game's loudness: `guitar_hero/loudness.*` (in `recomp_launcher_audio`, which the
+  game links too) measures a song's integrated loudness by ITU-R BS.1770-4 over the whole song, its stems weighted as
+  the game mixes them (guitar +0.7 dB, bass +6, drums +2, vocals +1.5 against the band's track; the crowd left out), and
+  brings it to `kTargetLufs` (-11.64: WoR's disc songs play at -24.2 LUFS in the game's mix) from -30 to +12 dB. Where
+  the gain would take the true peak over -1 dBTP, a limiter's envelope (10 ms steps) is kept in the library (`limit=`)
+  and the game applies it to every stem. The library also notes `loudness=<LUFS> <dBTP>`.
+- A part's notes are kept to 8,191 a section: the game holds them in arrays of 8,192 inside its note track, and a song
+  with more (solo medleys, whole albums) crashed it as it loaded. The notes past them, and the star power phrases and tap
+  spans after the last kept, are left out (the launcher's log says how many). Converter version 8: the next scan
+  converts and measures every song again.
+
+- GXNova's Customize tab: a Hit window section (`Page::kModsTiming`, `game::ToggleGroup::kModsTiming`), after Gameplay,
+  where the game has rows in it. A row with several values may be governed by a preset row (`Choice::preset`): unless
+  the preset is at `game::kPresetCustom` the row shows the preset's value (`game::kPresetValues`) and is locked;
+  choosing Custom starts the rows from the preset chosen before. Texts in five languages. **Every game's game.h now
+  defines `kPresetValues`** (an empty `std::array<PresetValue, 0>` where it has none). GH Warriors of Rock's: Default,
+  Casual, Precise, Custom.
+
+- Guitar Hero's custom songs have vocals: the lyrics become the game's vocal chart (`guitar_hero/vocal_chart.*`):
+  `PART VOCALS`'s notes (else `HARM1`'s), slides, talkies where there is no pitch (a `.chart`, a whole line split into
+  words), phrases, lines and star power, in the characters of the game's lyric font (another alphabet: no vocals). Rock
+  Band's vocal difficulty rates them. Converter version 7: the next scan converts the songs again.
+
+- Guitar Hero's highway preview: a game may give a width row (`HighwayGallery::width_cvar`), and may scale the highway
+  toward a y other than its strike line (`HighwayAssets::scale_anchor`).
+
+Custom > Songs' counts in the launcher's language and in the singular: the views' "%s songs" was English in every
+language, and one song read "1 canciones · 1 charters". Counts are pairs of forms (`n_songs`, `n_charters`,
+`n_excluded`, `n_drum_charts`, `n_drum_stems`, `n_generated`, `n_failed`, `songs_done_one`; `CountText`) in five
+languages, used by the views, the folders' card, the scan's notice and the generation dialog and strip. The stacked
+folders' card is as tall as its three lines and the buttons' row (at 1920x1080 the buttons covered its last line).
+
+Custom songs with large libraries (GHWoRRecomp's local_docs/149, measured with 10,000 songs):
+- The scan let go of each chart after reading it: `w.chart = {}` kept the vector's memory, so every chart stayed until
+  the scan ended (722 MB at its peak; 107 MB now). Adding a folder (its analysis) 1.0 GB -> 0.4 GB.
+- The drummer generation writes library.txt and generation.txt at most every 15 s and when it stops, instead of after
+  every song (7.4 MB written a song; 0.5 MB now, the song's own pak). The page reads the library again only when it
+  was written.
+- Accepting the generation dialog takes the chosen songs out of the queue in one pass (124 ms of frozen page -> 14 ms).
+- A new song id is kept off another id's QBKey and off dlc1..dlc2999's (the game knows a song by that 32-bit key; at
+  100,000 songs about one clash is expected). Ids songs already have are kept.
+- The song paks are written compressed (`<id>_song.pak.z`: "GXZ1", the size, raw deflate; the game inflates one when it
+  opens it): 89 MB -> 44.6 MB for 159 songs, about 50 GB -> 25 GB at 100,000. Paks of earlier scans stay as they are
+  and are used.
+- The scan uses the processor's threads but one, up to 16 (was 6), and nothing that runs on several threads asks for
+  more threads than the processor has (a processor of 4 threads: 3). 10,000 songs: 30.6 s with the compression (33 s
+  before without it, 65 s with it on 6 threads).
+- While the drummer generation writes the library, the page reads it on a thread and keeps its lists when the songs are
+  the same ones (100,000 songs: a 630 ms freeze every time the library was written -> 17 ms at most).
+- New ids are also kept off the QBKeys of the songs on the game's disc (its data\compressed\SONGS; 167 in Warriors of
+  Rock).
+- Past 25,000 songs, Custom > Songs says under the folders' card that the game takes longer to start and to open its
+  song list (`songs_many`, five languages; ~27 s and ~11 s with 100,000 songs).
+
+Custom Songs analyzes folders before adding them and estimates the time to generate drummers with or without AI.
+Generate can also retry failed songs and refresh records made with an older version or a different method. The
+background queue saves progress after each song and can pause, resume or cancel. It stops for Play, scans and
+imports. Completed songs keep their animation. Generation stores hit times only.
+
+An on-screen keyboard: every text field can be typed with a controller.
+- ui/keyboard.{h,cpp}: the SDK's keyboard (recomp change 128) in the launcher's look. The same keys, four sets of
+  characters and buttons: move, A press, X erase, Y space, LB / RB the caret, LT Shift, RT symbols, Start done, B
+  cancel; the hints draw the controller's own buttons.
+- It opens with A on a text field (searches, a profile's name and motto) and by itself with a text sheet opened from a
+  controller (a list's new name), whose Done is Save. Nothing under it gets the controller, the keyboard or the mouse.
+  With the mouse or the keyboard a field is typed as before.
+
+Custom songs: a drummer heard in the audio, lists renamed, no folder inside another.
+- drum_hits.{h,cpp}: for a song without a drum chart, the drummer's hits (kick, snare, cymbal) heard in its audio, in
+  its drums stem alone when it has one. For the drummer's animation only; no part, note or highway comes from them.
+  Kept for good in clonehero\drums\<key>.txt, the key made from the audio itself (library.txt's audio_key=), so a song
+  taken out and put back, moved or renamed finds them. The launcher schedules new records through the generation queue.
+- Any list can be renamed from Custom > Songs (its menu: the controller's X or F, the right button, its dots); an empty
+  name gives the folder's own back. Names kept in clonehero\list_names.txt; library.txt's list= carries them.
+- A folder inside a chosen one, holding one or chosen twice is not added, and a notice says which. One inside another
+  from before is marked in its list.
+- A controller's X that opens a menu no longer leaves it without a focused item; with a list focused the footer says
+  "options" for X; a notice too long for the folder card is written whole under it.
+
+Custom songs: lists from the player's folders, and ids kept for good.
+- clonehero_import.cpp: every song in library.txt gets `list=`, the chosen folder's name and each folder down to the
+  song's own (`|` between them; two chosen folders of one name: " (2)"). ids.txt keeps every id ever given, by the
+  chart's hash, so a song taken out and put back, renamed or moved keeps its id and its scores.
+- Custom > Songs shows the folders as lists, folded at first, each with its number of songs; a folder's loose songs are
+  "Unsorted". The search looks in all of them and shows each song's list.
+
+GXNova: Custom > Songs.
+- page_custom_songs_board.cpp: views (All, Guitar, Bass, Drums, Can't be used) and the folders in the left column, the
+  folder card, search and sort, a table of songs with its parts, and the album and facts at the right. Custom's two cards
+  are links now.
+
+GXNova's redesign begins (4.0.0, 2026-12-11; GHWoRRecomp's local_docs/gxnova_launcher_design and 141): Home.
+- page_home.cpp in place of the Play page, board_shell.cpp (the bar of sections, the hints, the question before quitting,
+  "Starting the game…"), on a 1920 x 1080 board (ui/board.h) that fits any window; the cards keep their size at the left
+  of a wide one. The hints at the bottom take the mouse. The other screens stay shell.cpp's until each is redrawn, and
+  open with `--launcher_old_pages` only.
+- The background is a picture of the game's (`art/background.jpg`, IDR_ART_PICTURE; ui/backdrop.h), read on a thread.
+- Cancel on "Starting the game…" (its button, Escape) ends the game. A game that is missing or cannot start is a notice on
+  Home instead of a message box. A new version is downloaded from its card on Home (or Y).
+- Home's offer to import is gone (`Module::PlayOffer`).
+- The profile's screens and Achievements in the redesign (WoR-Perfil-*, WoR-Logros): who plays, the profile (summary
+  and games), a game's achievements, editing and creating a profile, the first profile and the saves' question as
+  dialogs, over the background blurred (ui/backdrop.h). The avatars are the design's (64-unit art on a dark disc) and
+  the profiles' six colors are its: a profile keeps its color's index, so an older launcher shows it in its old color.
+  Dates with the month's name ("3 de diciembre").
+- The first run's four steps (WoR-Instalar-1 to -4) and "Compiling shaders" in the redesign: the game's name, the steps
+  and Support in the first run's bar; Enter (or the footer's A) presses the step's main button. "Review settings" leads
+  to Settings > Display.
+- Settings in the redesign (WoR-Ajustes-*, page_settings_board.cpp): General (the languages, the start, online play and
+  the launcher's own rows), Display, Graphics, Effects, Audio and Updates at the left, changed with LT and RT (Z and C on
+  the keyboard; `PadButton::kLT`/`kRT`); the rows in the middle, left and right change the chosen one; at the right its
+  panel with its values (a click picks one), the volume's bar, why a row is locked or only tells, what it changes
+  elsewhere, and X resets that row to its default (from the defaults' own rows; "N changes" counts them). The rows are
+  `App::SettingsRowsOf`'s, shared with the older pages; `OptionRow` gains `default_index`, `info`, `slider`,
+  `lock_note`, `affects`, `warn` and `group_note`. A row's panel shows as many of its values as fit under its help. Online play is a group of General. Updates has the design's card
+  (new version, up to date, downloading with Cancel, an error) and the new version's notes in its panel.
+- Controls in the redesign (WoR-Controles-*, page_controls_board.cpp; a device's rows as data, control_rows.h, built by
+  page_controls.cpp, page_keyboard.cpp and page_microphone.cpp): the devices at the left, the chosen one's rows in the
+  middle under its name and Reset buttons, the chosen row's panel at the right (its buttons or keys, up to two, its
+  default, what a new button does to the others; its values; a sensor's live position and its calibration's steps; the
+  microphone's level). A assigns the focused slot, X clears it, Y the tips, B back to the list.
+- An assignment waits 6 s for a controller's button too (the keyboard's did already) and ends unchanged; a whammy bar's
+  or tilt's calibration shows each step's 10 s.
+- A controller and the keyboard playing guitar or drums (Gustavo, 2026-12-11): In a song (the game's groups: frets,
+  strum and effects, pads, kick) and In the menus (the Xbox 360 controller's buttons), apart; Auto strum in place of the
+  play style (on: Guitar Hero III's layout; off: strummed, "strum", with Strum up and down); the whammy bar and the
+  tilt also on an axis calibrated in a third slot. The SDK's `gamepad_strum_song_binds`, `gamepad_drum_song_binds`,
+  `keybind_song_*`, `keybind_drum_*` and `keybind_song_only` (the SDK's song binds for every instrument); the frets'
+  strum on each press (`gamepad_tap_target`, `mnk_tap_target`) written empty where a game has Guitar Hero III's layout.
+- Settings' and Controls' rows of values (Gustavo, 2026-12-11): the focused row has a white outline and left and right
+  do nothing; A starts changing it (the accent's outline and arrows), left and right (the D-pad or a stick) step it,
+  up and down stay, A or B ends it (B no longer leaves the page meanwhile: the row being changed is read as the frame
+  begins, `ui::EditingRowId`). The mouse's arrows still step it. The accent marks a row at work: a value changed, a
+  button awaited, a calibration.
+- The DLC tab in the redesign (WoR-DLC-*, page_dlc_board.cpp; games whose `kDlcMode` is kFolder): its sections at the
+  left (LT and RT), the official DLC (the folder's card, the packages by game with a square per game, `ui::GameBadgeOf`;
+  a mixed switch for a game partly on; the copies an earlier launcher extracted) and the chosen row's panel (state, size,
+  format, game, file). `LibraryDlc::format` (LIVE, PIRS, CON). New pages `kDlcImport`, `kDlcImportGame`, `kDlcCustom`
+  and `Module::DrawBoard` for a module's sections. ui/board.h gains `PanelNote`, `PanelFact`, `OutlineChip`; a mixed
+  switch is the accent dimmed with a dash.
+- Guitar Hero (page_import_board.cpp): DLC > Import lists every source game (GH III's characters too) as a card, its
+  switch for all it brought, its panel (what it brings, Import again, Delete; before an import, the kinds to tick). A
+  game's page: its songs (search, title, artist, year, length, with MOCAP; `ReadImportedSongs` reads them from the
+  folder's own texts and banks), characters (the band in its songs, its guests, the drummer's kit, the looks),
+  instruments, venues (active and **each its encore stage**, `imported_venue_encores_off`; the brightness) and highways
+  (pictures, **each switched off**: `HighwayGallery::hidden_cvar`, left out of the gallery and of Random). **Each
+  imported song switched off**: `imported_songs_off`. DLC > Custom says coming soon.
+- Customize in the redesign (WoR-Personalizar-*): Highway, Gameplay (with Sound's rows), Stage and Packs at the left
+  (LT and RT), on Settings' board (`App::ModsSections`). Highway: the rows, the module's preview card and a short panel
+  under it (its help in whole sentences, A's action, X reset, the default); the gallery as a page of its own over them
+  (`Module::BoardOverlay`: All / Favorites / Recent on LB and RB, six tiles a row with the game of an imported picture,
+  a favorite's star and "In use", its panel the picture and the highway with it). Packs (page_mod_packs_board.cpp):
+  the Mods folder's card, a row per pack with its switch and Delete, its panel (state, files it replaces, size,
+  `ModPack::bytes`). The older sections' new homes: Import, Characters and Instruments are DLC > Import's, Sound is
+  Gameplay's, Tools (the debug menu, the debug keys) Settings > General's, and the imported venues' encore animation
+  (`ToggleGroup::kImportedVenues`) a game's venues' page.
+- `game::Choice::off_switch` (game_types.h): the cvar of a switch a row with several values replaced, whose first value
+  is that switch off; an options file with the switch false reads as that value. GH Warriors of Rock's Effects: the
+  depth of field's and the motion blur's strength rows, with 0 % (off), in place of their switches.
+- Settings > General > On-screen buttons: a controller's buttons drawn as Xbox's or PlayStation's whatever it is
+  (`launcher_glyphs`, 0 automatic).
+- **A game that moves to it adds to its `res/launcher.rc`** the fonts IDR_FONT_UI_REGULAR .. IDR_FONT_TITLE and the
+  picture, and to its `palette.h` kGlass, kGlassCard, kGlassDark, kVeil and kAvatar (GHWoRRecomp's are the example).
+
+GXNova as a DLL (2026-12-11; GHWoRRecomp's local_docs/141): a game's launcher in a program of its own, or inside the
+game's.
+- `recomp_launcher_add` makes `gxnova.dll`, the launcher, and `<target>`, now a small program that opens it
+  (gxnova_host.cpp). Both ship, side by side.
+- `IN_GAME <game target>`: the game's executable opens it too. Its main calls `gxnova::OpenLauncher` (gxnova.h, the only
+  file it needs) first; Play starts the same executable again with `--gxnova_play`, which is the game. Without gxnova.dll
+  the executable is the game alone.
+- An update starts again the program it ran in, and no longer needs the launcher's own program in the release. **A game
+  released with a launcher before this one keeps shipping it: those launchers refuse a release without it.**
+- A game's `res/launcher.rc` should leave its fonts and art out with `GXNOVA_HOST` defined (they are in the DLL).
+
+The launcher in two parts (2026-12-11, towards GXNova Launcher; GHWoRRecomp's local_docs/141): the common launcher, and
+what only Guitar Hero games have as a module of it.
+- `guitar_hero/`: the Highway section's preview and gallery, Import, Characters, Instruments and the imported venues, the
+  Custom tab, their converters, options (gh_options.h) and texts (gh_texts.h). The common code reaches it through module.h
+  only, and builds without it (module_none.cpp). Nothing changes on screen or in the options file.
+- **A game that sets `kHighwayPreview` or `kCharacterImport` adds `MODULES guitar_hero` to its `recomp_launcher_add`**;
+  without it the build stops and says so. `kHighwayPreview` is false by default now.
+
+Custom > Songs (GH Warriors of Rock, 2026-12-10; GHWoRRecomp's local_docs/132 section 17): the player's Clone Hero songs.
+- page_custom_songs.cpp: the folders' card (Choose… / Change…: several folders, each read at any depth; Scan again; Take
+  out; the scan's progress), a search (every word, in the title, artist, album and charter, accents ignored), filters
+  (All, Guitar, Bass, Drums, Can't be used), the songs a row each sorted by any column, the rows in view drawn only
+  (3,000 songs), and the one chosen's album picture and facts. The folders: `launcher_clonehero_folders`.
+- clonehero_import.cpp: each song's notes.chart or notes.mid converted to the game's format (song_import.cpp's `CustomSongPak`) with
+  Clone Hero's rules, its audio measured (stb_vorbis, vorbis.cpp) but never copied: `<user data>\clonehero\library.txt`,
+  `left_out.txt`, `charts\`. Several threads (155 songs in 0.8 s; 2,980 in 26 s, again 0.8 s: only what changed). A song
+  keeps its id, and its scores, in its folder or moved with the same chart. Difficulties a chart lacks (or has empty)
+  play its Expert; the chart's Offset and song.ini's delay are applied; a song without a song.ini takes the chart's names.
+  Left out, each with its reason: no part it can play, no audio or of another format, the same chart twice.
+- Checked note by note against scan-chart (MIT, used as a reference only): 217,477 notes in 250 tracks of 155 songs, no
+  difference in times, frets, HOPOs, taps, lengths or star power. 1,070 damaged songs under the sanitizers: no error.
+- lip_sync.cpp: the singer's mouth from a song's synced lyrics (.chart's, or .mid's PART VOCALS): face animations in the
+  game's own format, the shapes of the mouth its own singers' (lip_poses.inc). Every song is converted again once.
+- stage_show.cpp: each song's show from its chart, by the game's own songs' rules: the light show and pyro, the camera cuts
+  and zooms, the hands on the necks, the drummer (a song with a drum chart), the crowd, the band's loops by genre.
+- Play waits for a scan as it waits for the mod packs.
+- rockband_import.cpp: Rock Band's songs too, from the Xbox 360 packages in those folders (songs.dta, the .mid, where the
+  Ogg Vorbis is in the package and what each of its channels plays); the audio stays in the package (span_file.h reads a
+  file's parts as one). Loose files too (a songs.dta, and each song's .mid and .mogg or .ogg by its paths). A song whose
+  audio is encrypted is left out with that reason. GHWoRRecomp's local_docs/137.
+- The drums too (.chart and .mid, four and five lanes, the second kick): 777,909 notes against scan-chart, one different.
+  A song with drums only is in. Every song is converted again once. GHWoRRecomp's local_docs/138.
+- The other formats: audio in Opus, MP3 and WAV as well as Ogg Vorbis (audio_file.h, told by the file's contents), and
+  Clone Hero's .sng files (sng_file.cpp), read where they are. The decoders are a library of their own,
+  `recomp_launcher_audio()` in RecompLauncher.cmake, that the game links too. GHWoRRecomp's local_docs/140.
+
+The Custom tab (GH Warriors of Rock, 2026-12-10, Gustavo's choice A of local_docs/launcher_design/
+recomplauncher-custom.html; GHWoRRecomp's local_docs/124 "The Custom tab"):
+- A tab after Mods, "Custom" in every language, in a game that imports characters (`kCharacterImport` and
+  `kHasModPacks`): the community's content, apart from what Mods > Import brings from the official games.
+- Custom > Characters (page_custom.cpp): GHWT:DE's folder of mods (Choose… / Change…, Import / Import again, Delete),
+  the folder's characters a row each (its mod's name, [ModInfo] Author and Version, In the game / Not imported / Can't
+  be read, its switch: imported_characters_off) and the chosen one drawn in 3D at their right. GHWT:DE is no longer in
+  Mods > Import, Mods > Characters (its looks still in the count of looks on) or Play's offer to import.
+- The preview (character_preview.cpp): the imported pack's skin and textures, the files the game draws, read on a
+  thread of its own and drawn with Direct3D 11 into a texture of its own (4x MSAA): the bind pose, meshes in the file's
+  order with depth written, translucent ones blended by alpha, opaque ones tested against their cutoff, the colour
+  texture the first of a material's that is not a normal map, lit from the viewer's side; it turns by itself and is
+  dragged with the mouse. Only characters already imported (Gustavo). `ListWtdeMods`, `ImportedLook::mesh`.
+- Mods it cannot use: each left out with the step it failed in (`ImportResult::left_out`, written to the pack's
+  left_out.txt): Not compatible on its row, the reason under its name (its character.ini, model, skeleton, textures, or
+  too large), the import's own words in the preview. A mod none of whose skin's textures is in its own .tex is left out
+  too (it was imported without textures). Checked with twelve damaged copies under AddressSanitizer: no crash, no read
+  outside a file.
+- The player's lists (Gustavo: a character in one list at most, each list straight in the game's menu, folders suggest
+  lists, the custom characters only): `Options::custom_lists`, written as `imported_character_lists` ("name=group,group"
+  separated by |, in the player's order; the group survives an import again). The page shows a section per list after
+  GHWT:DE's; each character's row shows its list in a pill (a list-with-a-plus icon, `Icon::kListPlus`, and the list's
+  name, GHWT:DE when none); X on a character (or a click on the pill) opens a menu (GHWT:DE, the lists, New list…), A on a list's header
+  another (Rename…, Move up, Move down, Delete the list); names typed in the text sheet (Latin letters, no | = ,, 24 at
+  most). After a GHWT:DE import, each folder under the chosen one holding two or more characters becomes a list for the
+  characters in none (`ImportResult::folders`; its name as the folder has it). GHWoRRecomp reads the setting at its start.
+
+GHWT:DE custom characters (GH Warriors of Rock, 2026-12-09; GHWoRRecomp's local_docs/124 "The port"):
+- Guitar Hero World Tour: Definitive Edition's custom characters: Choose… a folder of mods (each a folder with its
+  character.ini; any depth), remembered for Import again (launcher_ghwtde_folder). One pack, imported-ghwtde
+  (cas_imported_ghwtde); the game lists its characters under GHWT:DE. Its place: Custom > Characters (above).
+- Each character: its skins as one WoR full body (wtde_skin.cpp: the PC World Tour skin read, its meshes in the GH5
+  layout, translucent meshes last with their cards from the inside out and blend 3 written as 9), its textures made
+  Xbox 360 dictionaries (xenos_tex.cpp: DDS DXT1 / DXT5 / 32-bit as they are, PNG pictures compressed to DXT here),
+  its own skeleton or WoR's stock one (a T-pose brought to WoR's A-pose, its vertices with it), the closest WoR preset
+  of its sex as its base, the drum sticks by the game's rule.
+- Within WoR's budget for a full body (1200 KB of skin, 7850 KB of textures): the skin simplified to a target with
+  meshoptimizer (MIT, vendored in thirdparty/meshoptimizer: version 1.3's simplifier; a hair mesh card by card), the
+  textures brought to 1024 texels first and then reduced from the heaviest, hair's last.
+- `SourceFiles::List`, `ModsFolderSource`; `gh::BuildSkeleton` keeps the parents a caller names (a custom's skeleton is
+  WoR's own format). C++ = the Python prototype (build_wtde_pack.py) on 13 sample mods: skins, textures and
+  definitions byte for byte; the skeletons within 1e-10 (the matrix inverse).
+- Based on KleitonMustaine's research (github.com/KleitonMustaine/Guitar-Hero-WoR-Character-conversion); our own code.
+
+Band Hero's Mall of Fame Tour: the band moments' cameras (GH Warriors of Rock, 2026-12-09; GHWoRRecomp's
+local_docs/131):
+- Mall is the only imported zone without `<zone>_cameras_moments` (Band Hero's own has none), and WoR's cut of a moment
+  there showed a still shot from the floor: a WoR song's moments (Bohemian Rhapsody's four faces) were lost. The venue
+  import gives a zone without its own WoR's `default_cameras_moments` under the zone's name (Moment01-10 on
+  `moment_cam_lock_target_NN`); WoR's qb.pak / qb.pab are now always read for it. C++ = Python on Band Hero's 10 zones;
+  only Mall changes. Players re-import Band Hero's venues.
+
+GH5's and Band Hero's guest songs: the singer with a guitar's mic stand (GH Warriors of Rock, 2026-12-09;
+GHWoRRecomp's local_docs/126, the stretched arms):
+- Johnny Cash's, Matt Bellamy's and Taylor Swift's (You Belong With Me) singing captures were made on GH5's guitar
+  singer's mic stand (Bone_Mic_Adjust_Height 1.1587, _Angle 0.3507 / 0.0147) and WoR plays them on its own (1.3709;
+  0.0574): the hands' slave targets hang from the mic, so the strumming arm reached 20 cm out. The import shifts those
+  12 clip animations' two translation tracks by the difference (`GuitarSingerStand`, `kGuitarSingerStand`, chosen by
+  forward kinematics in the prototype: the targets on the palms within 0.1-5 cm). C++ = Python on the songs.
+
+GH5's and Band Hero's guests' guitars and basses (GH Warriors of Rock, 2026-12-09; GHWoRRecomp's local_docs/126 "C"):
+- Mods > Import offers GH5 and Band Hero the Instruments tick: their guests' own instruments (Johnny Cash, Carlos
+  Santana, Matt Bellamy, Kurt Cobain, Shirley Manson; Tom Dumont, Tony Kanal, Taylor Swift, Adam Levine), 13 presets,
+  each guest look's guitar= / bass=, the guest songs' band instruments. Only these, not the games' whole
+  create-a-guitar.
+- GH5's instrument parts are static models: `gh::Gh5StaticToWor` (positions 3 x float32 -> 4 x float16, the stride 4
+  smaller, the format | 0x8001, the data laid out again; Panchovix's appendix B read for the facts). Against his 58
+  converted models: 58 of 58 byte for byte (6 from Band Hero's copy of the same key).
+- Their child parts are placed on the body's node array (`node_meshes`, the body's `.mqb` copied, `AddKeyed` keeps its
+  `.qb` path with the `.mqb` kind), so each new part's whole descriptor goes in the definitions (`desc=`, the game's
+  value text: keys as #XXXXXXXX, the games' factored structs inlined, the paint layers' masks left out with WoR's hero
+  user_layer_settings); `[instrument_parent]` adds a new body to a WoR part's placements, `[global]` a string struct
+  WoR lacks; the ids WoR uses for other parts (Band Hero's GTR142_neckhead, GTR_Pickup_Type2_PAF1) are ported with
+  `_BH`. Part names from the game's own texts.
+- Checked against the prototype (`build_gh5_instruments.py`): GH5 34 of 34 blocks and 59 of 59 files, Band Hero 35 of
+  35 and 53 of 53 identical.
+- GH5's and Band Hero's songs (below) were not run by Mods > Import: the GH5 / Band Hero branch of `ImportCharacters`
+  never called `ImportSongs`; it does now, with the songs ticked.
+
+GH5's and Band Hero's songs (GH Warriors of Rock, 2026-12-09; GHWoRRecomp's local_docs/126 "B"):
+- Mods > Import offers GH5 and Band Hero the Songs tick: their 85 and 65 songs WoR's disc defines (`dlc501`-`dlc586`,
+  `dlc601`-`dlc668`) into `imported-songs-gh5` / `imported-songs-bh`, under WoR's names, so the game and online play
+  take them as the official songs. Their song paks are the GH5 / WoR engine's already: renamed only
+  (`RenamedSongPak`, the prototype's `gh5_song.convert`: the index's keys, the keys inside the .qb and .note files at
+  each word and inside the .perf at any byte, the .perf's gh5_actor_loops header), the disc's banks re-keyed. Against
+  the prototype: 425 of 425 files the same for GH5, 325 of 325 for Band Hero. The guests' songs get no
+  `default_band` note: the game plays their clips while that game's guests are on.
+
+Imported characters' shared textures (GH Warriors of Rock, 2026-12-08; GHWoRRecomp's crash at the main menu):
+- A look's skin may name textures its own .tex lacks: its game's shared ones (`DATA/COMPRESSED/PAK/global_model_tex`,
+  `ZONES/global`). GH Smash Hits' Mario Greendale and GH Metallica's Zach Harmon (both looks) wear their game's
+  create-a-rocker male skin, whose normal map DC8B816A WoR does not keep loaded: WoR left it null and its light-volume
+  pass read it (the game crashed at the main menu with Mario in the band). Each look's .tex now gets every texture its
+  materials name that neither it nor WoR's resident dictionaries (`compressed\PAK\global_model_tex`, `ZONES\global`)
+  hold, copied from its game's shared ones (`gh::TexWithTexture`); one found nowhere is written to the log. GH III's,
+  GH Van Halen's, GH5's and Band Hero's looks need none; GH Smash Hits and GH Metallica are imported again.
+
+Imported characters' hair and clothes physics (GH Warriors of Rock, 2026-12-08; GHWoRRecomp's local_docs/93 section 9):
+- A group of cloth particles with no pin of its own was pinned where it lay, rigid on its vertex's body bone: GH Van
+  Halen David Lee Roth's sash (look 2) was held at knee height on the pelvis, James Hetfield's hair ends (GH Metallica,
+  look 2) on his back. Such a group is now joined by an edge to the nearest particle outside it (never across the
+  legs; when there is none, pinned as before).
+- Clothes hanging from the torso get walls only on the torso's bones and within 8 cm of them: a wall on a thigh took
+  the sash along with a kick and stretched it. Farther particles hang free; the collision bones keep them out of the
+  legs.
+- `hair_cloth.cpp` follows the prototype (`hair_clt.py`) again: GH Metallica's 15 and GH Van Halen's 7 cloth files the
+  same within 9e-8; only the cloth files change (11 of GH Metallica's, 2 of GH Van Halen's), the players import again.
+
+GH Smash Hits' character, guitars and highways (GH Warriors of Rock, 2026-12-08; GHWoRRecomp's local_docs/123 step 1):
+- Mods > Import offers GH Smash Hits the Characters and Instruments ticks too. Characters: Mario Greendale, its only
+  full body (CAS_Full_Body FolkSpecial), through the World Tour path as GH Metallica's looks (`kGhsh`, prefix GHSH, no
+  cloth comes out); its 14 rockers are create-a-rocker profiles, not imported.
+- Instruments: its five licensed guitars (PRS Custom 24, PRS SC 250, Schecter Series C, Ultra III, Devil Spine), every
+  part of them (64, the alternate fretboards and knobs among them) and the five factory presets of its
+  `cas_preset_guitars` with their finish and inlay layers; the 30 images WoR lacks from its guitar paks and
+  `cas_guitarpak_finishes_0` (`kGhshParts`, `kGhshPresets`, `kGhshImages`, made by GHWoRRecomp's
+  `build_sh_instruments.py --table`). The pack's files and definitions are the Python prototype's byte for byte.
+- Highways: its 23 (`highway_import.cpp` `kGhsh`): 17 of its own as "GH Smash Hits - <name>", and six World Tour
+  pictures it names otherwise ("Tribal" is World Tour's "Rock") under World Tour's English name
+  (`Highway::world_tour_name`): the same files GH Metallica's import writes, so the gallery has each once.
+
+GH Smash Hits' venues (GH Warriors of Rock, 2026-12-08; GHWoRRecomp's local_docs/123):
+- Mods > Import's Venues tick for GH Smash Hits: its 8 venues (Amazon Rain Forest, Grand Canyon, The Great Wall of
+  China, Polar Ice Cap, London Sewerage System, The Sphinx, The Lost City of Atlantis, Quebec City) into
+  `Mods\imported-ghsh`, as GHWoRRecomp's Python prototype writes them (`convert_ghsh.py`): the World Tour-era path with
+  GH Metallica's engine rules (its props' skins, the smoke's halved burn, the light group None), London renamed
+  `z_ghsh_london` (GH Van Halen's London is `z_london`; its encore's stream renamed in the bank) and played as
+  Medium_INT, the encores' sounds from its `streamall`, `jumbotron=` its Amazon screen's texture; `venue_recipes.inc`
+  (`k_ghsh_venues`, from `gen_recipe_ghsh.py`). Mods > Stage's brightness row (`imported_venue_brightness_ghsh`).
+- Its own rules: the scene templates D_LM (as WoR's D_3ChkBox_Pass0) and D_N_S_E_1 (without its 5th parameter)
+  (`gh::WtMaterialToGh5` with a parameter list), particle materials of a full burn made additive (Atlantis' black
+  squares), the object profiles of the group None in `imported_none` (Amazon's black encore snake), the light housings
+  WoR lacks (`k_ghsh_housings`: the Tentacle housings' model and texture from its ZONES/global, the `.mdl` at 0x1000:
+  `ghqb::WritePak`'s `page_kind`), the encore stage told by a script table in `<zone>_Encore_Transition`.
+- The 8 zones, the definitions and the encores' bank are the Python's byte for byte; GH5's, Band Hero's, GH Metallica's
+  and GH Van Halen's venues unchanged.
+
+GH Smash Hits' songs (GH Warriors of Rock, 2026-12-08; GHWoRRecomp's local_docs/123):
+- `SourceGame::kGhsh` ("Guitar Hero: Smash Hits", title 4156083E), its songs only for now: Mods > Import offers it
+  the Songs tick (no characters yet), its recomp's `assets\` found as the others'.
+- Its 48 songs WoR's disc defines (dlc401 .. dlc448) into `imported-songs-ghsh` (cdl 2108072, `gh4_2_songlist`), as
+  the Python prototype writes them (`ghm_package.py` with `GHM_SOURCE=ghsh`): its clips from the game's globals, its
+  own easy / medium / hard star power; `song_official_ghsh.inc` (`GhshOfficialTable`: the official import's vocals,
+  vocal star power and band moments for its 21 songs, AddyMills's for WoR's 26 placeholders with their durations and
+  difficulty ratings; Killer Queen's vocal star power by the rule), `song_recipes_ghsh.inc`.
+- `SongSource::song_sets`: the `.perf`'s anim structs take each song's own loop sets (`SongAnimStructs`);
+  `band_loops` off (its songs' sets are WoR's); `rebuild_drums`: the drummer's animation layer of `_drums_notes`
+  (notes 73-85 = the hits + 13) made again where under 90 % of the hits have theirs (`RebuiltDrumLayer`; 44 of 48 songs,
+  Beast and the Harlot's drummer at half speed before).
+- `Autocut` leaves out the camera notes it never keeps before taking the frames: Smash Hits' note 110 beside each cut
+  had dropped most cuts. GH Metallica's and GH Van Halen's packages are the same byte for byte.
+
+GH Van Halen's songs and Alex Van Halen's kits (GH Warriors of Rock, 2026-12-07; GHWoRRecomp's local_docs/122):
+- Mods > Import's Songs tick for GH Van Halen: the 47 songs WoR's disc defines (dlc451 .. dlc497) into
+  `imported-songs-ghvh`, as GHWoRRecomp's Python prototype writes it (`ghm_package.py` with `GHM_SOURCE=ghvh`):
+  `SongSource` per game (its songs, loop sets, folder and cdl, WoR's list `gh4_3_songlist`); its clips copied from the
+  game's globals into each song's scripts (`WithGlobalClips`: GH Van Halen keeps them there), Alex's capture for WoR's
+  drummer skeleton; every difficulty's star power expert's, and AddyMills's "GHVH Export Pack" vocal star power, band
+  moments and songlist fields (duration, difficulty ratings: WoR's entries are placeholders) in
+  `song_official_ghvh.inc` (`GhvhOfficialTable`, numbers only); `song_recipes_ghvh.inc`. Ice Cream Man's singer with
+  his acoustic (`parts_with_mic`).
+- The chart's rules, both games: green's accent in the fret byte's 0x80 (not "any accent"); on drums a second note at
+  the same time (the cymbal's kick) kept as its own element; a drum fill before 0 starts at 0. GH Metallica's official
+  table made again without the notes these give (613 -> 560 elements): its 49 songs as before but All Nightmare
+  Long's `.note`.
+- Alex's five kits (`WtKit` with several `WtKitModel`, `kGhvhKit`): GH Van Halen's `vh_drumset01`..`05`, each with
+  the venues that gave it in GH Van Halen (`kit_venues=`), Alex's two looks' drummer skeletons with GH Van Halen's kit
+  bones; `WtTemplates` takes `1F7A935A` (D_N_S_4ChkBox, kits 1 and 4). Mods > Characters: "Alex's drum kit" (1-5,
+  `SourceGameInfo::kit_cvar` = `imported_kit_ghvh`), the kit outside GH Van Halen's venues, a row under the band's
+  (the band row's drawing shared). Texts in five languages.
+- Guest artists by game (Mods > Characters, a row under GH Metallica's, GH5's and Band Hero's: `guests_cvar`,
+  `imported_guests_<game>`, off / on): GH5's and Band Hero's guests' songs as `[song]` blocks with `guest=1`
+  (`kGh5GuestSongs`, `kBhGuestSongs`: Kurt Cobain, Santana, Shirley Manson, Matt Bellamy, Johnny Cash; No Doubt whole,
+  Taylor Swift, Adam Levine; `vocalist_guitar=1` where the singer plays), GH Metallica's Lemmy and King Diamond moved
+  from the band's row to it (`WtSong::guest`). Texts in five languages.
+
+GH Metallica's songs (GH Warriors of Rock, 2026-12-07; GHWoRRecomp's local_docs/118 step 3):
+- `song_import.cpp` / `.h`: the 49 songs WoR's disc defines (dlc351 .. dlc399) converted from the player's own GH
+  Metallica (a recomp, a disc image or a folder) into the DLC folder's `imported-songs-ghm` (dlc.h's imported
+  folders), as GHWoRRecomp's Python prototype (`118_ghm_songs/ghm_package.py`) writes it, byte for byte: the chart
+  (`.note`, `.perf`, `.mid.qb`, the section names in five languages), the song scripts, GH Metallica's motion capture
+  and clips (the mic chain shifted by who played each anim, the drummer's sticks made for WoR's drummer skeleton), its
+  band loops (`loops.txt`), the clips' cameras and moments, the kit notes, the round stage's flags, the banks
+  re-keyed, the list entries and texts, the manifest, `songs.txt`. `song_recipes.inc` (written by
+  `118_ghm_songs/gen_song_recipe.py`): the songs' names, the band loop sets' anims and names, the World Tour-era
+  drummer skeleton's four bind translations (GH Metallica ships no drummer skeleton). `song_official.inc` (written by
+  `118_ghm_songs/gen_song_official.py`, `GhmOfficialTable`): what the official import has otherwise, as numbers only,
+  so the 39 official songs' `.note` is the official import's byte for byte (online play takes them alike): the vocal
+  star power, band moments, note corrections and vocal timings, and the lyric syllables and vocal marker lines as
+  pieces of the player's own disc (no text). The 9 songs of AddyMills's "GHM Missing Exports" take his vocal star
+  power and band moments, All Nightmare Long the rule.
+- Mods > Import: a Songs tick for GH Metallica (`ImportWhat::songs` / `songs_folder`, `ImportResult::songs`); the
+  game's row counts them, Delete removes them with its pack; only Songs ticked leaves the pack as it is. Texts in five
+  languages.
+- `gh_qb_files.cpp` / `.h`: the paks' and QB files' helpers moved out of `venue_import.cpp` for both importers (the
+  venues' packs unchanged, checked byte for byte).
+
+GH Metallica's instruments and Lars Ulrich's kit (GH Warriors of Rock, 2026-12-07; GHWoRRecomp's local_docs/121 and
+local_docs/114 section 2):
+- Mods > Import's Instruments tick for GH Metallica: the 42 guitars and basses James, Kirk and Rob play in its songs
+  and four of its profiles' own (`kGhmParts`, `kGhmPresets`, made by `121_ghm_instruments/build_ghm_instruments.py`):
+  174 parts WoR lacks (a part WoR has by its id stays WoR's), each look's guitar and bass by its character
+  (`WtLookInstruments`). The presets carry GH Metallica's hardware colours (`colors=`, its chosen_materials) and
+  fretboard inlays (`cap=`, its create-a-part layers, the images by WoR's names); the 18 images WoR lacks go into the
+  pack (`kGhmImages`): 16 of GH Metallica's layer `.img` as they are, 2 base textures made `.img` from their part's
+  `.tex` (`gh::TexEntryToImg`, checked on 379 of WoR's 407 pairs). `WtTemplates`: 97631405 (GH5's 14 parameters, then Gh5SkinToWor's rule), 295D9C09
+  and 9893D156 (one parameter). A preset is whole when every part of the game's table it names came out.
+- GH Metallica's songs' band (`kGhmSongs`, 39 songs: 37 of Metallica's, Death Magnetic's among them, by WoR's lists; Lemmy
+  in Ace of Spades, King Diamond in Evil), with WoR's title and artist keys, and each member's instrument in the song
+  (`guitarist_instrument`, `bassist_instrument`, `vocalist_instrument`: James sings with his guitar). Mods > Characters
+  shows "Band in their songs" for GH Metallica (`imported_band_look_ghm`: off, normal, young, zombie).
+- Lars Ulrich's own kit, with the characters (`WtKit`, `kGhmKit`): his `lars_drumkit` without the sticks' records
+  (`gh::WtSkinWithoutRecords`), a hidden `CAS_Drums` part, and each Lars look's drummer skeleton with the kit's bones
+  from GH Metallica's own (`gh::TakeKitBones`, `kit=` / `kit_skeleton=`).
+
+The Characters section (GH Warriors of Rock):
+- GH5 and Band Hero (2026-12-01, `SourceGame::kGh5` / `kBh`, `ImportGh5`): every full body WoR lacks or replaced (its
+  WoR twin lacks some of the look's material names), one per mesh: GH5 21 looks, Band Hero 37 (`kGh5Looks` /
+  `kBhLooks`, names and numbers of the games' scripts). Their skins are already in the GH5 layout; the GH5 -> WoR
+  step has four templates more (`628704FE`, `87BAF27A`, `652E79E8`, `97631405`) and `Gh5EyeCubeMaps` (an opaque eye
+  material's cube slot `DEC273CB` takes WoR's `7A3DD394`). Their own skeletons (the drummer one from
+  `ZONES/global.pak`, or made from the guitar one); moving hair and clothes, the hair alone when the clothes' nodes do
+  not fit before the skin's 4 KB boundary (`Gh5NodeRoom`). The names and outfits read from the player's game texts
+  in the launcher's language (`ImportTexts::language`, `qs*.pak`). `SourceFiles::ReadRange` reads an archive's file
+  from its place (a 500 MB `cas_pieces.pab`, from a folder or a disc image).
+- `gh::Unwrap`'s LZSS starts its window filled with spaces (0x20), as the game's decoder does, not zeros: 4 of
+  GH Metallica's skeletons (`global_rag_skel`) came out with some bytes different.
+- GH5's and Band Hero's looks with their own large hands and heels (2026-12-02, `BodyFields`): `large_hands=0|1` and
+  `diff_anim=<name>|none` from their games' `CAS_Full_Body`, written for every look (the game used its WoR like's:
+  Shirley Manson, Casey and Midori without heels, Band Hero's Pandora Luna Bleue with Pandora's). GH5's left-handed
+  Kurt Cobain is not imported: WoR lacks GH5's left-handed strums and he was not drawn.
+- Johnny Cash's and Matt Bellamy's mic stand as WoR's (`gh::TakeLocalBones`): GH5 sets it lower and tilted for them,
+  the hands' IK slaves hang from its mic, and in the band lobby their left hand reached for it.
+- The count of looks switched on (2026-12-06, `game::kCharacterImportMaxLooks`, 0 = none; GH Warriors of Rock
+  1,024): the section's foot counts the looks on in the packs that are on against the game's cap ("152 of 1024
+  looks on"), and past it says how many the game leaves out, in red, five languages.
+
+The Mods tab's **Import** section and the imported things' places (GHWoRRecomp 2026-12-02, Gustavo's plan; games
+with `game::kCharacterImport`; the others' Mods tab opens on its first section with rows, as before):
+- `Page::kModsImport`, the Mods tab's first section (`page_import.cpp`): a row per source game (GH III left out for
+  now), its state, Choose…, Import or Import again, Delete, Cancel; under it a tick per kind it offers, all ticked at
+  first: Characters, Instruments (GH Van Halen's guitars and basses), Venues and Highways. Import all
+  ticked imports every found game, one after another (`import_queue_`). `ImportWhat`: characters and instruments
+  apart (`ImportCharacters`' new argument; a pack of instruments alone, or characters without their game's guitar).
+- Mods > Characters only switches looks on and off (its import buttons moved to Import); with nothing imported, a
+  line and a button to Import.
+- `Page::kModsInstruments` after Characters: a game's row that folds, a switch per guitar or bass under it
+  (`imported_instruments_off`, `ReadImportedInstruments`); shown once some are imported.
+- Mods > Stage: the imported venues of the Mods folder's packs under "Imported venues", a game's row that folds and a
+  switch per venue (`imported_venues_off`, `ReadImportedVenues`); the rows above scroll with them.
+- Mods > Stage: a **Brightness** row first under each game's venues (2026-12-03, Gustavo: GH Metallica's venues too
+  dark): 80-200 % by 10, 100 = as converted (`kVenueBrightness`, `SourceGameInfo::venue_brightness_cvar`, the game's
+  `imported_venue_brightness_<game>`; the game multiplies the venue's 3D picture by it, not the highway or the HUD).
+  `fold_group` takes rows of the game's own to push first while it is open.
+- Settings rows that fold (`OptionRow::fold`, as Mods > Characters' games): a chevron, a count ("13 of 13 on") and a
+  switch for all, mixed while some are on; A or a click opens or closes it, its switch, Left / Right or X sets all
+  (X there is not the section's reset).
+- Play: an offer to import from the player's other Guitar Hero recomps found with nothing imported, a button at the
+  strip's right to Import, until that section is first opened (`launcher_import_offer_seen`; the update's button
+  first when there is one).
+
+GH5's and Band Hero's **venues** (GHWoRRecomp 2026-12-02, its local_docs/99; Import's Venues tick, ticked at first):
+- `venue_import.cpp` (`ImportVenues`, `ImportWhat::venues`): each venue WoR lacks (GH5 13, Band Hero 10) converted
+  from the player's files into the game's pack, written as GHWoRRecomp's Python converter
+  (`local_docs/evidence/95_gh5_venues`) writes it, byte for byte (all 23 zones, the encores' bank and the
+  definitions checked): the scenes' records re-laid and their materials WoR's (`gh::Gh5MaterialToWor`), the crowd's
+  skins WoR's own copies, the Havok collision stubbed, the zone's scripts with the venue's size as a checksum, the
+  godrays at WoR's scale and its own particle definitions, the globals and scripts it needs that WoR lacks in a QB
+  file of its own (with `<zone>_2D_crowd_models`), the skeletons and particle textures WoR's `global.pak` lacks, its
+  LUT (and the LUTs WoR also has renamed), its lighting snapshots baked into WoR's `.snp`, the encores' sounds in a
+  bank of their own (`files\data\streams\imported_encores_<game>`), `imported_venues_<game>.txt`. About 3 s a game.
+- `venue_recipes.inc`: what the converter decides from the games' executables and debug names (which globals and
+  scripts WoR lacks, a stub, the particle definitions, skeletons and textures to bring, the skins WoR has its own
+  copy of, the LUT, the visualizer), written by GHWoRRecomp's `gen_recipe.py`: names and keys only.
+- `qb_script.{h,cpp}`: GHWoRRecomp's QB compiler (`src/qb_script.*`), its values' codec public (`qb::DecodeValue`,
+  `qb::EncodeData`).
+- Import shows "13 venues" in the game's row; the notice at the end says what came ("Done in 8 s: 21 characters ·
+  13 venues, switched on."); Delete names the whole pack (characters, instruments and venues); a venue in two packs
+  is listed once.
+
+GH Metallica's and GH Van Halen's **venues** (GHWoRRecomp 2026-12-05, its local_docs/99 last section, 102, 104 and
+110; Import's Venues tick for both games):
+- `ImportVenues` takes `SourceGame::kGhm` (10 venues) and `kGhvh` (8), written as GHWoRRecomp's Python converter
+  writes them, byte for byte (all 18 zones, GH Metallica's encore bank and both games' definitions checked; GH5's and
+  Band Hero's unchanged): World Tour's scenes and props in the GH5 layout first (`venue_wt.h`,
+  `venue_wt_models.cpp`), WoR's crowd peds in place of the games' own, the zones' particles and light groups read as
+  in their games (`imported_none`, their own definitions under `<name>_<game>`, WoR's near fade and look for the big
+  additive glows), `saturation=0.6` and `tone_map=none`, GH Metallica's band encore clips in WoR's format with the mic
+  chain's tracks (`venue_wt_anims.cpp`), a venue whose encore changes the stage listed twice (`encore=1`), Tushino's
+  `encore_flag=LS_ENCORE_POST2`, Berlin as `z_ghvh_berlin` (Band Hero's Paris is also `z_paris`).
+- WoR's crowd sounds by the venue's size (Z_Festival's, Z_PunkStage's or Z_Barbarian's `.wav`), left out of a zone
+  that would not fit the game's zone heap (37,046,272 bytes: GHWoRRecomp's heap_zones with its 4 MiB more).
+- The zones' scripts printed with their own game's names too, so every effect only that game names gets its fix.
+
+GH Metallica's and GH Van Halen's **highways** (GHWoRRecomp 2026-12-02, its local_docs/100; Import's Highways tick,
+ticked at first; games with the Highway gallery):
+- `highway_import.cpp` (`ImportHighways`, `ImportWhat::highways` / `highway_folder`): each game's highways
+  (`CAS_Highways_List`: GH Metallica 28, GH Van Halen 21, World Tour's 9 among them in both with the same pixels)
+  decoded from the player's files (`highway_*.pak.xen`, a 512 x 1024 DXT1 texture each) into PNG pictures of the
+  gallery's folder: "GH Metallica - Master Of Puppets.png", "GH Van Halen - Rockets.png", "GH World Tour - Goth.png",
+  named by the game's own texts in the launcher's language (World Tour's by their English names, alike in both
+  games). The pack lists them (`highways.txt`); deleting the pack (Import's Delete, Mods > Packs) and another import
+  take its pictures out of the folder, but those another pack lists. GH5's and Band Hero's only highway is WoR's own
+  (no tick). About 1.4 s, 30 MB for both games.
+- `gh::DecodeTexture` and `gh::EncodePng` (`gh_formats`): the preview's texture decoder moved there from
+  `highway.cpp`, shared with the import.
+- The game's texts (`ReadGameTexts`) read the translated lines too, not only the `\L` names (GH Van Halen's
+  "Cohetes", "Altavoces"); GH5's, Band Hero's, GH Metallica's and GH Van Halen's characters and venues came out the
+  same in English and Spanish.
+- Import shows "28 highways" in the game's row and in the notice at the end; Delete names them.
+
+Songs imported from the player's discs (GHWoRRecomp 2026-12-03, its local_docs/108 section 11; the songs' importer
+itself still to come):
+- Their content folders are `imported-songs-<game>` in the game's `00000002` folder (`kImportedSongsPrefix`,
+  `IsImportedSongsFolder`, `ImportedSongPaks`); the DLC page does not list them.
+- A downloadable package whose every song (`b*_song.pak.xen`) one of them already has is turned off unless the player
+  turned it on (`InstalledDlc::covered`, `LibraryDlc::covered`), with the note "Imported from your disc" (five
+  languages, `dlc_covered_by_import`). A package that shares only some songs stays on: the game resolves the imported
+  folders first (GHWoRRecomp's `Downloads_EnumContent` patch).
+
+## 3.45.1
+
+The Controls page reads Xbox One guitars' tilt through GameInput with the ReXGlue SDK 0.13 too (2026-12-07): that SDK
+keeps GameInput's reader in `src/hid/sdl3` (its feat/sdk-0.13 changes 110 and 114), where `RecompLauncher.cmake` now
+looks first, before the older SDKs' `src/input/sdl`. Without either the page reads those guitars as SDL gives them, as
+before.
+
+## 3.45.0
+
+Builds with the ReXGlue SDK 0.13 too (2026-12-07, The Beatles: Rock Band's move to it): that SDK builds Dear ImGui into
+its rexbase library and SDL3 as a DLL, with no `imgui` target, so `RecompLauncher.cmake` compiles ImGui's sources itself
+when the SDK has no such target, and links SDL3's DLL (beside the game's executable already). Nothing else changes:
+the launcher still writes the settings' names before SDK 0.13, which that SDK reads as aliases (its feat/sdk-0.13
+change 141), so one launcher serves the games on either SDK.
+
+## 3.44.0
+
+Guitar Hero III's layout in a game whose own controller code plays it (2026-12-06, The Beatles: Rock Band and Rock
+Band 2: Harmonix's joypad guitar, frets on LT, LB, RB, RT and A, a fret pressed strums, Overdrive on Back; their
+`src/controller_layout.cpp`):
+- `game::kHasOpenNote` (game_types.h's defaults, true): false hides the "In a song" rows' open note, for a game without
+  open notes. The SDK's binding of it is left as it is.
+- Three optional texts of the game's own (`GameTexts`, game.cpp), read only where the game's game.h declares them
+  (`requires`): `gh3_layout_tip` and `gh3_keyboard_tip`, the help's tips for a controller's and the keyboard's Play
+  style (the launcher's say "Guitar Hero III's own controller code" and name the open note), and `song_star`, the
+  "In a song" row of Star Power (Rock Band's Overdrive, Beatlemania).
+A game that declares none of them is as before: no change needed.
+
+## 3.43.0
+
+Song packages told apart by their songs (2026-12-04, The Beatles: Rock Band: testers whose DLC folder also held the
+other Rock Bands' packages got their songs in the game's list, which did not play, and the game can close at its start
+with the first Rock Band's):
+- `DlcRule::song_origin` (game_types.h): the game reads a package whose `songs\songs.dta` gives a song this
+  `game_origin` (`"beatles"`); the others are turned off as any package the rule leaves out, and the player can turn
+  them on. The DLC folder's scan reads that file of each package (`ReadPackageInfo`, along its blocks: a few KB, at
+  most 16 MB), the extracted packages' check (kInstall) its copy on disk. The header's title ID cannot tell: the
+  community's packages for one game carry its title ID or another one (the dashboard's FFFE07D1).
+- `DlcForeign::kSongsFail`: the page's note for them, "its songs are in the song list but do not play, and some close
+  the game" (`dlc_foreign_songs`, in the five languages).
+- The DLC page names the group of the game's own title ID after the game (`game::kName`), not after its packages'
+  headers: The Beatles: Rock Band's community packages say "Rock Band 3" there, and its group looked like Rock Band 3's
+  packages turned on. Every game: its own group shows its name (its official packages spelled it in several ways).
+- With `song_origin`, a package whose songs the game reads is in the game's own group whatever its header's title ID:
+  The Beatles: Rock Band's community packages carry 454108B1 or the dashboard's FFFE07D1 ("Rock Band 0", a group of
+  its own before).
+A game without `song_origin` (every other game) reads the packages as before: no change needed.
+
+## 3.42.0
+
+The Mods tab's **Characters** section (2026-11-30, GH Warriors of Rock: characters of the player's other Guitar Hero
+games; `game::kCharacterImport`, needs `kHasModPacks`; a game without it needs no change):
+- `character_import.h`: the other game's files from an installed recomp (found through the profile store: its
+  launcher's `assets\`, or a development build's repository), a disc image (`iso.h`) or a game folder (its
+  `default.xex`); GH III's cast converted into the game's formats (`gh_formats`, `gh_models`: GH paks and WoR's
+  archives, skeletons, GH III's skins through the GH5 layout to WoR's) and written as a mod pack of its own,
+  `Mods\imported-<game>` (beside it first, put in place once whole), switched on.
+- `page_characters.cpp`: one list, as the DLC page's (Gustavo, 2026-12-01: the cards above the list left it too
+  little room): a row per source game (found or not, imported looks, Choose…, Import, Delete with its question,
+  the progress and Cancel, and the switch for all its looks, which also switches its pack on when Mods > Packs
+  has it off), folded at first; opened (A), its characters, each with its looks' count and a switch for all of
+  them (X), opened to a switch per look. The looks switched off are `Options::imported_off`, written as
+  `imported_characters_off` (`|` between ids), which the game reads at its start.
+- Play waits for an import still running; closing the launcher cancels it.
+- Sources: GH III (70 looks), GH Metallica (16 looks: its "GZ" skins and "LZSS" skeletons unwrapped, the World
+  Tour-era skin through the GH5 layout) and GH Van Halen (8 looks, the same World Tour-era reader: stream A's first UV
+  set after the colour and the format's fourth word, GH5's SkinShaderEnvMap_Mask_VertexColor list); a title per game
+  over the characters when there are two.
+- A converted skeleton keeps the source game's parent for its accessory bones (Bone_ACC_*): GH Metallica's and
+  GH Van Halen's hair hangs from the head (it hung from the WoR body's pelvis and followed the hips).
+- `hair_cloth`: GH Metallica's and GH Van Halen's looks get moving hair, a WoR cloth file (.clt) made from each one's own skin and
+  skeleton: particles from the vertices on the head's accessory chains every 2.5 cm, pinned on the scalp; edges
+  to their neighbours; a wall box a free particle on the body's surface under it (the hair never goes into the
+  shoulders, chest or back); each hair vertex wrapped on its 3 nearest particles. The skin gets its Control_Hair
+  node and the definitions `cloth`, `cloth_coll_skeleton`, `cloth_coll_bones` (GH Warriors of Rock reads them).
+  No cloth when every particle is on the scalp (nothing would move: GH Van Halen's David Lee Roth 1).
+- Clothes too (`MakeHairCloth`'s `clothes`): the chains hanging from the torso (a pendant, a chain) and from the
+  legs (King Diamond's coat) become the cloth's Control_Torso and Control_Leg pieces when they carry clothes (30
+  vertices at least, a quarter of them at 0.5 or more on the chain; weaker ones are the body's own sway and stay
+  rigid). Pinned where the vertex is mostly on the body, its blend its share on the body, its walls at its own
+  level (clothes do not lie in the body at bind). A mesh moves with one piece; the skin gets a node a piece and the
+  definitions a collision list a piece. The first mesh's third stream leaves room for 4 nodes (King Diamond's 3
+  did not fit before the 4 KB boundary).
+- GH Van Halen's guitars and basses (2026-12-01): the 71 part models of its 9 guitars and 3 basses (its four CAS
+  paks) go into its pack (`WtInstrumentToGh5`: every vertex rigid on Bone_Guitar_Body, the vertex colours kept,
+  WoR's instrument shaders multiply by them; a chrome record's two UV sets; `WtInstrumentTex`: each painted
+  1_5_5_5 diffuse read with alpha 1, as all of WoR's), with `[instrument]` (a part: its array, id, mesh, a body's
+  parts, a bridge's string placement) and `[instrument_preset]` (a whole instrument) definitions, and its looks
+  play the Red Frankenstrat and the Blue Bass (`guitar=` / `bass=`); the Characters page reads only the `[character]` blocks as looks. Its 28 songs with a band as `[song]` blocks (title and artist keys, the members,
+  Eddie's guitar in each: `kGhvhSongs`), read by the game's auto-assignment of characters to their songs; each
+  GH Metallica and GH Van Halen look says which band it belongs to (`look=` 1, 2 or zombie: the game's own, its
+  alternate, its zombie band), so the game can give a song the band in another look. Under GH Van Halen's row, a row
+  of values "Band in its songs" (`SourceGameInfo::band_cvar`, `imported_band_look_ghvh`): Off, the players' own
+  characters (the default), Normal or Young (its alternate band), as Settings' rows (A, then left and right; the
+  arrows with the mouse; `ui::ArrowButton`, moved from page_settings.cpp), in the five languages, with a paragraph
+  in the help (Y). The tables of parts and presets
+  (`kGhvhParts`, `kGhvhPresets`) are names and numbers of the game's own scripts; the models come from the
+  player's copy.
+- `thirdparty/stb/stb_image_write.h` (v1.16) for its deflate compressor. Texts in the five languages.
+
+## 3.41.0
+
+The keyboard as the singer's controller (2026-11-29, Rock Band 2, Gustavo: with Vocals chosen, no guitar's frets,
+strum and effects, "en voz solo necesitas un micrófono y control"; then the best layouts to emulate an Xbox 360
+controller, "la actual está algo confusa"):
+- While the keyboard's Instrument is Vocals (`game::kHasMicrophones`), the Keyboard page shows an Xbox 360
+  controller's controls in their groups (movement, camera, buttons, D-pad), as for a game without functions of its
+  own, and the key notices name them so (`BindName`); the "strum when a fret is pressed" switch is the guitar's only.
+- Its keys are its own (`Options::pad_binds`, `launcher_pad_keybind_*`), written as `keybind_*` while the keyboard
+  sings, the guitar's kept as `launcher_guitar_keybind_*` (as the drums' since 3.19.1): the guitar's and the drums'
+  keys do not change. Before 3.41 the keyboard sang with the guitar's keys; those stay the guitar's.
+- A Layout row (`kPadLayouts`, settings.cpp) fills them: Recommended (Gustavo's after trying the others: WASD or the
+  arrows for the D-pad and WASD the left stick, Enter = A, Backspace = B, X / Z = X / Y, Q / E = LB / RB, 1 / 3 the
+  triggers, Escape = Start, Tab = Back, no right stick),
+  Windows menus (arrows = D-pad, Enter = A, Escape = B, Space = Start, Tab = Back, PageUp / PageDown = LB / RB), PCSX2's
+  WASD + IJKL, RetroArch's arrows + Z/X, and Xenia's (the SDK's defaults); the first is the default and Reset applies
+  it; keys changed by hand read as the player's own. Researched from the emulators' keyboard defaults and Windows'
+  conventions (Rock Band 2's `local_docs/evidence/31`); a help tip describes them.
+- Escape can be assigned like any other key (Gustavo: "quiero que me dejes asignar ESC"), in every key set: it no
+  longer cancels an assignment, which ends by itself after 6 seconds without a key (`App::kListenTimeout`) or with B on
+  a controller; the Esc tip says so.
+Guitar and drums as before; a game without microphones unchanged.
+
+## 3.40.0
+
+Saved games read as downloadable content (2026-11-28, Rock Band 2: the songs exported from the first Rock Band, each a
+saved game of its title, 45410829, with its `songs` folder at the root; Gustavo's 55 of them were passed by):
+- `game::kDlcSavedGames` (game_types.h's `DlcSavedGames`: title IDs and a root folder): the DLC folder's scan (kFolder)
+  takes those saved-game packages (content type 1) besides the downloadable content, groups them by their game as the
+  others and writes them to `content_packages.txt`, which the SDK lists as downloadable content from its change 129.
+  Another save of the same game without the folder (Rock Band's `netcache`, the music store's data) is left out.
+- The scan reads the folders at a package's root too (`PackageInfo::root_folders`); `root_files` stays files only.
+A game without `kDlcSavedGames` (every other game) passes the folder's saved games by, as before: no change needed.
+
 ## 3.39.0
 
 The Mods tab's highway preview without the player's pictures (2026-11-27, GH Metallica: Gustavo wanted the preview, not

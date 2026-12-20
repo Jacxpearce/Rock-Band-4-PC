@@ -34,6 +34,7 @@
 #include "controllers.h"
 #include "launcher_log.h"
 #include "pages.h"
+#include "ui/board.h"
 
 namespace launcher {
 
@@ -52,10 +53,12 @@ constexpr uint64_t Bit(int input) { return uint64_t(1) << input; }
 constexpr int kInputStickFirst = 36;
 constexpr int kInputStickLast = 43;
 
-constexpr int kControls = 15;
-enum Control : int { kA, kB, kX, kY, kLB, kRB, kLT, kRT, kLS, kRS, kStart, kBack, kGuide, kDpUp, kDpDown };
-constexpr const char* kControlNames[kControls] = {"a",  "b",  "x",     "y",    "lb",    "rb",   "lt",    "rt",
-                                                  "ls", "rs", "start", "back", "guide", "dpup", "dpdown"};
+// The D-pad's four directions too (GHWoRRecomp issue #19, the SDK's gamepad_remap): a Wii guitar through a raphnet
+// adapter strums on buttons its mapping may not put on the D-pad.
+constexpr int kControls = 17;
+enum Control : int { kA, kB, kX, kY, kLB, kRB, kLT, kRT, kLS, kRS, kStart, kBack, kGuide, kDUp, kDDown, kDLeft, kDRight };
+constexpr const char* kControlNames[kControls] = {"a",  "b",  "x",     "y",    "lb",    "rb",   "lt",     "rt",    "ls",
+                                                  "rs", "start", "back", "guide", "dpup", "dpdown", "dpleft", "dpright"};
 
 struct InputName {
   const char* name;
@@ -120,6 +123,8 @@ constexpr Sources kDefaultSources = {
     Bit(SDL_GAMEPAD_BUTTON_GUIDE) | Bit(SDL_GAMEPAD_BUTTON_MISC1) | Bit(SDL_GAMEPAD_BUTTON_TOUCHPAD),
     Bit(SDL_GAMEPAD_BUTTON_DPAD_UP),
     Bit(SDL_GAMEPAD_BUTTON_DPAD_DOWN),
+    Bit(SDL_GAMEPAD_BUTTON_DPAD_LEFT),
+    Bit(SDL_GAMEPAD_BUTTON_DPAD_RIGHT),
 };
 
 std::string_view Trim(std::string_view s) {
@@ -315,15 +320,34 @@ int PrimaryInput(uint64_t sources) {
 // --- gamepad_song_binds (recomp change 113), as the SDK reads it ---
 
 // The controls of Guitar Hero III's layout in a song, as the SDK names them, and the sticks pushed as two more inputs.
-constexpr int kSongActions = 8;
-constexpr const char* kSongActionNames[kSongActions] = {"green", "red",    "yellow", "blue",
-                                                        "orange", "open", "star",   "whammy"};
+// GXNova: and strummed as a guitar (strum up and down, the tilt), and a drum kit's kick (the SDK's
+// gamepad_strum_song_binds and gamepad_drum_song_binds use the same names). Guitar Hero III's layout has the first eight.
+constexpr int kSongActions = 12;
+constexpr int kGh3SongActions = 8;
+constexpr const char* kSongActionNames[kSongActions] = {"green", "red",  "yellow", "blue",     "orange",     "open",
+                                                        "star",  "whammy", "strum_up", "strum_down", "tilt", "kick"};
+constexpr int kSongStrumUp = 8;
+constexpr int kSongStrumDown = 9;
+constexpr int kSongTilt = 10;
+constexpr int kSongKick = 11;
+// Which buttons for songs: Guitar Hero III's layout, strummed as a guitar, a drum kit's.
+enum SongSet { kSetGh3, kSetStrum, kSetDrums };
 constexpr int kInputLeftStick = 34;
 constexpr int kInputRightStick = 35;
+constexpr int kSongOpen = 5;
+constexpr int kSongStar = 6;
 constexpr int kSongWhammy = 7;
 // Each control's two chips (an input's token each, "" for none); Guitar Hero III's own, the SDK's defaults.
 using SongTokens = std::array<std::array<std::string, 2>, kSongActions>;
-SongTokens DefaultSongTokens() {
+SongTokens DefaultSongTokens(SongSet set = kSetGh3) {
+  if (set == kSetStrum) {
+    return {{{"south", ""}, {"east", ""}, {"north", ""}, {"west", ""}, {"lb", ""}, {"", ""},
+             {"back", ""}, {"rstick", ""}, {"dpup", ""}, {"dpdown", ""}, {"", ""}, {"", ""}}};
+  }
+  if (set == kSetDrums) {
+    return {{{"south", ""}, {"east", ""}, {"north", ""}, {"west", ""}, {"rb", ""}, {"", ""},
+             {"back", ""}, {"", ""}, {"", ""}, {"", ""}, {"", ""}, {"lb", ""}}};
+  }
   return {{{"lt", ""},
            {"lb", ""},
            {"rb", ""},
@@ -331,10 +355,15 @@ SongTokens DefaultSongTokens() {
            {"south", ""},
            {"east", ""},
            {"back", "dpad"},
-           {"lstick", "rstick"}}};
+           {"lstick", "rstick"},
+           {"", ""},
+           {"", ""},
+           {"", ""},
+           {"", ""}}};
 }
 // The rows' swatches: the frets' colors (the game's), the open note's purple; none for Star Power and the bar.
-constexpr uint32_t kSongColors[kSongActions] = {0x3FAE5F, 0xD9443A, 0xE8C547, 0x3E82D6, 0xEB8A35, 0x9B6BD6, 0, 0};
+constexpr uint32_t kSongColors[kSongActions] = {0x3FAE5F, 0xD9443A, 0xE8C547, 0x3E82D6, 0xEB8A35, 0x9B6BD6,
+                                                0,        0,        0,        0,        0,        0};
 
 // The inputs a token is: a button or a trigger (gamepad_remap's names), the D-pad's four directions, a stick.
 uint64_t TokenBits(std::string_view token) {
@@ -352,8 +381,8 @@ uint64_t TokenBits(std::string_view token) {
 }
 
 // gamepad_song_binds' section of the controller `key` over Guitar Hero III's own: each control's first two inputs.
-SongTokens SongTokensOf(std::string_view text, std::string_view key) {
-  SongTokens tokens = DefaultSongTokens();
+SongTokens SongTokensOf(std::string_view text, std::string_view key, SongSet set = kSetGh3) {
+  SongTokens tokens = DefaultSongTokens(set);
   ForEachPiece(text, ';', [&](std::string_view section) {
     if (!IsSectionOf(section, key)) return;
     ForEachPiece(section.substr(section.rfind(':') + 1), ',', [&](std::string_view entry) {
@@ -376,8 +405,9 @@ SongTokens SongTokensOf(std::string_view text, std::string_view key) {
 
 // gamepad_song_binds with the controller `key`'s section replaced by one holding what `tokens` changes from Guitar
 // Hero III's own; none when nothing does.
-std::string WithSongTokens(std::string_view text, std::string_view key, const SongTokens& tokens) {
-  const SongTokens defaults = DefaultSongTokens();
+std::string WithSongTokens(std::string_view text, std::string_view key, const SongTokens& tokens,
+                           SongSet set = kSetGh3) {
+  const SongTokens defaults = DefaultSongTokens(set);
   std::string entries;
   for (int a = 0; a < kSongActions; ++a) {
     const auto& chips = tokens[size_t(a)];
@@ -410,7 +440,7 @@ bool Gh3StyleOf(std::string_view text, std::string_view key, bool all) {
     if (equals == std::string_view::npos || !EqualsCI(Trim(entry.substr(0, equals)), key)) return;
     std::string_view value = Trim(entry.substr(equals + 1));
     if (EqualsCI(value, "gh3")) gh3 = true;
-    if (EqualsCI(value, "guitar")) gh3 = false;
+    if (EqualsCI(value, "guitar") || EqualsCI(value, "strum")) gh3 = false;
   });
   return gh3;
 }
@@ -611,9 +641,13 @@ int ControlOf(int bind) {
     case Bind::kBack:
       return kBack;
     case Bind::kDpadUp:
-      return kDpUp;
+      return kDUp;
     case Bind::kDpadDown:
-      return kDpDown;
+      return kDDown;
+    case Bind::kDpadLeft:
+      return kDLeft;
+    case Bind::kDpadRight:
+      return kDRight;
     default:
       return -1;
   }
@@ -784,7 +818,7 @@ bool App::OnPadCapture(const SDL_Event& event) {
       }
       // A stick, for a control in a song or the strum (D-pad up or down): at rest as the wait began, then pushed most of
       // the way. The strum's keeps the D-pad (AssignPad).
-      if (song_listen_ < 0 && (pad_listen_ == kDpUp || pad_listen_ == kDpDown) && event.gaxis.which == pad_listen_id_) {
+      if (song_listen_ < 0 && (pad_listen_ == kDUp || pad_listen_ == kDDown) && event.gaxis.which == pad_listen_id_) {
         const int which = event.gaxis.axis == SDL_GAMEPAD_AXIS_LEFTX || event.gaxis.axis == SDL_GAMEPAD_AXIS_LEFTY ? 0
                           : event.gaxis.axis == SDL_GAMEPAD_AXIS_RIGHTX || event.gaxis.axis == SDL_GAMEPAD_AXIS_RIGHTY
                               ? 1
@@ -823,6 +857,36 @@ bool App::OnPadCapture(const SDL_Event& event) {
   }
 }
 
+void App::StartPadListen(SDL_JoystickID id, int control) {
+  StopListening();
+  pad_listen_ = control;
+  pad_listen_id_ = id;
+  listen_started_ = std::chrono::steady_clock::now();
+  SDL_Gamepad* gamepad = SDL_GetGamepadFromID(id);
+  pad_trigger_free_ = {gamepad && SDL_GetGamepadAxis(gamepad, SDL_GAMEPAD_AXIS_LEFT_TRIGGER) < kTriggerFree,
+                       gamepad && SDL_GetGamepadAxis(gamepad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) < kTriggerFree};
+  // The sticks at rest, for the strum's (D-pad up and down) on a stick.
+  auto axis = [gamepad](SDL_GamepadAxis which) { return gamepad ? std::abs(int(SDL_GetGamepadAxis(gamepad, which))) : 0; };
+  song_stick_free_ = {axis(SDL_GAMEPAD_AXIS_LEFTX) < kTriggerFree * 2 && axis(SDL_GAMEPAD_AXIS_LEFTY) < kTriggerFree * 2,
+                      axis(SDL_GAMEPAD_AXIS_RIGHTX) < kTriggerFree * 2 && axis(SDL_GAMEPAD_AXIS_RIGHTY) < kTriggerFree * 2};
+}
+
+void App::StartSongListen(SDL_JoystickID id, int action, int slot, int set) {
+  StopListening();
+  song_listen_set_ = set;
+  song_listen_ = action;
+  song_listen_slot_ = slot;
+  pad_listen_id_ = id;
+  listen_started_ = std::chrono::steady_clock::now();
+  SDL_Gamepad* gamepad = SDL_GetGamepadFromID(id);
+  auto axis = [gamepad](SDL_GamepadAxis which) { return gamepad ? int(SDL_GetGamepadAxis(gamepad, which)) : 0; };
+  pad_trigger_free_ = {axis(SDL_GAMEPAD_AXIS_LEFT_TRIGGER) < kTriggerFree, axis(SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) < kTriggerFree};
+  song_stick_free_ = {std::abs(axis(SDL_GAMEPAD_AXIS_LEFTX)) < kTriggerFree * 2 &&
+                          std::abs(axis(SDL_GAMEPAD_AXIS_LEFTY)) < kTriggerFree * 2,
+                      std::abs(axis(SDL_GAMEPAD_AXIS_RIGHTX)) < kTriggerFree * 2 &&
+                          std::abs(axis(SDL_GAMEPAD_AXIS_RIGHTY)) < kTriggerFree * 2};
+}
+
 // The input pressed for the control being assigned. A button another control had moves over to it: the two
 // swap, so every control stays on some button.
 void App::AssignPad(int input) {
@@ -840,7 +904,7 @@ void App::AssignPad(int input) {
     }
     sources[size_t(control)] = Bit(input);
     // The strum on a stick keeps its D-pad direction.
-    if ((control == kDpUp || control == kDpDown) && input >= kInputStickFirst && input <= kInputStickLast) {
+    if ((control == kDUp || control == kDDown) && input >= kInputStickFirst && input <= kInputStickLast) {
       sources[size_t(control)] |= kDefaultSources[size_t(control)];
     }
     // A control back on its usual button gets all its usual inputs again (A's Elite paddle with South).
@@ -859,9 +923,16 @@ void App::AssignPad(int input) {
 
 // The input given to the control of the song being assigned. It leaves any other chip it was on, so that one input
 // never plays two controls (the D-pad's chip goes when one of its directions is taken).
+std::string& App::SongBindsText(int set) {
+  return set == kSetStrum ? settings_.o.strum_song_binds : set == kSetDrums ? settings_.o.drum_song_binds
+                                                                            : settings_.o.song_binds;
+}
+
 void App::AssignSong(const std::string& token) {
   const std::string key = PadKey(pad_listen_id_);
-  SongTokens tokens = SongTokensOf(settings_.o.song_binds, key);
+  const SongSet set = SongSet(song_listen_set_);
+  std::string& text = SongBindsText(set);
+  SongTokens tokens = SongTokensOf(text, key, set);
   const int action = song_listen_;
   const int slot = song_listen_slot_;
   if (tokens[size_t(action)][size_t(slot)] != token) {
@@ -874,11 +945,30 @@ void App::AssignSong(const std::string& token) {
       }
     }
     tokens[size_t(action)][size_t(slot)] = token;
-    settings_.o.song_binds = WithSongTokens(settings_.o.song_binds, key, tokens);
+    text = WithSongTokens(text, key, tokens, set);
     Changed();
   }
   StopListening();
   pad_release_wait_ = true;
+}
+
+// Texts of the game's own about Guitar Hero III's layout (launcher 3.44), which only some games' GameTexts declare: a game
+// whose controller code is not Guitar Hero III's says so in its own words (Rock Band's joypad guitar, its Overdrive's
+// name). Null where its game.h has none: the launcher's own (texts.cpp).
+template <typename T>
+const char* OwnGh3LayoutTip(const T& own) {
+  if constexpr (requires { own.gh3_layout_tip; }) return own.gh3_layout_tip;
+  return nullptr;
+}
+template <typename T>
+const char* OwnGh3KeyboardTip(const T& own) {
+  if constexpr (requires { own.gh3_keyboard_tip; }) return own.gh3_keyboard_tip;
+  return nullptr;
+}
+template <typename T>
+const char* OwnSongStar(const T& own) {
+  if constexpr (requires { own.song_star; }) return own.song_star;
+  return nullptr;
 }
 
 float App::SongRows(ImVec2 origin, float width, SDL_JoystickID id, SDL_GamepadType type) {
@@ -886,7 +976,9 @@ float App::SongRows(ImVec2 origin, float width, SDL_JoystickID id, SDL_GamepadTy
   SongTokens tokens = SongTokensOf(settings_.o.song_binds, key);
   float y = origin.y;
   constexpr float kSlot = 128.0f;
-  for (int a = 0; a < kSongActions; ++a) {
+  const char* own_star = OwnSongStar(game::GameTextsFor(language_));
+  for (int a = 0; a < kGh3SongActions; ++a) {
+    if (a == kSongOpen && !game::kHasOpenNote) continue;  // a game without open notes
     ImRect r(ImVec2(origin.x, y), ImVec2(origin.x + width, y + Px(kMappingRow)));
     ImRect slots[2];
     slots[1] = MappingChipRect(r, kSlot);
@@ -898,7 +990,8 @@ float App::SongRows(ImVec2 origin, float width, SDL_JoystickID id, SDL_GamepadTy
       focused = focused || RowFocused(ImGui::GetID("##song"));
       ImGui::PopID();
     }
-    MappingRow(r, kSongColors[a] ? Hex(kSongColors[a]) : 0, t_.song_actions[a], slots[0].Min.x - Px(16.0f),
+    const char* name = a == kSongStar && own_star ? own_star : t_.song_actions[a];
+    MappingRow(r, kSongColors[a] ? Hex(kSongColors[a]) : 0, name, slots[0].Min.x - Px(16.0f),
                song_listen_ == a, focused);
     std::array<ImGuiID, 2> chips{};
     for (int slot = 0; slot < 2; ++slot) {
@@ -925,19 +1018,7 @@ float App::SongRows(ImVec2 origin, float width, SDL_JoystickID id, SDL_GamepadTy
       if (state.pressed) {
         const bool again = listening;
         StopListening();
-        if (!again) {
-          song_listen_ = a;
-          song_listen_slot_ = slot;
-          pad_listen_id_ = id;
-          SDL_Gamepad* gamepad = SDL_GetGamepadFromID(id);
-          auto axis = [gamepad](SDL_GamepadAxis which) { return gamepad ? int(SDL_GetGamepadAxis(gamepad, which)) : 0; };
-          pad_trigger_free_ = {axis(SDL_GAMEPAD_AXIS_LEFT_TRIGGER) < kTriggerFree,
-                               axis(SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) < kTriggerFree};
-          song_stick_free_ = {std::abs(axis(SDL_GAMEPAD_AXIS_LEFTX)) < kTriggerFree * 2 &&
-                                  std::abs(axis(SDL_GAMEPAD_AXIS_LEFTY)) < kTriggerFree * 2,
-                              std::abs(axis(SDL_GAMEPAD_AXIS_RIGHTX)) < kTriggerFree * 2 &&
-                                  std::abs(axis(SDL_GAMEPAD_AXIS_RIGHTY)) < kTriggerFree * 2};
-        }
+        if (!again) StartSongListen(id, a, slot);
       } else if (!listening && !token.empty() && !pad_release_wait_ && ClearPressed(state)) {
         // Cleared: nothing on this chip.
         tokens[size_t(a)][size_t(slot)].clear();
@@ -1013,7 +1094,7 @@ float App::PadRows(ImVec2 origin, float width, SDL_JoystickID id, SDL_GamepadTyp
                     {t_.play_style_controller, t_.play_style_guitar}, gh3 ? 0 : 1) >= 0) {
       const bool now_gh3 = !gh3;
       settings_.o.guitar_layouts = WithWhammyEntry(settings_.o.guitar_layouts, key,
-                                                   now_gh3 == settings_.o.gh3_pad ? "" : now_gh3 ? "gh3" : "guitar");
+                                                   now_gh3 == settings_.o.gh3_pad ? "" : now_gh3 ? "gh3" : "strum");
       Changed();
     }
     y += Px(kMappingRow);
@@ -1090,17 +1171,7 @@ float App::PadRows(ImVec2 origin, float width, SDL_JoystickID id, SDL_GamepadTyp
     }
     if (state.pressed) {
       StopListening();
-      if (!listening) {
-        pad_listen_ = row.control;
-        pad_listen_id_ = id;
-        SDL_Gamepad* gamepad = SDL_GetGamepadFromID(id);
-        pad_trigger_free_ = {gamepad && SDL_GetGamepadAxis(gamepad, SDL_GAMEPAD_AXIS_LEFT_TRIGGER) < kTriggerFree,
-                             gamepad && SDL_GetGamepadAxis(gamepad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) < kTriggerFree};
-        // The sticks at rest, for the strum's (D-pad up and down) on a stick.
-        auto axis = [gamepad](SDL_GamepadAxis which) { return gamepad ? std::abs(int(SDL_GetGamepadAxis(gamepad, which))) : 0; };
-        song_stick_free_ = {axis(SDL_GAMEPAD_AXIS_LEFTX) < kTriggerFree * 2 && axis(SDL_GAMEPAD_AXIS_LEFTY) < kTriggerFree * 2,
-                            axis(SDL_GAMEPAD_AXIS_RIGHTX) < kTriggerFree * 2 && axis(SDL_GAMEPAD_AXIS_RIGHTY) < kTriggerFree * 2};
-      }
+      if (!listening) StartPadListen(id, row.control);
     } else if (row.control >= 0 && !listening && input >= 0 && !pad_release_wait_ && ClearPressed(state)) {
       // Cleared: no button presses it.
       sources[size_t(row.control)] = 0;
@@ -1113,7 +1184,7 @@ float App::PadRows(ImVec2 origin, float width, SDL_JoystickID id, SDL_GamepadTyp
   return y - origin.y;
 }
 
-float App::AxisRow(ImVec2 origin, float width, SDL_JoystickID id, SDL_JoystickType kind, bool tilt) {
+App::AxisState App::UpdateAxis(SDL_JoystickID id, SDL_JoystickType kind, bool tilt) {
   using Clock = std::chrono::steady_clock;
   using namespace std::chrono_literals;
   const Clock::time_point now = Clock::now();
@@ -1140,6 +1211,8 @@ float App::AxisRow(ImVec2 origin, float width, SDL_JoystickID id, SDL_JoystickTy
   if (xbox_one_guitar) {
     axes[size_t(kGipTiltSource)] = std::max(0, XboxOneGuitarTilt(id));
   }
+  // A PS4 or PS5 Rock Band guitar's tilt is the accelerometer's X (its pickup selector is the right stick's Y).
+  const bool ps_guitar = tilt && IsPlayStationRockBandGuitar(id);
 
   // The assignment: pushed all the way or tilted and held, then let go. Where each source has stayed, and since when.
   WhammyCalibration& cal = whammy_cal_;
@@ -1165,7 +1238,10 @@ float App::AxisRow(ImVec2 origin, float width, SDL_JoystickID id, SDL_JoystickTy
     if (cal.step == WhammyCalibration::kHold) {
       // All the way: a source far enough from where it began, still for 0.8 s. The axis the game reads first, then the
       // others, then the accelerometer: a guitar's other axes may move with it.
-      const size_t usual = xbox_one_guitar ? size_t(kGipTiltSource) : tilt ? SDL_GAMEPAD_AXIS_RIGHTY : SDL_GAMEPAD_AXIS_RIGHTX;
+      const size_t usual = xbox_one_guitar ? size_t(kGipTiltSource)
+                           : ps_guitar     ? size_t(kAccelSource)
+                           : tilt          ? SDL_GAMEPAD_AXIS_RIGHTY
+                                           : SDL_GAMEPAD_AXIS_RIGHTX;
       double best = 0.0;
       for (size_t a = 0; a < axes.size(); ++a) {
         double moved = std::abs(cal.still[a] - cal.start[a]) / AxisSpan(int(a));
@@ -1217,6 +1293,9 @@ float App::AxisRow(ImVec2 origin, float width, SDL_JoystickID id, SDL_JoystickTy
   if (!assigned && xbox_one_guitar) {
     entry = {kGipTiltSource, kXboxOneGuitarTiltRest, kXboxOneGuitarTiltFull};
   }
+  if (!assigned && ps_guitar) {
+    entry = {kAccelSource, kPsGuitarTiltRest, kPsGuitarTiltFull};
+  }
   double position = 0.0;
   if (entry.axis >= 0) {
     position = double(axes[size_t(entry.axis)] - entry.rest) / double(entry.full - entry.rest);
@@ -1241,7 +1320,48 @@ float App::AxisRow(ImVec2 origin, float width, SDL_JoystickID id, SDL_JoystickTy
       position = std::max(0, std::abs(x) - 3277) / double(32767 - 3277);
     }
   }
+  AxisState state;
+  state.position = float(position);
+  state.assigned = assigned;
+  state.axis = entry.axis;
+  if (entry.axis >= 0) state.axis_label = AxisLabel(entry.axis);
+  state.calibrating = mine && WhammyCalibrating();
+  state.holding = state.calibrating && cal.step == WhammyCalibration::kHold;
+  state.failed = mine && cal.step == WhammyCalibration::kFailed;
+  state.done = mine && cal.step == WhammyCalibration::kDone;
+  if (state.calibrating) {
+    state.seconds_left = std::max(0.0f, 10.0f - std::chrono::duration<float>(now - cal.since).count());
+  }
+  state.axes = axes;
+  return state;
+}
 
+void App::StartCalibration(SDL_JoystickID id, bool tilt, const AxisState& state) {
+  const auto now = std::chrono::steady_clock::now();
+  StopListening();
+  WhammyCalibration& cal = whammy_cal_;
+  cal = WhammyCalibration{};
+  cal.step = WhammyCalibration::kHold;
+  cal.id = id;
+  cal.tilt = tilt;
+  cal.since = now;
+  cal.start = state.axes;
+  cal.still = state.axes;
+  cal.still_since.fill(now);
+}
+
+void App::ClearCalibration(SDL_JoystickID id, bool tilt) {
+  std::string& assignments = tilt ? settings_.o.tilt_calibration : settings_.o.whammy_calibration;
+  assignments = WithWhammyEntry(assignments, PadKey(id), "");
+  Changed();
+}
+
+float App::AxisRow(ImVec2 origin, float width, SDL_JoystickID id, SDL_JoystickType kind, bool tilt) {
+  const AxisState axis = UpdateAxis(id, kind, tilt);
+  const WhammyCalibration& cal = whammy_cal_;
+  const bool mine = cal.id == id && cal.tilt == tilt && cal.step != WhammyCalibration::kOff;
+  const bool assigned = axis.assigned;
+  const double position = axis.position;
   // The row: what it is (or the step), its position (the mockup's ".mt", live: the accent), the assignment's chip.
   ImRect r(origin, ImVec2(origin.x + width, origin.y + Px(kMappingRow)));
   ImRect chip = MappingChipRect(r);
@@ -1254,7 +1374,7 @@ float App::AxisRow(ImVec2 origin, float width, SDL_JoystickID id, SDL_JoystickTy
                       : mine && cal.step == WhammyCalibration::kFailed
                           ? t_.whammy_failed
                           : std::string(tilt ? t_.tilt_name : t_.whammy_bar) + " \xC2\xB7 " +
-                                (assigned ? std::string(t_.whammy_calibrated) + " (" + AxisLabel(entry.axis) + ")"
+                                (assigned ? std::string(t_.whammy_calibrated) + " (" + axis.axis_label + ")"
                                           : std::string(t_.whammy_automatic));
   ImGui::PushID(tilt ? "tilt" : "whammy");
   MappingRow(r, 0, label, meter.Min.x - Px(16.0f), active, RowFocused(ImGui::GetID("##chip")));
@@ -1270,19 +1390,10 @@ float App::AxisRow(ImVec2 origin, float width, SDL_JoystickID id, SDL_JoystickTy
   const bool asked = pending_calibration_id_ == id && pending_calibration_tilt_ == tilt;
   if (asked) pending_calibration_id_ = 0;
   if ((state.pressed || asked) && !active) {
-    StopListening();
-    cal = WhammyCalibration{};
-    cal.step = WhammyCalibration::kHold;
-    cal.id = id;
-    cal.tilt = tilt;
-    cal.since = now;
-    cal.start = axes;
-    cal.still = axes;
-    cal.still_since.fill(now);
+    StartCalibration(id, tilt, axis);
   } else if (!active && assigned && ClearPressed(state)) {
     // Cleared: the SDK's own judgment again.
-    assignments = WithWhammyEntry(assignments, key, "");
-    Changed();
+    ClearCalibration(id, tilt);
   }
   return Px(kMappingRow);
 }
@@ -1325,6 +1436,11 @@ int ValueIndex(int choice, std::string_view value) {
 
 void App::ControlsPage(const ImRect& rect) {
   Options& o = settings_.o;
+  ImGuiContext& g = *GImGui;
+  // A controller's button not pressed in time: the assignment ends unchanged (GXNova's design: 6 s).
+  if ((pad_listen_ >= 0 || song_listen_ >= 0) && std::chrono::steady_clock::now() - listen_started_ > kListenTimeout) {
+    StopListening();
+  }
   std::vector<Pad> pads = ConnectedPads();
   const game::GameTexts& own = game::GameTextsFor(language_);
   auto name_of = [&](const Pad& p) { return p.name.empty() ? std::string(TypeName(p.type, t_)) : p.name; };
@@ -1692,6 +1808,571 @@ void App::ControlsPage(const ImRect& rect) {
   page_focus_ = first_item;
   // A selector's open list (the glyphs, the microphone's rows), over the page.
   ChoiceList();
+
+}
+
+// --- GXNova's Controls (page_controls_board.cpp draws them) ---
+
+namespace {
+
+// A word with its first letter in capitals ("automática" -> "Automática"; ASCII only).
+std::string Capital(std::string text) {
+  if (!text.empty() && text[0] >= 'a' && text[0] <= 'z') text[0] = char(text[0] - 'a' + 'A');
+  return text;
+}
+
+// A game group's title without its instrument ("Guitar · Frets" -> "Frets").
+std::string GroupWord(const char* title) {
+  std::string_view s = title ? title : "";
+  size_t dot = s.rfind("\xC2\xB7 ");
+  return std::string(dot == std::string_view::npos ? s : s.substr(dot + 3));
+}
+
+std::string Format(const char* format, const std::string& value) {
+  char text[512];
+  std::snprintf(text, sizeof(text), format, value.c_str());
+  return text;
+}
+
+ControlSlot SlotOf(const Label& label) {
+  ControlSlot slot;
+  slot.text = label.text;
+  slot.icon = label.icon;
+  slot.color = label.color == col::kText ? 0 : label.color;
+  if (slot.text == "\xE2\x80\x94") slot.text.clear();  // no button
+  return slot;
+}
+
+}  // namespace
+
+std::vector<ControlDevice> App::ControlDevices() {
+  std::vector<Pad> pads = ConnectedPads();
+  // The chosen one: the controller picked while it stays connected, else the first guitar, drum kit or other
+  // controller; the keyboard when it was picked or when no controller is connected; the microphone when picked.
+  auto chosen = std::find_if(pads.begin(), pads.end(), [&](const Pad& p) { return p.id == selected_device_; });
+  if (chosen == pads.end()) {
+    auto rank = [](const Pad& p) {
+      return p.kind == SDL_JOYSTICK_TYPE_GUITAR ? 0 : p.kind == SDL_JOYSTICK_TYPE_DRUM_KIT ? 1 : 2;
+    };
+    chosen = std::min_element(pads.begin(), pads.end(), [&](const Pad& a, const Pad& b) { return rank(a) < rank(b); });
+  }
+  const bool microphone = game::kHasMicrophones && microphone_selected_;
+  const Pad* pad = microphone || keyboard_selected_ || pads.empty() ? nullptr : &*chosen;
+  std::vector<ControlDevice> devices;
+  for (const Pad& p : pads) {
+    ControlDevice d;
+    d.kind = ControlDevice::Kind::kPad;
+    d.id = p.id;
+    d.joystick = p.kind;
+    d.type = p.type;
+    d.name = p.name.empty() ? std::string(TypeName(p.type, t_)) : p.name;
+    d.icon = LookOf(p.kind, false).icon;
+    d.dot = col::kSuccess;
+    const std::string key = PadKey(p.id);
+    // What it plays: a controller playing guitar says its style, or that it sings or plays drums.
+    if (p.kind == SDL_JOYSTICK_TYPE_GAMEPAD && game::kHasMicrophones && Sings(key)) {
+      const game::GameTexts& own = game::GameTextsFor(language_);
+      d.status = own.part_vocals ? own.part_vocals : t_.part_vocals;
+    } else if (p.kind == SDL_JOYSTICK_TYPE_GAMEPAD && game::kHasDrums && PlaysDrums(key)) {
+      d.status = t_.part_drums;
+    } else if (p.kind == SDL_JOYSTICK_TYPE_GAMEPAD) {
+      d.status = t_.plays_guitar;
+    } else {
+      d.status = t_.device_connected;
+    }
+    if (whammy_cal_.id == p.id && WhammyCalibrating()) {
+      d.status = whammy_cal_.tilt ? t_.calibrating_tilt : t_.calibrating_whammy;
+      d.dot = col::kAccent;
+    }
+    d.chosen = pad == &p;
+    devices.push_back(std::move(d));
+  }
+  {
+    ControlDevice d;
+    d.kind = ControlDevice::Kind::kKeyboard;
+    d.name = t_.device_keyboard;
+    d.icon = Icon::kKeyboard;
+    d.status = settings_.o.mnk ? t_.keyboard_status_on : t_.keyboard_status_off;
+    d.dot = settings_.o.mnk ? col::kSuccess : 0;
+    d.chosen = !pad && !microphone;
+    devices.push_back(std::move(d));
+  }
+  if (game::kHasMicrophones) {
+    ControlDevice d;
+    d.kind = ControlDevice::Kind::kMicrophone;
+    d.name = t_.device_microphone;
+    d.icon = Icon::kMicrophone;
+    ImU32 dot = 0;
+    d.status = MicStatus(&dot);
+    d.dot = settings_.o.microphones[0].empty() ? 0 : dot;
+    d.chosen = microphone;
+    devices.push_back(std::move(d));
+  }
+  // While Microsoft GameInput is missing: Xbox One guitars, which need it (chosen: its installer).
+  const GameInputState gameinput = GameInputStatus();
+  if ((gameinput == GameInputState::kMissing && GameInputInstallerFound()) || gameinput == GameInputState::kInstalling) {
+    ControlDevice d;
+    d.kind = ControlDevice::Kind::kGameInput;
+    d.name = t_.gameinput_row;
+    d.icon = Icon::kGuitar;
+    d.status = gameinput == GameInputState::kInstalling ? t_.gameinput_installing
+               : GameInputInstallFailed()               ? t_.gameinput_failed
+                                                        : t_.gameinput_missing;
+    d.dot = gameinput == GameInputState::kInstalling ? 0 : ink::kYellow;
+    devices.push_back(std::move(d));
+  }
+  return devices;
+}
+
+void App::ChooseControlDevice(const ControlDevice& device) {
+  if (device.kind == ControlDevice::Kind::kGameInput) {
+    if (GameInputStatus() != GameInputState::kInstalling) {
+      AskConfirm(t_.gameinput_title, t_.gameinput_text, t_.gameinput_action, [] { InstallGameInput(); });
+    }
+    return;
+  }
+  const bool mic = device.kind == ControlDevice::Kind::kMicrophone;
+  const bool keyboard = device.kind == ControlDevice::Kind::kKeyboard;
+  if (mic != microphone_selected_ || keyboard != keyboard_selected_ || (!mic && !keyboard && device.id != selected_device_)) {
+    StopListening();
+    microphone_selected_ = mic;
+    keyboard_selected_ = keyboard;
+    if (!mic && !keyboard) selected_device_ = device.id;
+  }
+}
+
+void App::PadControlRows(const ControlDevice& device, std::vector<ControlRow>& rows) {
+  const SDL_JoystickID id = device.id;
+  const SDL_GamepadType type = device.type;
+  const SDL_JoystickType kind = device.joystick;
+  const std::string type_key = TypeKey(type);
+  const std::string key = PadKey(id);
+  const std::string& remap = settings_.o.gamepad_remap;
+  Sources sources = DeviceSources(remap, settings_.o.device_remap, type_key, key);
+  const Sources base = SourcesFor(remap, type_key, true);
+  const bool real_guitar = kind == SDL_JOYSTICK_TYPE_GUITAR;
+  const bool real_kit = kind == SDL_JOYSTICK_TYPE_DRUM_KIT;
+  const bool drums = real_kit || PlaysDrums(key);
+  const bool four = FourLanes(settings_.o.device_subtypes, key);
+  const game::GameTexts& own = game::GameTextsFor(language_);
+  std::string section;  // the next row's section and group, when it starts them
+  std::string group;
+  std::string group_note;
+  auto start_section = [&](const std::string& title) { section = title; };
+  auto start_group = [&](const std::string& title, const std::string& note = std::string()) {
+    group = title;
+    group_note = note;
+  };
+  auto push = [&](ControlRow&& row) {
+    if (!section.empty()) {
+      row.section = section;
+      section.clear();
+    }
+    if (!group.empty()) {
+      row.group = group;
+      row.group_note = group_note;
+      group.clear();
+      group_note.clear();
+    }
+    rows.push_back(std::move(row));
+  };
+
+  // What it plays (a controller: the instrument, drums or the vocals).
+  if (!real_guitar && !real_kit && (game::kHasMicrophones || game::kHasDrums)) {
+    std::vector<Part> parts = {kPartInstrument};
+    if (game::kHasDrums) parts.push_back(kPartDrums);
+    if (game::kHasMicrophones) parts.push_back(kPartVocals);
+    const Part part = PartOf(settings_.o.device_subtypes, key);
+    ControlRow row;
+    row.kind = ControlRow::Kind::kChoice;
+    row.id = "part";
+    row.label = t_.part;
+    row.desc = t_.instrument_desc;
+    row.affects = t_.instrument_affects;
+    for (Part p : parts) {
+      row.values.push_back(p == kPartVocals  ? (own.part_vocals ? own.part_vocals : t_.part_vocals)
+                           : p == kPartDrums ? t_.part_drums
+                                             : (own.part_instrument ? own.part_instrument : t_.part_instrument));
+    }
+    row.index = int(std::find(parts.begin(), parts.end(), part) - parts.begin());
+    row.default_index = 0;
+    row.apply = [this, key, parts, four](int index) {
+      settings_.o.device_subtypes = WithPart(settings_.o.device_subtypes, key, parts[size_t(index)], four);
+      FitDrumKeys(settings_.o);
+      Changed();
+    };
+    push(std::move(row));
+  }
+  // A drum kit's lanes.
+  if (game::kHasDrums && game::kHasFourLaneDrums && drums) {
+    ControlRow row;
+    row.kind = ControlRow::Kind::kChoice;
+    row.id = "kit";
+    row.label = t_.drum_kit;
+    row.desc = t_.help_tip_drum_kit;
+    row.values = {t_.drum_kit_five, t_.drum_kit_four};
+    row.index = four ? 1 : 0;
+    row.default_index = 0;
+    row.apply = [this, key, real_kit](int index) {
+      Options& o = settings_.o;
+      const bool now_four = index == 1;
+      o.device_subtypes = real_kit && now_four  ? WithPart(o.device_subtypes, key, kPartDrums, true)
+                          : real_kit            ? WithPart(o.device_subtypes, key, kPartInstrument, false)
+                                                : WithPart(o.device_subtypes, key, kPartDrums, now_four);
+      Changed();
+    };
+    push(std::move(row));
+  }
+
+  // A sensor: a guitar's whammy bar or tilt, calibrated, as a row (a real guitar's) or as a bind's third slot (a
+  // controller's: its buttons too).
+  auto sensor_fields = [&](ControlRow& row, bool tilt) {
+    const AxisState axis = UpdateAxis(id, kind, tilt);
+    row.level = axis.position;
+    row.assigned = axis.assigned;
+    row.calibrating = axis.calibrating;
+    row.failed = axis.failed;
+    row.seconds_left = axis.seconds_left;
+    const char* hold = tilt ? t_.tilt_step_hold : t_.whammy_step_hold;
+    const char* release = tilt ? t_.tilt_step_release : t_.whammy_step_release;
+    row.steps = {hold, release, t_.step_saved};
+    row.step_now = axis.calibrating ? (axis.holding ? 0 : 1) : axis.done ? 2 : -1;
+    row.status = axis.calibrating ? (axis.holding ? hold : release)
+                 : axis.failed    ? t_.whammy_failed
+                 : axis.assigned  ? Capital(t_.whammy_calibrated) + " (" + axis.axis_label + ")"
+                                  : Capital(t_.whammy_automatic);
+    row.axis = axis.assigned ? Format(t_.axis_of, axis.axis_label) : tilt ? t_.tilt_sensor : Format(t_.axis_of, "RX");
+    row.min_label = tilt ? t_.tilt_min : t_.whammy_min;
+    row.max_label = tilt ? t_.tilt_max : t_.whammy_max;
+    row.calibrate = [this, id, tilt, axis] {
+      if (axis.calibrating) {
+        StopListening();
+      } else {
+        StartCalibration(id, tilt, axis);
+      }
+    };
+    if (axis.assigned) row.uncalibrate = [this, id, tilt] { ClearCalibration(id, tilt); };
+  };
+  // A button of the menus' layout (gamepad_device_remap): its slot, its default, its assignment and its clearing.
+  auto pad_bind = [&](int control, const std::string& name, ImU32 dot, const std::string& desc) {
+    ControlRow row;
+    row.kind = ControlRow::Kind::kBind;
+    row.id = "pad:" + std::to_string(control);
+    row.label = name;
+    row.dot = dot;
+    row.desc = desc;
+    row.affects = t_.swap_nav;
+    const int input = PrimaryInput(sources[size_t(control)]);
+    row.slots.push_back(input >= 0 ? SlotOf(LabelOf(input, type)) : ControlSlot{});
+    const int def = PrimaryInput(base[size_t(control)]);
+    row.default_text = def >= 0 ? LabelOf(def, type).text : std::string(t_.unbound);
+    if (row.default_text.empty() && def >= 0) row.default_text = t_.pad_buttons[12];
+    if (pad_listen_ == control && pad_listen_id_ == id) row.listening = 0;
+    row.listen = [this, id, control](int) { StartPadListen(id, control); };
+    row.clear = [this, id, control, type_key, key](int) {
+      const std::string& remap_now = settings_.o.gamepad_remap;
+      Sources now = DeviceSources(remap_now, settings_.o.device_remap, type_key, key);
+      now[size_t(control)] = 0;
+      settings_.o.device_remap = WithDeviceLayout(settings_.o.device_remap, key, now, SourcesFor(remap_now, type_key, true));
+      Changed();
+    };
+    push(std::move(row));
+  };
+  auto fixed = [&](const std::string& id_text, const std::string& name, const std::string& value, const std::string& desc) {
+    ControlRow row;
+    row.kind = ControlRow::Kind::kFixed;
+    row.id = id_text;
+    row.label = name;
+    row.value = value;
+    row.desc = desc;
+    push(std::move(row));
+  };
+  // The Xbox 360 controller's buttons (the menus'): each its own row, the D-pad's four directions last (GHWoRRecomp
+  // issue #19: a guitar's strum through an adapter may be on other buttons).
+  auto xbox_rows = [&]() {
+    for (int r = 0; r < kRows; ++r) {
+      if (kRowControl[r] < 0) continue;
+      pad_bind(kRowControl[r], t_.pad_buttons[r], 0, Format(t_.bind_desc_nav, t_.pad_buttons[r]));
+    }
+    constexpr std::pair<int, Bind> kDirections[] = {
+        {kDUp, Bind::kDpadUp}, {kDDown, Bind::kDpadDown}, {kDLeft, Bind::kDpadLeft}, {kDRight, Bind::kDpadRight}};
+    for (const auto& [control, bind] : kDirections) {
+      const char* name = t_.binds[int(bind)];
+      pad_bind(control, name, 0, Format(t_.bind_desc_nav, name));
+    }
+  };
+
+  // A real guitar or drum kit: its own controls, the game's functions on its buttons (the sensors first).
+  if (real_guitar || real_kit) {
+    if (game::kHasWhammy && real_guitar) {
+      start_group(t_.group_sensors, t_.sensors_note);
+      for (int t = 0; t < 2; ++t) {
+        ControlRow row;
+        row.kind = ControlRow::Kind::kSensor;
+        row.id = t ? "tilt" : "whammy";
+        row.label = t ? t_.tilt_name : t_.whammy_bar;
+        row.desc = t ? t_.tilt_desc : t_.whammy_desc;
+        sensor_fields(row, t == 1);
+        push(std::move(row));
+      }
+    }
+    auto instrument = [&]() -> const std::vector<game::GameControlGroup>& {
+      if constexpr (game::kGuitarControlsApart) {
+        if (real_guitar) return game::GameGuitarControlsFor(language_);
+      }
+      return game::GameControlsFor(language_);
+    };
+    const std::vector<game::GameControlGroup>& functions =
+        drums && game::kHasDrums ? game::GameDrumControlsFor(language_, four) : instrument();
+    if (functions.empty() || (real_kit && !game::kHasDrums)) {
+      start_group(t_.group_buttons);
+      xbox_rows();
+      return;
+    }
+    std::vector<const game::GameControl*> fixed_rows;
+    bool buttons_started = false;
+    for (size_t gi = 0; gi < functions.size(); ++gi) {
+      if (gi == 0) start_group(GroupWord(functions[gi].title));
+      for (const game::GameControl& control : functions[gi].controls) {
+        const int c = ControlOf(control.bind);
+        if (c < 0) {
+          fixed_rows.push_back(&control);
+          continue;
+        }
+        if (gi > 0 && !buttons_started) {
+          start_group(t_.group_buttons);
+          buttons_started = true;
+        }
+        pad_bind(c, control.name, *control.chip ? 0 : Hex(control.chip_color), Format(t_.bind_desc_button, control.name));
+      }
+    }
+    if (!fixed_rows.empty()) {
+      start_group(t_.group_fixed, t_.fixed_note);
+      for (const game::GameControl* control : fixed_rows) {
+        fixed("fixed:" + std::to_string(control->bind), control->name, control->on_pad ? control->on_pad : control->name,
+              t_.help_tip_fixed);
+      }
+    }
+    return;
+  }
+
+  // A controller that sings: the menus' layout, as an Xbox 360 controller's (the microphone sings).
+  if (game::kHasMicrophones && Sings(key)) {
+    start_group(t_.group_buttons);
+    xbox_rows();
+    return;
+  }
+
+  // A controller playing guitar or drums (GXNova, Gustavo 2026-12-11): in a song its own buttons (the SDK's
+  // gamepad_song_binds on Guitar Hero III's layout, gamepad_strum_song_binds strummed, gamepad_drum_song_binds), in the
+  // menus the menus' layout.
+  const bool gh3 = !drums && Gh3StyleOf(settings_.o.guitar_layouts, key, settings_.o.gh3_pad);
+  const SongSet set = drums ? kSetDrums : gh3 ? kSetGh3 : kSetStrum;
+  if (!drums && game::kHasGh3PadLayout) {
+    // Auto strum: on, a fret pressed plays (Guitar Hero III's controller code, in the game); off, strummed.
+    ControlRow row;
+    row.kind = ControlRow::Kind::kChoice;
+    row.id = "auto_strum";
+    row.label = t_.auto_strum;
+    row.desc = t_.auto_strum_help;
+    row.affects = t_.auto_strum_affects;
+    row.values = {t_.on, t_.off};
+    row.index = gh3 ? 0 : 1;
+    row.default_index = 0;  // the game's own (src/startup.cpp)
+    row.apply = [this, key](int index) {
+      const bool now_gh3 = index == 0;
+      settings_.o.guitar_layouts =
+          WithWhammyEntry(settings_.o.guitar_layouts, key, now_gh3 == settings_.o.gh3_pad ? "" : now_gh3 ? "gh3" : "strum");
+      Changed();
+    };
+    push(std::move(row));
+  }
+  const SongTokens tokens = SongTokensOf(SongBindsText(set), key, set);
+  const SongTokens defaults = DefaultSongTokens(set);
+  // A song's action as a row: up to two inputs; the whammy bar and the tilt with a calibrated axis as a third slot.
+  auto song_row = [&](int a, const std::string& name, ImU32 dot) {
+    ControlRow row;
+    row.kind = ControlRow::Kind::kBind;
+    row.id = "song:" + std::to_string(a);
+    row.label = name;
+    row.dot = dot;
+    row.desc = Format(t_.bind_desc_button, name);
+    row.affects = t_.swap_song;
+    for (int slot = 0; slot < 2; ++slot) {
+      const std::string& token = tokens[size_t(a)][size_t(slot)];
+      row.slots.push_back(token.empty() ? ControlSlot{} : SlotOf(SongLabelOf(token, type, t_)));
+    }
+    std::string def;
+    for (const std::string& token : defaults[size_t(a)]) {
+      if (token.empty()) continue;
+      Label label = SongLabelOf(token, type, t_);
+      def += (def.empty() ? "" : " / ") + (label.text.empty() ? std::string(t_.pad_buttons[12]) : label.text);
+    }
+    row.default_text = def.empty() ? std::string(t_.unbound) : def;
+    if (song_listen_ == a && pad_listen_id_ == id && song_listen_set_ == int(set)) row.listening = song_listen_slot_;
+    row.listen = [this, id, a, set](int slot) { StartSongListen(id, a, slot, int(set)); };
+    row.clear = [this, key, a, set](int slot) {
+      std::string& text = SongBindsText(set);
+      SongTokens now = SongTokensOf(text, key, set);
+      now[size_t(a)][size_t(slot)].clear();
+      text = WithSongTokens(text, key, now, set);
+      Changed();
+    };
+    if (game::kHasWhammy && !drums && (a == kSongWhammy || a == kSongTilt)) {
+      row.axis_slot = true;
+      sensor_fields(row, a == kSongTilt);
+      row.desc = a == kSongTilt ? t_.tilt_song_desc : t_.whammy_song_desc;
+    }
+    push(std::move(row));
+  };
+  // The game's functions in its groups, each control's action by the control it is on (an Xbox 360 guitar's or drum
+  // kit's); the open note after the orange fret on Guitar Hero III's layout, the tilt after the whammy bar.
+  auto action_of = [&](int bind) {
+    if (drums) {
+      switch (Bind(bind)) {
+        case Bind::kA: return 0;  // green
+        case Bind::kB: return 1;  // red
+        case Bind::kY: return 2;  // yellow
+        case Bind::kX: return 3;  // blue
+        case Bind::kRightShoulder: return 4;  // orange
+        case Bind::kLeftShoulder: return kSongKick;
+        case Bind::kBack: return kSongStar;
+        default: return -1;
+      }
+    }
+    switch (Bind(bind)) {
+      case Bind::kA: return 0;
+      case Bind::kB: return 1;
+      case Bind::kY: return 2;
+      case Bind::kX: return 3;
+      case Bind::kLeftShoulder: return 4;
+      case Bind::kBack: return kSongStar;
+      case Bind::kDpadUp: return kSongStrumUp;
+      case Bind::kDpadDown: return kSongStrumDown;
+      case Bind::kRStickRight: return kSongWhammy;
+      default: return -1;
+    }
+  };
+  const std::vector<game::GameControlGroup>& functions =
+      drums && game::kHasDrums ? game::GameDrumControlsFor(language_, four) : game::GameControlsFor(language_);
+  start_section(t_.section_song);
+  for (const game::GameControlGroup& function_group : functions) {
+    bool started = false;
+    for (const game::GameControl& control : function_group.controls) {
+      const int a = action_of(control.bind);
+      if (a < 0) continue;
+      if (!drums && (a == kSongStrumUp || a == kSongStrumDown) && set == kSetGh3) continue;  // no strum: a fret plays
+      if (!started) {
+        start_group(function_group.title);
+        started = true;
+      }
+      song_row(a, control.name, *control.chip ? 0 : Hex(control.chip_color));
+      if (!drums && a == 4 && set == kSetGh3 && game::kHasOpenNote) song_row(kSongOpen, t_.song_actions[kSongOpen], Hex(kSongColors[kSongOpen]));
+      if (!drums && a == kSongWhammy && game::kHasWhammy) song_row(kSongTilt, t_.tilt_name, 0);
+    }
+  }
+  start_section(t_.section_menus);
+  start_group(t_.group_buttons, t_.nav_note);
+  xbox_rows();
+}
+
+void App::ResetControlDevice(const ControlDevice& device) {
+  StopListening();
+  Options& o = settings_.o;
+  if (device.kind == ControlDevice::Kind::kMicrophone) {
+    o.microphones = {};
+    o.microphone_channels = {};
+    o.microphone_gains = {game::kMicrophoneGainDefault, game::kMicrophoneGainDefault};
+  } else if (device.kind == ControlDevice::Kind::kPad) {
+    const std::string key = PadKey(device.id);
+    o.whammy_calibration = WithWhammyEntry(o.whammy_calibration, key, "");
+    o.tilt_calibration = WithWhammyEntry(o.tilt_calibration, key, "");
+    const std::string type_key = TypeKey(device.type);
+    o.device_remap = WithDeviceLayout(o.device_remap, key, SourcesFor(o.gamepad_remap, type_key, false),
+                                      SourcesFor(o.gamepad_remap, type_key, true));
+    if (game::kHasGh3PadLayout) {
+      o.song_binds = WithSongTokens(o.song_binds, key, DefaultSongTokens());
+      o.strum_song_binds = WithSongTokens(o.strum_song_binds, key, DefaultSongTokens(kSetStrum), kSetStrum);
+      o.drum_song_binds = WithSongTokens(o.drum_song_binds, key, DefaultSongTokens(kSetDrums), kSetDrums);
+      o.guitar_layouts = WithWhammyEntry(o.guitar_layouts, key, "");
+    }
+  } else if (device.kind == ControlDevice::Kind::kKeyboard) {
+    ResetSongKeys(o);
+    if (KeyboardDrums(o)) {
+      ResetDrumKeys(o, KeyboardFourLanes(o));
+    } else if (KeyboardSings(o)) {
+      ApplyPadLayout(o, 0);
+    } else {
+      ResetKeyboard(o);
+    }
+  } else {
+    return;
+  }
+  Changed();
+}
+
+void App::OpenControlTips(const ControlDevice& device) {
+  const bool microphone = device.kind == ControlDevice::Kind::kMicrophone;
+  const bool has_pad = device.kind == ControlDevice::Kind::kPad;
+  if (device.kind == ControlDevice::Kind::kGameInput) return;
+  SDL_JoystickType kind = has_pad ? device.joystick : SDL_JOYSTICK_TYPE_GAMEPAD;
+  bool guitar = kind == SDL_JOYSTICK_TYPE_GUITAR;
+  bool drums = kind == SDL_JOYSTICK_TYPE_DRUM_KIT || (has_pad && PlaysDrums(PadKey(device.id)));
+  bool singer = game::kHasMicrophones && has_pad && !guitar && !drums && Sings(PadKey(device.id));
+  const char* kicker = microphone ? t_.help_mic_kicker : !has_pad ? t_.help_keyboard_kicker
+                       : guitar ? t_.help_guitar_kicker : drums ? t_.help_drums_kicker : t_.help_pad_kicker;
+  const char* title = microphone ? t_.help_mic_title : !has_pad ? t_.help_keyboard_title
+                      : singer ? t_.help_vocals_title : guitar ? t_.help_guitar_title
+                      : drums ? t_.help_drums_title : t_.help_pad_title;
+  const char* body = microphone ? t_.help_mic_text : !has_pad ? t_.help_keyboard_text
+                     : singer ? t_.help_vocals_text : guitar ? t_.help_guitar_text
+                     : drums ? t_.help_drums_text : t_.help_pad_text;
+  std::vector<std::string> tips;
+  if (microphone) {
+    tips = {t_.help_mic_tip_level, t_.help_mic_tip_channel, t_.help_mic_tip_privacy};
+  } else if (singer) {
+    tips = {t_.help_tip_part};
+  } else if (has_pad) {
+    tips.push_back(t_.help_tip_assign);
+    if ((game::kHasMicrophones || game::kHasDrums) && !guitar && kind != SDL_JOYSTICK_TYPE_DRUM_KIT) {
+      tips.push_back(t_.help_tip_part);
+    }
+    if (game::kHasDrums && drums) tips.push_back(t_.help_tip_drum_kit);
+    if (game::kHasGh3PadLayout && !guitar && !drums) tips.push_back(t_.auto_strum_help);
+    const bool gh3 = game::kHasGh3PadLayout && !guitar && !drums &&
+                     Gh3StyleOf(settings_.o.guitar_layouts, PadKey(device.id), settings_.o.gh3_pad);
+    if (game::kHasWhammy && !drums && !gh3) {
+      tips.push_back(t_.help_tip_whammy);
+      tips.push_back(t_.help_tip_tilt);
+    }
+    tips.push_back(t_.help_tip_this_controller);
+    tips.push_back(t_.help_tip_fixed);
+  } else {
+    if (game::kHasMicrophones || game::kHasDrums) tips.push_back(t_.help_tip_part);
+    if (KeyboardDrums(settings_.o)) tips.push_back(t_.help_tip_drum_kit);
+    if (KeyboardSings(settings_.o)) tips.push_back(t_.help_tip_pad_layout);
+    tips.push_back(t_.mnk_hint);
+    const bool keyboard_guitar = !KeyboardDrums(settings_.o) && !(game::kHasMicrophones && Sings(kKeyboardKey));
+    const bool keyboard_gh3 = game::kHasGh3PadLayout && keyboard_guitar && settings_.o.gh3_keyboard;
+    const game::GameTexts& own = game::GameTextsFor(language_);
+    if (game::kHasGh3PadLayout && keyboard_guitar) {
+      const char* own_tip = OwnGh3KeyboardTip(own);
+      tips.push_back(own_tip ? own_tip : t_.help_tip_gh3_keyboard);
+    }
+    if (*game::kKeyboardTapTarget && own.keyboard_tap_hint && !keyboard_gh3) tips.push_back(own.keyboard_tap_hint);
+    tips.push_back(t_.help_tip_escape);
+    tips.push_back(t_.help_tip_clear);
+  }
+  std::string word = kicker;
+  if (word.size() > 1) {
+    std::string lower = word.substr(1);
+    bool caps = std::none_of(lower.begin(), lower.end(), [](char c) { return c >= 'a' && c <= 'z'; });
+    if (caps) {
+      for (char& c : lower) c = char(std::tolower(static_cast<unsigned char>(c)));
+      word = word.substr(0, 1) + lower;
+    }
+  }
+  OpenInfo(word, title, body, std::move(tips));
 }
 
 }  // namespace launcher

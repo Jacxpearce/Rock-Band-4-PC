@@ -14,6 +14,7 @@
 #include "controllers.h"
 #include "game.h"
 #include "pages.h"
+#include "ui/keyboard.h"
 
 namespace launcher {
 
@@ -27,29 +28,54 @@ constexpr const char* kDonateUrl = "https://ko-fi.com/elguslml";
 // The tabs, in the header's order (game.h decides whether the game has a DLC page). Launcher 3.30: Play, DLC,
 // Achievements, Mods (opening on its first section with rows), Controls, Settings (opening on Display; Updates its
 // last category).
-// Launcher next: Convert after DLC, in a game that has it (game::kHasConvert).
-// A PlayStation 4 game: its own Mods tab, the custom characters (kCharacters), where the others' is.
-constexpr Page kTabs[] = {Page::kPlay,         Page::kDlc,         Page::kCharacters, Page::kConvert,
-                          Page::kAchievements, Page::kModsHighway, Page::kControls,   Page::kDisplay};
+// GHWoRRecomp 2026-12-10: Custom after Mods, the community's content, where the module has it.
+// Launcher next: Convert after DLC, in a game that has it (game::kHasConvert); a PlayStation 4 game's own Mods tab, the
+// custom characters (kCharacters), where the others' is.
+constexpr Page kTabs[] = {Page::kPlay,          Page::kDlc,        Page::kCharacters,       Page::kConvert,
+                          Page::kAchievements,  Page::kModsImport, Page::kCustomCharacters, Page::kControls,
+                          Page::kDisplay};
 
-bool HasPage(Page page) {
+// The Custom tab is the module's (module.h).
+bool HasPage(const Module& module, Page page) {
 #ifdef GAME_PS4_TITLE_ID
-  // A PlayStation 4 game: its Convert tab is part of the DLC tab (page_convert.cpp, ConvertColumn).
-  if (page == Page::kConvert) return false;
-  // A PlayStation 4 game: no Mods tab (its only row, the debug
-  // keys, is the Xbox recompilation's).
-  // Its Controls tab: each controller's layout and whammy calibration, applied by the emulator
-  // (src/rb4/controller_remap.cpp), and the players' instruments (Players). Its trophies are on the Achievements tab,
-  // named Trophies (texts.cpp, ForPs4).
-  if (page == Page::kModsHighway) return false;
+  // A PlayStation 4 game: its Convert tab is part of the DLC tab (page_convert.cpp, ConvertColumn), and no Customize
+  // tab (its only rows, the debug keys, are the Xbox recompilation's). Its Controls tab: each controller's layout and
+  // whammy calibration, applied by the game (src/rb4/controller_remap.cpp), and the players' instruments. Its trophies
+  // are on the Achievements tab, named Trophies (texts.cpp, ForPs4).
+  if (page == Page::kConvert || page == Page::kModsImport) return false;
 #else
   if (page == Page::kCharacters) return false;
 #endif
-  return (page != Page::kDlc || game::kHasDlcPage) && (page != Page::kConvert || game::kHasConvert);
+  if (page == Page::kConvert) return game::kHasConvert;
+  if (page == Page::kDlc) return game::kHasDlcPage;
+  if (IsCustomPage(page)) return module.HasPage(page);
+  return true;
+}
+
+}  // namespace
+
+// A PlayStation 4 game's pages not redrawn for GXNova yet: its DLC tab (the add-ons, their sources and the
+// conversions), Controls (the players' instruments) and Characters, drawn as before (shell.cpp's header).
+bool App::IsOlderPage(Page page) {
+#ifdef GAME_PS4_TITLE_ID
+  return IsDlcPage(page) || page == Page::kConvert || page == Page::kControls || page == Page::kControlsGlyphs ||
+         page == Page::kCharacters;
+#else
+  (void)page;
+  return false;
+#endif
+}
+
+bool App::IsBoardPage(Page page) {
+  if (IsOlderPage(page)) return false;
+  return page == Page::kPlay || page == Page::kAchievements || page == Page::kControls || IsSettingsPage(page) ||
+         IsModsPage(page) ||
+         (page >= Page::kProfiles && page < Page::kCount && !IsDlcPage(page)) ||
+         (IsDlcPage(page) && game::kDlcMode == game::DlcMode::kFolder);
 }
 
 // The tab a page is under: the settings' categories are one tab; the profile's pages none.
-Page TabOf(Page page) {
+Page App::TabOf(Page page) {
   switch (page) {
     case Page::kGraphics:
     case Page::kEffects:
@@ -57,15 +83,28 @@ Page TabOf(Page page) {
     case Page::kGame:
     case Page::kOnline:
     case Page::kUpdates:
+    case Page::kSaves:
       return Page::kDisplay;
+    case Page::kModsHighway:
     case Page::kModsGameplay:
+    case Page::kModsTiming:
     case Page::kModsStage:
     case Page::kModsSound:
     case Page::kModsTools:
     case Page::kModsPacks:
-      return Page::kModsHighway;
+    case Page::kModsCharacters:
+    case Page::kModsInstruments:
+      return Page::kModsImport;
     case Page::kControlsGlyphs:
       return Page::kControls;
+    case Page::kCustomSongs:
+      return Page::kCustomCharacters;
+    case Page::kDlcImport:
+    case Page::kDlcImportGame:
+    case Page::kDlcCustom:
+    case Page::kDlcCustomCharacters:
+    case Page::kDlcCustomSongs:
+      return Page::kDlc;
     case Page::kProfiles:
     case Page::kProfile:
     case Page::kProfileGame:
@@ -76,14 +115,7 @@ Page TabOf(Page page) {
   }
 }
 
-// The connected controller the footer names: a guitar first, then a drum kit, then any other.
-struct Device {
-  Icon icon = Icon::kKeyboard;
-  bool connected = false;
-  int kind = 0;  // 0 keyboard and mouse, 1 guitar, 2 drum kit, 3 gamepad
-};
-
-Device ConnectedDevice() {
+App::Device App::ConnectedDevice() {
   Device device;
   int count = 0;
   SDL_JoystickID* pads = Gamepads(&count);
@@ -100,8 +132,6 @@ Device ConnectedDevice() {
   return device;
 }
 
-}  // namespace
-
 bool App::OnTab(Page tab) const { return TabOf(page_) == tab; }
 
 void App::NextTab(int step) {
@@ -114,13 +144,16 @@ void App::NextTab(int step) {
   int i = index;
   do {
     i = (i + count + step) % count;
-  } while (!HasPage(kTabs[i]));
-  Navigate(kTabs[i], true);
+    // The screens not redrawn yet open with --launcher_old_pages only; Achievements is Home's.
+  } while (!HasPage(*module_, kTabs[i]) ||
+           (!old_pages_ && ((!IsBoardPage(kTabs[i]) && !IsOlderPage(kTabs[i])) || kTabs[i] == Page::kAchievements)));
+  Navigate(kTabs[i] == Page::kDisplay ? settings_last_ : kTabs[i], true);
 }
 
-void App::Donate() { AskOpenUrl(kDonateUrl); }
+void App::Donate() { AskOpenUrl(kDonateUrl, Icon::kHeartOpen); }
 
-void App::AskConfirm(std::string title, std::string text, std::string action, std::function<void()> accept) {
+void App::AskConfirm(std::string title, std::string text, std::string action, std::function<void()> accept,
+                     Icon icon) {
   if (confirm_.open) return;
   confirm_ = ConfirmDialog{};
   confirm_.open = true;
@@ -128,9 +161,10 @@ void App::AskConfirm(std::string title, std::string text, std::string action, st
   confirm_.text = std::move(text);
   confirm_.action = std::move(action);
   confirm_.accept = std::move(accept);
+  confirm_.icon = icon;
 }
 
-void App::AskOpenUrl(const char* url) {
+void App::AskOpenUrl(const char* url, Icon icon) {
   // The address as a person reads it: without its scheme and its last slash.
   std::string shown = url;
   for (const char* scheme : {"https://", "http://"}) {
@@ -140,11 +174,11 @@ void App::AskOpenUrl(const char* url) {
   char text[512];
   std::snprintf(text, sizeof(text), t_.open_browser_text, shown.c_str());
   std::string target = url;
-  AskConfirm(t_.open_browser_title, text, t_.open_browser_action, [target] { OpenUrl(target.c_str()); });
+  AskConfirm(t_.open_browser_title, text, t_.open_browser_action, [target] { OpenUrl(target.c_str()); }, icon);
 }
 
 void App::AskQuit() {
-  AskConfirm(t_.quit_title, t_.quit_text, t_.quit, [this] { result_ = Result::kQuit; });
+  AskConfirm(t_.quit_title, t_.quit_text, t_.quit_accept, [this] { result_ = Result::kQuit; }, Icon::kExit);
 }
 
 bool App::ColumnNav(std::span<const std::array<ImGuiID, 2>> rows) {
@@ -170,6 +204,37 @@ bool App::ColumnNav(std::span<const std::array<ImGuiID, 2>> rows) {
   return false;
 }
 
+void App::SideColumnNav() {
+  // Left from the content: the side column's active entry. Dear ImGui may name another entry of the column (the one
+  // beside the row) or none at all (a row lower than every entry); a target inside the content stays its own move.
+  // Right from an entry: the row the content had last.
+  ImGuiContext& g = *GImGui;
+  const bool popup = ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId) || confirm_.open || info_.open ||
+                     text_sheet_.open || game_running_;
+  if (popup || side_ids_.empty() || !g.NavMoveSubmitted) return;
+  auto in_column = [&](ImGuiID id) { return std::find(side_ids_.begin(), side_ids_.end(), id) != side_ids_.end(); };
+  const bool here = in_column(g.NavId);
+  if (here && (g.NavMoveDir == ImGuiDir_Up || g.NavMoveDir == ImGuiDir_Down)) {
+    // Up and down stay in the column (the last entry has nothing below it, not a row of the content).
+    std::vector<std::array<ImGuiID, 2>> rows;
+    for (ImGuiID id : side_ids_) rows.push_back({id, id});
+    ColumnNav(rows);
+    return;
+  }
+  if (g.NavMoveDir == ImGuiDir_Left && !here && side_active_id_) {
+    const ImGuiID target = g.NavMoveResultLocalVisible.ID ? g.NavMoveResultLocalVisible.ID
+                           : g.NavMoveResultOther.ID      ? g.NavMoveResultOther.ID
+                                                          : g.NavMoveResultLocal.ID;
+    if (!target || in_column(target)) {
+      RequestFocus(side_active_id_);
+      ImGui::NavMoveRequestCancel();
+    }
+  } else if (g.NavMoveDir == ImGuiDir_Right && here && page_focus_ && !in_column(page_focus_)) {
+    RequestFocus(page_focus_);
+    ImGui::NavMoveRequestCancel();
+  }
+}
+
 Page App::BackPage() const {
   switch (page_) {
     case Page::kProfile:
@@ -178,19 +243,13 @@ Page App::BackPage() const {
       return Page::kProfile;
     case Page::kProfileEdit:
       return edit_back_;
+    case Page::kDlcImportGame:
+      return Page::kDlcImport;
+    case Page::kDlcCustomCharacters:
+    case Page::kDlcCustomSongs:
+      return Page::kDlcCustom;
     default:
       return Page::kPlay;
-  }
-}
-
-void App::Background(ImVec2 size, float dim) {
-  ImVec2 origin = ImGui::GetMainViewport()->Pos;
-  ImRect window(origin, ImVec2(origin.x + size.x, origin.y + size.y));
-  FillRect(window, col::kBackground);
-  // The art covers the window: in another shape than the mockup's 1280 x 760 it is cropped around its focus (game.h).
-  DrawArt(Art::kBackground, window, ImVec2(game::kArtFocusX, game::kArtFocusY));
-  if (dim > 0.0f) {
-    FillRect(window, Fade(col::kDim, dim));
   }
 }
 
@@ -274,8 +333,8 @@ void App::Header(const ImRect& rect) {
 
   // The tabs, in the window's middle (not left of the brand's block), between LB and RB; the profile's pages have no
   // bumpers (LB and RB change their sections there).
-  const char* labels[] = {t_.nav_play,         t_.nav_dlc,  t_.nav_mods,     t_.nav_convert,
-                          t_.nav_achievements, t_.nav_mods, t_.nav_controls, t_.nav_settings};
+  const char* labels[] = {t_.nav_play,   t_.nav_dlc,          t_.nav_mods,     t_.nav_convert, t_.nav_achievements,
+                          t_.nav_mods,   t_.nav_custom,       t_.nav_controls, t_.nav_settings};
   static_assert(std::size(labels) == std::size(kTabs));
   constexpr Type kTab{Font::kDisplayMedium, 18, 0.02f};
   constexpr float kPill = 22.0f;
@@ -284,7 +343,7 @@ void App::Header(const ImRect& rect) {
   float tabs_width = 0.0f;
   int shown = 0;
   for (int i = 0; i < int(std::size(kTabs)); ++i) {
-    if (HasPage(kTabs[i])) {
+    if (HasPage(*module_, kTabs[i])) {
       tabs_width += MeasureText(kTab, labels[i]).x + Px(32.0f);
       ++shown;
     }
@@ -300,7 +359,7 @@ void App::Header(const ImRect& rect) {
   };
   if (bumpers) bumper(PadButton::kLB);
   for (int i = 0; i < int(std::size(kTabs)); ++i) {
-    if (!HasPage(kTabs[i])) {
+    if (!HasPage(*module_, kTabs[i])) {
       continue;
     }
     const char* label = labels[i];
@@ -477,17 +536,10 @@ std::vector<App::Hint> App::PageHints() const {
   if (info_.open) {
     return {{HintKey::kB, t_.close}};
   }
-  // Launcher 3.30.1: the Highway folder's list.
-  if (folder_menu_.open) {
-    return {{HintKey::kA, t_.hint_select}, {HintKey::kB, t_.cancel}};
-  }
-  // Launcher 3.30: the Highway gallery's (Mods > Highway): five, its own list on LB / RB.
-  if (gallery_.open) {
-    return {{HintKey::kA, t_.hint_use}, {HintKey::kX, t_.hint_favorite}, {HintKey::kY, t_.hint_dim},
-            {HintKey::kBumpers, t_.hint_filter}, {HintKey::kB, t_.cancel}};
-  }
+  if (std::optional<Hints> own = module_->WindowHints()) return *own;
   if (text_sheet_.open) {
-    return {{HintKey::kA, t_.save}, {HintKey::kB, t_.cancel}};
+    // With a controller A types (the on-screen keyboard, whose Done saves).
+    return {{HintKey::kA, gamepad_used_ ? t_.keyboard_type : t_.save}, {HintKey::kB, t_.cancel}};
   }
   if (confirm_.open) {
     return {{HintKey::kA, confirm_.action.c_str()}, {HintKey::kB, t_.cancel}};
@@ -500,13 +552,13 @@ std::vector<App::Hint> App::PageHints() const {
     return {{HintKey::kA, t_.profile_create}, {HintKey::kArrows, t_.hint_choose}, {HintKey::kB, t_.cancel}};
   }
   if (profile_dialog_ == ProfileDialog::kConflict) {
-    return {{HintKey::kA, t_.hint_select}};
+    return {{HintKey::kA, t_.hint_choose}};
   }
   if (installing_) {
     Extraction::State extraction = extraction_.Get().state;
     switch (install_step_) {
       case InstallStep::kWelcome:
-        return {{HintKey::kA, t_.continue_label}, {HintKey::kB, t_.quit}};
+        return {{HintKey::kA, t_.start}, {HintKey::kB, t_.quit}};
       case InstallStep::kChooseIso:
         // A presses the step's main button: Browse until the file is valid, then Extract (X browses again); after a
         // wrong file, "Choose another file".
@@ -529,16 +581,18 @@ std::vector<App::Hint> App::PageHints() const {
         return {{HintKey::kA, t_.nav_play}, {HintKey::kX, t_.review_settings}};
     }
   }
+  if (std::optional<Hints> own = module_->PageHints(page_)) return *own;
   switch (page_) {
     case Page::kPlay:
       // Launcher 3.30: Y to the new version's page while there is one.
       if (!update_url_.empty() && NewerRelease()) {
-        return {{HintKey::kA, t_.hint_play}, {HintKey::kView, t_.hint_profile}, {HintKey::kY, t_.hint_update},
+        return {{HintKey::kA, t_.hint_select}, {HintKey::kBumpers, t_.hint_sections}, {HintKey::kY, t_.update_button},
                 {HintKey::kB, t_.quit}};
       }
-      return {{HintKey::kA, t_.hint_play}, {HintKey::kView, t_.hint_profile}, {HintKey::kB, t_.quit}};
+      return {{HintKey::kA, t_.hint_select}, {HintKey::kBumpers, t_.hint_sections}, {HintKey::kB, t_.quit}};
     case Page::kModsHighway:
     case Page::kModsGameplay:
+    case Page::kModsTiming:
     case Page::kModsStage:
     case Page::kModsSound:
     case Page::kModsTools:
@@ -549,14 +603,25 @@ std::vector<App::Hint> App::PageHints() const {
     case Page::kAudio:
     case Page::kGame:
     case Page::kOnline:
+      // GXNova's Settings: up and down, left and right change, X resets the row, B back to Home.
+      // A row's value being changed (A started it): left and right, A or B to end.
+      if (AnyRowEditing()) return {{HintKey::kArrows, t_.hint_change}, {HintKey::kA, t_.hint_done}};
+      return {{HintKey::kUpDown, t_.hint_navigate}, {HintKey::kA, t_.hint_edit}, {HintKey::kX, t_.hint_reset},
+              {HintKey::kB, t_.hint_back}};
+    case Page::kUpdates:
+      return {{HintKey::kUpDown, t_.hint_navigate}, {HintKey::kA, t_.hint_choose}, {HintKey::kY, t_.release_notes_title},
+              {HintKey::kB, t_.hint_back}};
+    case Page::kSaves:
+      // A backup's row: A restores it, X pins or unpins it, Y deletes it.
+      if (saves_focus_backup_) {
+        return {{HintKey::kUpDown, t_.hint_navigate}, {HintKey::kA, t_.saves_restore}, {HintKey::kX, t_.saves_pin_hint},
+                {HintKey::kY, t_.saves_delete}, {HintKey::kB, t_.hint_back}};
+      }
+      return {{HintKey::kUpDown, t_.hint_navigate}, {HintKey::kA, t_.hint_choose}, {HintKey::kB, t_.hint_back}};
+    case Page::kModsInstruments:
       // A row being changed: left and right step it, A (or B) ends it.
       if (AnyRowEditing()) return {{HintKey::kArrows, t_.hint_change}, {HintKey::kA, t_.hint_done}};
-      // Launcher 3.30: the Highway section's folder and image rows open something.
-      return {{HintKey::kA, settings_row_id_ == "highway_image"    ? t_.hint_choose_image
-                            : settings_row_id_ == "highway_folder" ? t_.hint_choose_folder
-                                                                   : t_.hint_edit},
-              {HintKey::kX, t_.hint_reset},
-              {HintKey::kY, t_.more_info},
+      return {{HintKey::kA, t_.hint_edit}, {HintKey::kX, t_.hint_reset}, {HintKey::kY, t_.more_info},
               {HintKey::kB, t_.hint_back}};
     case Page::kModsPacks:
       // Launcher next: the card's controls, a pack's switch, or the pack being prepared (A cancels it).
@@ -573,14 +638,42 @@ std::vector<App::Hint> App::PageHints() const {
       return {{HintKey::kA, t_.hint_use_profile}, {HintKey::kX, t_.edit}, {HintKey::kY, t_.create_profile},
               {HintKey::kB, t_.hint_back}};
     case Page::kProfile:
-      if (profile_tab_ == 0) return {{HintKey::kX, t_.edit_profile}, {HintKey::kB, t_.hint_back}};
-      return {{HintKey::kA, t_.hint_select}, {HintKey::kX, t_.edit_profile}, {HintKey::kB, t_.hint_back}};
+      if (profile_tab_ == 0) {
+        return {{HintKey::kBumpers, t_.hint_sections}, {HintKey::kX, t_.edit_profile}, {HintKey::kB, t_.hint_back}};
+      }
+      return {{HintKey::kBumpers, t_.hint_sections}, {HintKey::kA, t_.hint_choose}, {HintKey::kX, t_.edit_profile},
+              {HintKey::kB, t_.hint_back}};
     case Page::kProfileGame:
       return {{HintKey::kA, t_.hint_pin}, {HintKey::kX, t_.hint_filter}, {HintKey::kB, t_.my_games}};
     case Page::kProfileEdit:
       return {{HintKey::kA, edit_id_.empty() ? t_.create_profile : t_.save}, {HintKey::kArrows, t_.hint_choose},
               {HintKey::kB, t_.cancel}};
     case Page::kControls:
+      if (!old_pages_) {
+        // GXNova's (page_controls_board.cpp's controls_hints_): the devices, a row with buttons, one with values, a
+        // sensor, a fixed one, waiting for a button, calibrating.
+        switch (controls_hints_) {
+          case 1:
+            return {{HintKey::kUpDown, t_.hint_navigate}, {HintKey::kA, t_.hint_assign}, {HintKey::kX, t_.hint_clear},
+                    {HintKey::kY, t_.tips}, {HintKey::kB, t_.hint_back_list}};
+          case 2:
+            if (AnyRowEditing()) return {{HintKey::kArrows, t_.hint_change}, {HintKey::kA, t_.hint_done}};
+            return {{HintKey::kUpDown, t_.hint_navigate}, {HintKey::kA, t_.hint_edit}, {HintKey::kY, t_.tips},
+                    {HintKey::kB, t_.hint_back_list}};
+          case 3:
+            return {{HintKey::kUpDown, t_.hint_navigate}, {HintKey::kA, t_.hint_calibrate}, {HintKey::kY, t_.tips},
+                    {HintKey::kB, t_.hint_back_list}};
+          case 4:
+            return {{HintKey::kUpDown, t_.hint_navigate}, {HintKey::kY, t_.tips}, {HintKey::kB, t_.hint_back_list}};
+          case 5:
+            return {};  // B and Escape can be what is assigned: waiting cancels (the countdown)
+          case 6:
+            return {{HintKey::kB, t_.cancel}};
+          default:
+            return {{HintKey::kUpDown, t_.hint_navigate}, {HintKey::kA, t_.hint_choose}, {HintKey::kY, t_.tips},
+                    {HintKey::kB, t_.hint_back}};
+        }
+      }
       if (AnyRowEditing()) return {{HintKey::kArrows, t_.hint_change}, {HintKey::kA, t_.hint_done}};
       return {{HintKey::kA, t_.hint_select}, {HintKey::kX, t_.hint_clear}, {HintKey::kB, t_.hint_back}};
     case Page::kConvert:
@@ -600,6 +693,22 @@ std::vector<App::Hint> App::PageHints() const {
     case Page::kDlc: {
       // The folder mode's page has "More info" (Y); the extracting mode's, its installed rows only.
       constexpr bool folder = game::kDlcMode == game::DlcMode::kFolder;
+      // GXNova's (page_dlc_board.cpp): up and down, A on the row, X a game's packages all at once, Y the folder's help.
+      if (folder && !old_pages_) {
+        switch (dlc_focus_kind_) {
+          case 1:
+            return {{HintKey::kUpDown, t_.hint_navigate}, {HintKey::kA, t_.dlc_hint_fold},
+                    {HintKey::kX, dlc_focus_all_on_ ? t_.dlc_hint_all_off : t_.dlc_hint_all_on},
+                    {HintKey::kY, t_.more_info}, {HintKey::kB, t_.hint_back}};
+          case 2:
+          case 3:
+            return {{HintKey::kUpDown, t_.hint_navigate}, {HintKey::kA, t_.hint_change}, {HintKey::kY, t_.more_info},
+                    {HintKey::kB, t_.hint_back}};
+          default:
+            return {{HintKey::kUpDown, t_.hint_navigate}, {HintKey::kA, t_.hint_select}, {HintKey::kY, t_.more_info},
+                    {HintKey::kB, t_.hint_back}};
+        }
+      }
       switch (dlc_focus_kind_) {
         case 1:
           return {{HintKey::kA, t_.dlc_hint_fold},
@@ -618,14 +727,6 @@ std::vector<App::Hint> App::PageHints() const {
           if (!folder) return {{HintKey::kA, t_.hint_select}, {HintKey::kB, t_.hint_back}};
           return {{HintKey::kA, t_.hint_select}, {HintKey::kY, t_.more_info}, {HintKey::kB, t_.hint_back}};
       }
-    }
-    case Page::kUpdates: {
-      // Settings > Updates (launcher 3.30): the card's button's own words, the release notes on Y.
-      const Release* newer = NewerRelease();
-      if (update_url_.empty()) return {{HintKey::kY, t_.release_notes_title}, {HintKey::kB, t_.hint_back}};
-      return {{HintKey::kA, newer ? t_.update_button : updates_ ? t_.check_again : t_.check_updates},
-              {HintKey::kY, t_.release_notes_title},
-              {HintKey::kB, t_.hint_back}};
     }
     case Page::kAchievements:
       // A reveals a secret one in focus (or hides it again); the strip shows the one in focus without a key.
@@ -793,11 +894,17 @@ void App::TextSheetWindow(ImVec2 size) {
     if (!text_sheet_.text.empty()) {
       y += DrawParagraph(kText, ImVec2(left, y), width, 1.5f, col::kTextSoft, text_sheet_.text) + Px(20.0f);
     }
-    // The field, being typed in from the start (the keyboard's; a controller's A saves, B cancels).
-    if (first || text_sheet_.refocus) {
+    // The field. From a controller the on-screen keyboard (ui/keyboard.h) types it from the start, its Done saving,
+    // and A brings it back after B; else it is being typed in from the start with the keyboard.
+    const ImGuiID field = ImGui::GetID("##text_sheet_field");
+    if (!KeyboardOpen() && (first ? gamepad_used_ : ImGui::IsKeyPressed(ImGuiKey_GamepadFaceDown, false))) {
+      OpenKeyboard(field, text_sheet_.title, text_sheet_.text, text_sheet_.value, text_sheet_.max_chars);
+      RequestFocus(field);
+    } else if ((first || text_sheet_.refocus) && !KeyboardOpen()) {
       ImGui::SetKeyboardFocusHere();
-      text_sheet_.refocus = false;
     }
+    text_sheet_.refocus = false;
+    const bool typed = KeyboardDone(field);
     if (TextField("##text_sheet_field", ImRect(ImVec2(left, y), ImVec2(left + width, y + Px(48.0f))), &text_sheet_.value,
                   text_sheet_.max_chars, text_sheet_.hint)) {
       text_sheet_.error.clear();
@@ -807,11 +914,13 @@ void App::TextSheetWindow(ImVec2 size) {
       y += DrawParagraph(kError, ImVec2(left, y), width, 1.4f, col::kError, text_sheet_.error) + Px(6.0f);
     }
     y += Px(14.0f);
-    // Save and Cancel, the mouse's (the controller's A and B, the keyboard's Enter and Escape).
-    bool save = false;
+    // Save and Cancel, the mouse's (the on-screen keyboard's Done and the controller's B, the keyboard's Enter and
+    // Escape).
+    bool save = typed;
     {
       ImGui::PushItemFlag(ImGuiItemFlags_NoNav, true);
-      KeyButtonSpec spec{KeyLook::kPrimary, 'A', Type{Font::kSemiBold, 16}, 44, 18, 12, 22, 10};
+      // A controller's A types (the field has the focus), so the button does not show it.
+      KeyButtonSpec spec{KeyLook::kPrimary, gamepad_used_ ? char(0) : 'A', Type{Font::kSemiBold, 16}, 44, 18, 12, 22, 10};
       float save_width = KeyButtonWidth(spec, t_.save);
       if (KeyButton("##text_sheet_save", ImVec2(left + width - save_width, y), spec, t_.save).pressed) save = true;
       ButtonSpec cancel{ButtonKind::kGhost, Type{Font::kSemiBold, 16}, 44, 20, 12};
@@ -824,8 +933,7 @@ void App::TextSheetWindow(ImVec2 size) {
     }
     if (!first) {
       // Enter ends the typing and saves (ButtonPressed does not see the keyboard while it types).
-      if (ImGui::IsKeyPressed(ImGuiKey_Enter, false) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false) ||
-          ImGui::IsKeyPressed(ImGuiKey_GamepadFaceDown, false)) {
+      if (ImGui::IsKeyPressed(ImGuiKey_Enter, false) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false)) {
         save = true;
       }
       if (ButtonPressed(PadButton::kB) || (ImGui::IsMouseClicked(ImGuiMouseButton_Left) &&
@@ -838,6 +946,7 @@ void App::TextSheetWindow(ImVec2 size) {
       if (error.empty()) {
         close = true;
       } else {
+        if (typed) KeyboardRefuse(error);  // the on-screen keyboard stays, saying why
         text_sheet_.error = std::move(error);
         text_sheet_.refocus = true;  // typing again, to correct it
       }
@@ -905,88 +1014,6 @@ ItemState KeyButton(const char* id, ImVec2 pos, const KeyButtonSpec& spec, std::
     FocusRing(r, spec.radius);
   }
   return state;
-}
-
-void App::ConfirmWindow(ImVec2 size) {
-  if (!confirm_.open) {
-    return;
-  }
-  constexpr const char* kPopup = "##confirm";
-  // The press that asked (B, Escape, A on a button) is still down this frame: the dialog's own keys from the next.
-  const bool first = !confirm_.opened;
-  if (first) {
-    ImGui::OpenPopup(kPopup);
-  }
-  ImGuiViewport* viewport = ImGui::GetMainViewport();
-  ImVec2 origin = viewport->Pos;
-  ImGui::SetNextWindowPos(origin);
-  ImGui::SetNextWindowSize(size);
-  ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
-  ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
-  ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
-  ImGui::PushStyleColor(ImGuiCol_ModalWindowDimBg, IM_COL32(0, 0, 0, 0));
-  if (ImGui::BeginPopupModal(kPopup, nullptr,
-                             ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
-                                 ImGuiWindowFlags_NoBackground)) {
-    // As the DLC's dialog (launcher 3.18): a flat veil over the header and the page, the footer with the dialog's hints.
-    const float footer_height = Snap(Px(52.0f));
-    ImGui::GetWindowDrawList()->AddRectFilled(origin, ImVec2(origin.x + size.x, origin.y + size.y - footer_height),
-                                              Hex(0x000000, 158));
-    constexpr Type kTitle{Font::kDisplayMedium, 28, 0.015f};
-    constexpr Type kText{Font::kRegular, 15};
-    constexpr float kWidth = 520.0f;
-    constexpr float kPadding = 28.0f;
-    const float inner_width = Px(kWidth - kPadding * 2.0f);
-    const float title_height = DrawParagraph(kTitle, ImVec2(0, 0), inner_width, 1.15f, 0, confirm_.title, false);
-    const float text_height =
-        confirm_.text.empty() ? 0.0f : DrawParagraph(kText, ImVec2(0, 0), inner_width, 1.5f, 0, confirm_.text, false);
-    KeyButtonSpec cancel_spec{KeyLook::kGhost, 'B', Type{Font::kSemiBold, 16}, 48, 22, 12, 22, 10};
-    KeyButtonSpec action_spec{KeyLook::kPrimary, 'A', Type{Font::kSemiBold, 16}, 48, 22, 12, 22, 10};
-    float height = Px(kPadding) + title_height + (text_height > 0.0f ? Px(12.0f) + text_height : 0.0f) + Px(28.0f) +
-                   Px(48.0f) + Px(kPadding);
-    float width = Px(kWidth);
-    float space = size.y - footer_height;
-    ImRect card(Snap(ImVec2(origin.x + (size.x - width) * 0.5f, origin.y + (space - height) * 0.5f)),
-                Snap(ImVec2(origin.x + (size.x + width) * 0.5f, origin.y + (space + height) * 0.5f)));
-    FillRect(card, col::kCard, 18.0f);
-    StrokeRect(card, col::kHairline, 18.0f);
-    float x = card.Min.x + Px(kPadding);
-    float y = card.Min.y + Px(kPadding);
-    DrawParagraph(kTitle, ImVec2(x, y), inner_width, 1.15f, col::kText, confirm_.title);
-    y += title_height;
-    if (text_height > 0.0f) {
-      y += Px(12.0f);
-      DrawParagraph(kText, ImVec2(x, y), inner_width, 1.5f, col::kTextMuted, confirm_.text);
-      y += text_height;
-    }
-    y += Px(28.0f);
-    float right = card.Max.x - Px(kPadding);
-    float action_width = KeyButtonWidth(action_spec, confirm_.action);
-    float cancel_width = KeyButtonWidth(cancel_spec, t_.cancel);
-    bool cancel = KeyButton("##confirm_cancel", ImVec2(right - action_width - Px(12.0f) - cancel_width, y), cancel_spec,
-                            t_.cancel)
-                      .pressed;
-    if (first) {
-      ImGui::SetKeyboardFocusHere();
-    }
-    bool accept = KeyButton("##confirm_action", ImVec2(right - action_width, y), action_spec, confirm_.action).pressed;
-    // B, Escape, or a click on the veil outside the card: Cancel. (The footer's hints are the dialog's: PageHints.)
-    if (!first && (ImGui::IsKeyPressed(ImGuiKey_Escape, false) || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false) ||
-                   (ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !card.Contains(ImGui::GetIO().MousePos)))) {
-      cancel = true;
-    }
-    if (first) accept = cancel = false;
-    confirm_.opened = true;
-    if (accept || cancel) {
-      std::function<void()> action = accept ? std::move(confirm_.accept) : nullptr;
-      confirm_ = ConfirmDialog{};
-      ImGui::CloseCurrentPopup();
-      if (action) action();
-    }
-    ImGui::EndPopup();
-  }
-  ImGui::PopStyleColor();
-  ImGui::PopStyleVar(3);
 }
 
 }  // namespace launcher

@@ -4,6 +4,7 @@ Rock Band 4 Recomp
 Rock Band 4 (PlayStation 4, USA, CUSA02084, update 2.21) on Windows, from your own copy of the game.
 
   Rock Band 4 Launcher.exe   start here: options, and on the first run the game's install
+  gxnova.dll                 the launcher itself, which Rock Band 4 Launcher.exe opens
   RB4.exe                    Rock Band 4: the game's own code run natively, with the PS4 system and GPU layer
   game_code\                 the game's code from your copy (written by the first run)
   RB4Native.exe              a stand-in that starts RB4.exe (for launchers before 0.7.3 to update)
@@ -27,8 +28,9 @@ Keyboard (until a controller is connected): Enter = Options, N = Cross, B = Circ
 
 Licenses and source
 -------------------
-RB4.exe is built on shadPS4 (GPL-2.0-or-later, LICENSE.txt and licenses\), from mothership-q/shadPS4-rb4
-(branch rb4dx, commit 39e61201) with the patches in source\emulator\. Rock Band 4 Launcher.exe is RecompLauncher
-3.39.0 (MIT, Gustavo Garcia; licenses\RecompLauncher-*) with the patch in source\launcher\. Some fixes come from
-the Bloodborne PC port (Supermedo/bloodborne_pc, GPL-2.0-or-later), as each patch says.
+RB4.exe is built on shadPS4 (GPL-2.0-or-later, LICENSE.txt and licenses\), from mothership-q/shadPS4-rb4 (branch
+rb4dx, commit 39e61201) with the patches in source\emulator\. Rock Band 4 Launcher.exe and gxnova.dll are
+RecompLauncher 4.0.0 (commit 5af9d10; MIT, Gustavo Garcia; licenses\RecompLauncher-*) with the patch in
+source\launcher\. Some fixes come from the Bloodborne PC port (Supermedo/bloodborne_pc, GPL-2.0-or-later), as
+each patch says.
 Rock Band is a trademark of Harmonix Music Systems; this project is not affiliated with Harmonix or Sony.

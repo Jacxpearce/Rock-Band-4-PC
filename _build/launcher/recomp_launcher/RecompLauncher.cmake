@@ -1,4 +1,5 @@
-# The launcher's executable for a game: include() this file, then call recomp_launcher_add().
+# The launcher for a game: include() this file, then call recomp_launcher_add(). It makes gxnova.dll, the launcher, and
+# <target>, a small program that opens it; IN_GAME puts it in the game's own program as well (gxnova.h).
 #
 #   recomp_launcher_add(<target>
 #       OUTPUT_NAME <name>              the executable's name, without .exe ("Kameo Launcher")
@@ -8,61 +9,114 @@
 #       SDK_DIR <dir>                   the ReXGlue SDK tree: SDL3, Dear ImGui, toml++ and stb (its targets imgui and
 #                                       SDL3::SDL3 must exist)
 #       [INCLUDE_DIRS <dir>...]         more include directories (the game's src/ for project.h, res/ for version.h)
-#       [DEFAULT_GAME_ROOT <dir>])      a development build's game files: the launcher then skips the first run
+#       [DEFAULT_GAME_ROOT <dir>]       a development build's game files: the launcher then skips the first run
+#       [IN_GAME <game target>]         the launcher inside the game's executable, which calls gxnova::OpenLauncher first
+#       [MODULES <module>...])          what the launcher has beyond the common pages (module.h): guitar_hero, or none
 #
 #   recomp_launcher_add_profiles(<game target> SDK_DIR <dir>)
 #       the game executable reads which profile it runs with (profile_store.h's ForGame): the store's code compiled
 #       into it, without the launcher's UI
 #
-# Windows: SDL3 and Dear ImGui linked statically, drawn with Direct3D 11, nanosvg for the icons and art.
-# Linux (the Steam Deck): the same pages, drawn with SDL's GPU API (Vulkan); the *_posix.cpp files stand for the
-# Windows-only ones, and the RC script's RCDATA files are linked in (.incbin) for posix::Resource.
+# Windows only: SDL3 and Dear ImGui linked statically, drawn with Direct3D 11, nanosvg for the icons and art.
 
 set(RECOMP_LAUNCHER_DIR "${CMAKE_CURRENT_LIST_DIR}")
 
-# Linux: the RC script's files (`<ID> RCDATA "<file>"`), found as the resource compiler finds them (in `search`
-# order), linked into a generated source with .incbin: posix::Resource(<ID>) gives them. A change to one rebuilds it.
-function(recomp_launcher_resources rc out_cpp)
-  set(search_dirs ${ARGN})
-  file(STRINGS "${rc}" rc_lines REGEX "^[ \t]*IDR_[A-Z0-9_]+[ \t]+RCDATA[ \t]+\"")
-  set(asm "")
-  set(externs "")
-  set(table "")
-  set(files "")
-  foreach(line IN LISTS rc_lines)
-    string(REGEX MATCH "^[ \t]*(IDR_[A-Z0-9_]+)[ \t]+RCDATA[ \t]+\"([^\"]+)\"" matched "${line}")
-    set(id "${CMAKE_MATCH_1}")
-    set(name "${CMAKE_MATCH_2}")
-    set(found "")
-    foreach(search IN LISTS search_dirs)
-      if(NOT found AND EXISTS "${search}/${name}")
-        set(found "${search}/${name}")
+# audio_file.h (Ogg Vorbis, Opus, MP3, WAV), for the launcher and for a game that plays the player's own songs: the target
+# recomp_launcher_audio.
+function(recomp_launcher_audio)
+  if(TARGET recomp_launcher_audio)
+    return()
+  endif()
+  set(dir "${RECOMP_LAUNCHER_DIR}")
+  file(GLOB opus CONFIGURE_DEPENDS "${dir}/thirdparty/opus/src/*.c" "${dir}/thirdparty/opus/celt/*.c"
+      "${dir}/thirdparty/opus/silk/*.c")
+  add_library(recomp_launcher_opus STATIC ${opus})
+  target_compile_definitions(recomp_launcher_opus PRIVATE OPUS_BUILD USE_ALLOCA HAVE_LRINTF HAVE_LRINT)
+  target_include_directories(recomp_launcher_opus PUBLIC "${dir}/thirdparty/opus/include")
+  target_include_directories(recomp_launcher_opus PRIVATE "${dir}/thirdparty/opus/celt" "${dir}/thirdparty/opus/silk")
+  target_compile_options(recomp_launcher_opus PRIVATE -w)
+  add_library(recomp_launcher_audio STATIC "${dir}/guitar_hero/audio_file.cpp"
+      "${dir}/guitar_hero/vorbis.cpp" "${dir}/guitar_hero/loudness.cpp")
+  target_compile_definitions(recomp_launcher_audio PRIVATE UNICODE _UNICODE NOMINMAX)
+  target_include_directories(recomp_launcher_audio PUBLIC "${dir}/guitar_hero" PRIVATE "${dir}")
+  target_link_libraries(recomp_launcher_audio PRIVATE recomp_launcher_opus)
+endfunction()
+
+# The Guitar Hero module (guitar_hero/): the note highway's preview and pictures, the imports from other Guitar Hero
+# games, the Custom tab.
+function(recomp_launcher_add_guitar_hero target)
+  set(dir "${RECOMP_LAUNCHER_DIR}")
+  set(module "${dir}/guitar_hero")
+  target_sources(${target} PRIVATE
+      "${module}/guitar_hero.cpp"
+      "${module}/gh_options.cpp"
+      "${module}/gh_texts.cpp"
+      "${module}/page_highway.cpp"
+      "${module}/highway.cpp"
+      "${module}/page_characters.cpp"
+      "${module}/page_custom.cpp"
+      "${module}/page_custom_songs.cpp"
+      "${module}/page_song_generation.cpp"
+      "${module}/page_rescan.cpp"
+      "${module}/page_custom_board.cpp"
+      "${module}/page_custom_songs_board.cpp"
+      "${module}/clonehero_import.cpp"
+      "${module}/playlists.cpp"
+      "${module}/dlc_index.cpp"
+      "${module}/rockband_import.cpp"
+      "${module}/rb_face.cpp"
+      "${module}/backing_voices.cpp"
+      "${module}/rb_performance.cpp"
+      "${module}/sng_file.cpp"
+      "${module}/character_preview.cpp"
+      "${module}/page_import.cpp"
+      "${module}/page_import_board.cpp"
+      "${module}/character_import.cpp"
+      "${module}/gh_formats.cpp"
+      "${module}/gh_models.cpp"
+      "${module}/hair_cloth.cpp"
+      "${module}/highway_import.cpp"
+      "${module}/gh_qb_files.cpp"
+      "${module}/drum_ai.cpp"
+      "${module}/drum_classify.cpp"
+      "${module}/drum_hits.cpp"
+      "${module}/lip_sync.cpp"
+      "${module}/song_import.cpp"
+      "${module}/stage_show.cpp"
+      "${module}/venue_import.cpp"
+      "${module}/vocal_chart.cpp"
+      "${module}/venue_wt_anims.cpp"
+      "${module}/ska_v0.cpp"
+      "${module}/venue_wt_models.cpp"
+      "${module}/wtde_skin.cpp"
+      "${module}/xenos_tex.cpp"
+      "${module}/qb_script.cpp"
+      "${dir}/thirdparty/meshoptimizer/simplifier.cpp"
+      "${dir}/thirdparty/meshoptimizer/allocator.cpp")
+  target_include_directories(${target} PRIVATE "${module}" "${dir}/thirdparty/meshoptimizer"
+      "${dir}/thirdparty/onnxruntime")
+  recomp_launcher_audio()
+  target_link_libraries(${target} PRIVATE recomp_launcher_audio dxgi)
+
+  set(RECOMP_LAUNCHER_DRUM_AI_DIR "" CACHE PATH "Directory containing the optional drum AI redistributables")
+  if(RECOMP_LAUNCHER_DRUM_AI_DIR)
+    set(drum_ai_files)
+    foreach(file onnxruntime.dll DirectML.dll drums.fp16.onnx)
+      set(source "${RECOMP_LAUNCHER_DRUM_AI_DIR}/${file}")
+      if(NOT EXISTS "${source}")
+        message(FATAL_ERROR "Missing drum AI asset: ${source}")
       endif()
+      list(APPEND drum_ai_files "${source}")
     endforeach()
-    if(NOT found)
-      message(FATAL_ERROR "${rc}: ${name} (${id}) was not found in ${search_dirs}")
-    endif()
-    list(APPEND files "${found}")
-    string(APPEND asm "    \".section .rodata.launcher_resources,\\\"a\\\"\\n.balign 16\\n${id}_start:\\n"
-                      ".incbin \\\"${found}\\\"\\n${id}_end:\\n.byte 0\\n.previous\\n\"\n")
-    string(APPEND externs "extern \"C\" const char ${id}_start[];\nextern \"C\" const char ${id}_end[];\n")
-    string(APPEND table "      {${id}, ${id}_start, ${id}_end},\n")
-  endforeach()
-  set(content "// Generated by RecompLauncher.cmake from ${rc}: its RCDATA files, linked in.\n\n")
-  string(APPEND content "#include <cstddef>\n#include <string_view>\n\n#include \"posix.h\"\n#include \"resources.h\"\n\n")
-  string(APPEND content "__asm__(\n${asm});\n\n${externs}\n")
-  string(APPEND content "namespace launcher::posix {\n\nstd::string_view Resource(int id) {\n")
-  string(APPEND content "  struct Entry {\n    int id;\n    const char* start;\n    const char* end;\n  };\n")
-  string(APPEND content "  static const Entry kEntries[] = {\n${table}  };\n")
-  string(APPEND content "  for (const Entry& e : kEntries) {\n")
-  string(APPEND content "    if (e.id == id) return std::string_view(e.start, std::size_t(e.end - e.start));\n  }\n")
-  string(APPEND content "  return {};\n}\n\n}  // namespace launcher::posix\n")
-  file(CONFIGURE OUTPUT "${out_cpp}" CONTENT "${content}" @ONLY)
-  set_source_files_properties("${out_cpp}" PROPERTIES OBJECT_DEPENDS "${files}")
+    set_property(TARGET ${target} APPEND PROPERTY LINK_DEPENDS "${drum_ai_files}")
+    add_custom_command(TARGET ${target} POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different ${drum_ai_files} "$<TARGET_FILE_DIR:${target}>"
+        VERBATIM)
+  endif()
 endfunction()
 
 function(recomp_launcher_add target)
-  cmake_parse_arguments(ARG "" "OUTPUT_NAME;GAME_DIR;RC;SDK_DIR;DEFAULT_GAME_ROOT" "INCLUDE_DIRS" ${ARGN})
+  cmake_parse_arguments(ARG "" "OUTPUT_NAME;GAME_DIR;RC;SDK_DIR;DEFAULT_GAME_ROOT;IN_GAME" "INCLUDE_DIRS;MODULES" ${ARGN})
   foreach(required OUTPUT_NAME GAME_DIR RC SDK_DIR)
     if(NOT ARG_${required})
       message(FATAL_ERROR "recomp_launcher_add(${target}): ${required} is missing")
@@ -70,35 +124,47 @@ function(recomp_launcher_add target)
   endforeach()
   set(dir "${RECOMP_LAUNCHER_DIR}")
 
-  set(common_sources
+  # The launcher: gxnova.dll (gxnova.h).
+  set(dll ${target}_dll)
+  add_library(${dll} SHARED
+      "${dir}/main.cpp"
+      "${dir}/launcher_log.cpp"
       "${dir}/app.cpp"
       "${dir}/shell.cpp"
+      "${dir}/board_shell.cpp"
       "${dir}/settings.cpp"
       "${dir}/texts.cpp"
-      "${dir}/page_play.cpp"
+      "${dir}/page_home.cpp"
       "${dir}/page_settings.cpp"
+      "${dir}/page_settings_board.cpp"
       "${dir}/page_controls.cpp"
+      "${dir}/page_controls_board.cpp"
       "${dir}/controllers.cpp"
       "${dir}/page_keyboard.cpp"
       "${dir}/page_microphone.cpp"
       "${dir}/page_updates.cpp"
-      "${dir}/page_highway.cpp"
-      "${dir}/highway.cpp"
       "${dir}/page_achievements.cpp"
       "${dir}/page_install.cpp"
       "${dir}/page_dlc.cpp"
+      "${dir}/page_dlc_board.cpp"
       "${dir}/page_dlc_install.cpp"
       "${dir}/dlc.cpp"
       "${dir}/page_mod_packs.cpp"
+      "${dir}/page_mod_packs_board.cpp"
       "${dir}/mod_packs.cpp"
       "${dir}/page_pipelines.cpp"
       "${dir}/pipelines.cpp"
       "${dir}/iso.cpp"
       "${dir}/install.cpp"
       "${dir}/achievements.cpp"
+      "${dir}/net.cpp"
       "${dir}/updater.cpp"
       "${dir}/zip.cpp"
       "${dir}/profile_store.cpp"
+      "${dir}/save_backups.cpp"
+      "${dir}/data_import.cpp"
+      "${dir}/prepare.cpp"
+      "${dir}/page_saves.cpp"
       "${dir}/page_profile.cpp"
       "${dir}/page_profiles.cpp"
       "${dir}/page_profile_summary.cpp"
@@ -110,66 +176,85 @@ function(recomp_launcher_add target)
       "${dir}/character_mods.cpp"
       "${dir}/page_characters.cpp"
       "${dir}/clone_hero_library.cpp"
+      "${dir}/picture.cpp"
+      "${dir}/ui/gfx.cpp"
       "${dir}/ui/ui.cpp"
+      "${dir}/ui/board.cpp"
+      "${dir}/ui/backdrop.cpp"
+      "${dir}/ui/keyboard.cpp"
       "${ARG_GAME_DIR}/game.cpp"
-      "${ARG_SDK_DIR}/thirdparty/imgui/backends/imgui_impl_sdl3.cpp")
-  if(WIN32)
-    add_executable(${target} WIN32 ${common_sources}
-        "${dir}/main.cpp"
-        "${dir}/launcher_log.cpp"
-        "${dir}/net.cpp"
-        "${dir}/picture.cpp"
-        "${dir}/ui/gfx.cpp"
-        "${ARG_SDK_DIR}/thirdparty/imgui/backends/imgui_impl_dx11.cpp"
-        "${ARG_RC}")
+      "${ARG_SDK_DIR}/thirdparty/imgui/backends/imgui_impl_sdl3.cpp"
+      "${ARG_SDK_DIR}/thirdparty/imgui/backends/imgui_impl_dx11.cpp"
+      "${ARG_RC}")
+  set_target_properties(${dll} PROPERTIES OUTPUT_NAME "gxnova" PREFIX "" DEBUG_POSTFIX "" RELWITHDEBINFO_POSTFIX "")
+  # The module (module.h): one at most, its files in a folder of its own.
+  if(NOT ARG_MODULES)
+    target_sources(${dll} PRIVATE "${dir}/module_none.cpp")
+  elseif(ARG_MODULES STREQUAL "guitar_hero")
+    recomp_launcher_add_guitar_hero(${dll})
   else()
-    set(resources_cpp "${CMAKE_CURRENT_BINARY_DIR}/${target}_resources.cpp")
-    recomp_launcher_resources("${ARG_RC}" "${resources_cpp}" "${dir}" "${ARG_GAME_DIR}" ${ARG_INCLUDE_DIRS})
-    add_executable(${target} ${common_sources}
-        "${dir}/main_posix.cpp"
-        "${dir}/launcher_log_posix.cpp"
-        "${dir}/net_posix.cpp"
-        "${dir}/picture_posix.cpp"
-        "${dir}/posix.cpp"
-        "${dir}/ui/gfx_sdlgpu.cpp"
-        "${ARG_SDK_DIR}/thirdparty/imgui/backends/imgui_impl_sdlgpu3.cpp"
-        "${resources_cpp}")
-    # Next to the game: found where it is (the folder can move), without the SDK's shared libraries.
-    set_target_properties(${target} PROPERTIES BUILD_RPATH "$ORIGIN" INSTALL_RPATH "$ORIGIN")
+    message(FATAL_ERROR "recomp_launcher_add(${target}): MODULES ${ARG_MODULES}: no such module (guitar_hero)")
   endif()
-  set_target_properties(${target} PROPERTIES OUTPUT_NAME "${ARG_OUTPUT_NAME}")
-  target_compile_definitions(${target} PRIVATE UNICODE _UNICODE NOMINMAX IMGUI_DEFINE_MATH_OPERATORS)
+  target_compile_definitions(${dll} PRIVATE UNICODE _UNICODE NOMINMAX IMGUI_DEFINE_MATH_OPERATORS)
   if(ARG_DEFAULT_GAME_ROOT)
-    target_compile_definitions(${target} PRIVATE LAUNCHER_DEFAULT_GAME_ROOT="${ARG_DEFAULT_GAME_ROOT}")
+    target_compile_definitions(${dll} PRIVATE LAUNCHER_DEFAULT_GAME_ROOT="${ARG_DEFAULT_GAME_ROOT}")
   endif()
   # The game's folder first: its game.h and palette.h are what the common code includes.
-  target_include_directories(${target} PRIVATE "${ARG_GAME_DIR}" "${dir}" ${ARG_INCLUDE_DIRS} "${dir}/thirdparty/nanosvg"
-      "${ARG_SDK_DIR}/thirdparty/imgui/backends" "${ARG_SDK_DIR}/thirdparty/tomlplusplus"
+  target_include_directories(${dll} PRIVATE "${ARG_GAME_DIR}" "${dir}" ${ARG_INCLUDE_DIRS} "${dir}/thirdparty/nanosvg"
+      "${dir}/thirdparty/stb" "${ARG_SDK_DIR}/thirdparty/imgui/backends" "${ARG_SDK_DIR}/thirdparty/tomlplusplus"
       "${ARG_SDK_DIR}/thirdparty/inja/third_party/include" "${ARG_SDK_DIR}/thirdparty/stb")
-  if(WIN32)
-    target_link_libraries(${target} PRIVATE imgui SDL3::SDL3 d3d11 dxgi d3dcompiler shcore windowscodecs ole32 winhttp
-        bcrypt shell32 secur32 iphlpapi ws2_32)
+  # Dear ImGui: the SDK's imgui target where it has one (before 0.13); SDK 0.13 builds it into its rexbase library for
+  # the game, so the launcher compiles its sources itself, with ImGui's default configuration.
+  if(TARGET imgui)
+    target_link_libraries(${dll} PRIVATE imgui)
   else()
-    find_package(Threads REQUIRED)
-    target_link_libraries(${target} PRIVATE imgui SDL3::SDL3 Threads::Threads ${CMAKE_DL_LIBS})
-    target_link_options(${target} PRIVATE -static-libstdc++ -static-libgcc)
+    target_sources(${dll} PRIVATE "${ARG_SDK_DIR}/thirdparty/imgui/imgui.cpp"
+        "${ARG_SDK_DIR}/thirdparty/imgui/imgui_draw.cpp" "${ARG_SDK_DIR}/thirdparty/imgui/imgui_tables.cpp"
+        "${ARG_SDK_DIR}/thirdparty/imgui/imgui_widgets.cpp")
+    target_include_directories(${dll} PRIVATE "${ARG_SDK_DIR}/thirdparty/imgui")
   endif()
+  # SDL3: static before SDK 0.13, its DLL with 0.13 (SDL3.dll, beside the game's executable already).
+  target_link_libraries(${dll} PRIVATE SDL3::SDL3 d3d11 dxgi d3dcompiler shcore windowscodecs ole32 winhttp
+      bcrypt shell32 secur32 iphlpapi ws2_32 normaliz)
   # Xbox One guitars' tilt through GameInput, as the SDK's SDL driver reads it (an SDK with its GameInput header and
-  # reader, the ghmetal line's change 110; without them the Controls page reads those guitars as SDL gives them).
-  set(gameinput_reader "${ARG_SDK_DIR}/src/input/sdl/gameinput_instruments.cpp")
-  if(WIN32 AND EXISTS "${gameinput_reader}" AND EXISTS "${ARG_SDK_DIR}/thirdparty/gameinput/include/GameInput.h")
-    target_sources(${target} PRIVATE "${gameinput_reader}")
-    target_include_directories(${target} PRIVATE "${ARG_SDK_DIR}/src/input/sdl"
-        "${ARG_SDK_DIR}/thirdparty/gameinput/include")
-    target_compile_definitions(${target} PRIVATE LAUNCHER_HAS_GAMEINPUT=1)
+  # reader, the ghmetal line's change 110: src/input/sdl before SDK 0.13, src/hid/sdl3 with it; without them the
+  # Controls page reads those guitars as SDL gives them).
+  foreach(reader_dir "src/hid/sdl3" "src/input/sdl")
+    set(gameinput_reader "${ARG_SDK_DIR}/${reader_dir}/gameinput_instruments.cpp")
+    if(EXISTS "${gameinput_reader}" AND EXISTS "${ARG_SDK_DIR}/thirdparty/gameinput/include/GameInput.h")
+      target_sources(${dll} PRIVATE "${gameinput_reader}")
+      target_include_directories(${dll} PRIVATE "${ARG_SDK_DIR}/${reader_dir}"
+          "${ARG_SDK_DIR}/thirdparty/gameinput/include")
+      target_compile_definitions(${dll} PRIVATE LAUNCHER_HAS_GAMEINPUT=1)
+      if(reader_dir STREQUAL "src/hid/sdl3")
+        target_compile_definitions(${dll} PRIVATE LAUNCHER_GAMEINPUT_IN_HID=1)
+      endif()
+      break()
+    endif()
+  endforeach()
+
+  # The launcher's own program, which opens it. The game's resource script gives it its icon and file properties, and
+  # with GXNOVA_HOST defined leaves the fonts and the art to the DLL.
+  add_executable(${target} WIN32 "${dir}/gxnova_host.cpp" "${ARG_RC}")
+  set_target_properties(${target} PROPERTIES OUTPUT_NAME "${ARG_OUTPUT_NAME}")
+  target_compile_definitions(${target} PRIVATE UNICODE _UNICODE NOMINMAX GXNOVA_HOST=1
+      "$<$<COMPILE_LANGUAGE:CXX>:GXNOVA_HOST_NAME=L\"${ARG_OUTPUT_NAME}\">")
+  target_include_directories(${target} PRIVATE "${ARG_GAME_DIR}" "${dir}" ${ARG_INCLUDE_DIRS})
+  add_dependencies(${target} ${dll})
+  # The launcher inside the game's own program: its main calls gxnova::OpenLauncher (gxnova.h) first.
+  if(ARG_IN_GAME)
+    target_compile_definitions(${dll} PRIVATE GXNOVA_IN_GAME=1)
+    target_compile_definitions(${ARG_IN_GAME} PRIVATE GXNOVA_IN_GAME=1)
+    target_include_directories(${ARG_IN_GAME} PRIVATE "${dir}")
+    add_dependencies(${ARG_IN_GAME} ${dll})
   endif()
 
   # The resource compiler gets the same include directories, where it also looks for the files a resource names: the
   # script finds "fonts/..." here and "art/..." in the game's folder. A change to any of them rebuilds the resources.
   # The icon (icon.ico, icon.png beside the resource script) too: a new icon rebuilds the resources.
   get_filename_component(rc_dir "${ARG_RC}" DIRECTORY)
-  file(GLOB resources CONFIGURE_DEPENDS "${dir}/fonts/*.ttf" "${ARG_GAME_DIR}/art/*.svg" "${dir}/launcher_version.h"
-       "${rc_dir}/icon.ico" "${rc_dir}/icon.png")
+  file(GLOB resources CONFIGURE_DEPENDS "${dir}/fonts/*.ttf" "${ARG_GAME_DIR}/art/*.svg"
+      "${ARG_GAME_DIR}/art/*.jpg" "${dir}/launcher_version.h" "${rc_dir}/icon.ico" "${rc_dir}/icon.png")
   set_source_files_properties("${ARG_RC}" PROPERTIES OBJECT_DEPENDS "${resources}")
 endfunction()
 
@@ -180,9 +265,5 @@ function(recomp_launcher_add_profiles target)
   endif()
   target_sources(${target} PRIVATE "${RECOMP_LAUNCHER_DIR}/profile_store.cpp")
   target_include_directories(${target} PRIVATE "${RECOMP_LAUNCHER_DIR}" "${ARG_SDK_DIR}/thirdparty/tomlplusplus")
-  if(WIN32)
-    target_link_libraries(${target} PRIVATE shell32 ole32)
-  else()
-    target_sources(${target} PRIVATE "${RECOMP_LAUNCHER_DIR}/posix.cpp")
-  endif()
+  target_link_libraries(${target} PRIVATE shell32 ole32)
 endfunction()

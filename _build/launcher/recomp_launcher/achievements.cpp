@@ -28,6 +28,7 @@
 
 #include "dlc.h"
 #include "game.h"
+#include "game_process.h"
 #include "install.h"
 #include "launcher_log.h"
 #include "picture.h"
@@ -438,6 +439,10 @@ std::filesystem::path AchievementsFolder(const std::filesystem::path& exe_dir) {
   wchar_t name[16];
   std::swprintf(name, std::size(name), L"%08X.info.toml", game::kTitleId);
   std::error_code ec;
+  // RecompLauncher's data folder (gxnova_mode.h): the game's user data is there, and nothing is looked for elsewhere.
+  if (const std::filesystem::path data = gxnova::DataUserFolder(); !data.empty()) {
+    return data / L"achievements";
+  }
   std::filesystem::path portable = exe_dir / L"userdata" / L"achievements";
   if (std::filesystem::exists(portable / name, ec)) {
     return portable;
@@ -617,26 +622,7 @@ bool WriteAchievementList(const std::filesystem::path& exe_dir) {
   return false;
 #endif
   std::filesystem::path game = exe_dir / game::kRecompExecutable;
-#ifndef _WIN32
-  posix::Child process;
-  posix::Child::Options options;
-  options.folder = exe_dir;
-  options.quiet = true;
-  std::string error;
-  if (!process.Start(game, {"--achievements_cache_only=true"}, options, &error)) {
-    Log("achievements: the game could not be started to write their list (%s)", error.c_str());
-    return false;
-  }
-  Log("achievements: the game writes their list (process %u)", process.id());
-  if (!process.Wait(30000)) {
-    Log("achievements: the game did not finish in 30 s: stopped");
-    process.Kill();
-  } else {
-    Log("achievements: the list written");
-  }
-  return true;
-#else
-  std::wstring command_line = L"\"" + game.wstring() + L"\" --achievements_cache_only=true";
+  std::wstring command_line = GameCommandLine(game) + L" --achievements_cache_only=true";
   STARTUPINFOW startup = {sizeof(startup)};
   PROCESS_INFORMATION process = {};
   if (!CreateProcessW(game.c_str(), command_line.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr,
@@ -655,7 +641,6 @@ bool WriteAchievementList(const std::filesystem::path& exe_dir) {
   }
   CloseHandle(process.hProcess);
   return true;
-#endif
 }
 
 std::string FormatDate(uint64_t filetime, uint32_t language) {

@@ -9,6 +9,7 @@
 #include <SDL3/SDL_scancode.h>
 #include <SDL3/SDL_video.h>
 
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
@@ -29,14 +30,21 @@
 #include "character_mods.h"
 #include "clone_hero_library.h"
 #include "convert.h"
+#include "control_rows.h"
 #include "dlc.h"
-#include "highway.h"
 #include "install.h"
 #include "mod_packs.h"
+#include "module.h"
 #include "picture.h"
 #include "pipelines.h"
 #include "profile_store.h"
+#include "data_import.h"
+#include "save_backups.h"
 #include "updater.h"
+
+namespace launcher {
+struct OptionRow;
+}
 #include "settings.h"
 #include "texts.h"
 #include "ui/ui.h"
@@ -48,36 +56,19 @@ extern const char* const kVersion;
 // The common launcher code's version (launcher_version.h), the same in every game: the sidebar, the Updates page.
 extern const char* const kLauncherVersion;
 
+// Whether one of GXNova's modules runs in the mode the launcher started in (gxnova_mode.h, game.h's kModules).
+inline bool ModuleOn(gxnova::Module module) { return gxnova::ModuleOn(game::kModules, module); }
+
 // Opens a web page in the default browser.
 void OpenUrl(const char* url);
 // Opens a folder in Explorer.
 void OpenFolder(const std::filesystem::path& folder);
 
 
-// kDlc only when the game takes downloadable content (game::kHasDlcPage). The Settings tab's categories, kDisplay to
-// kOnline (launcher 3.28): kEffects only when the game has screen effects to turn off, kOnline only when the game plays
-// online (game::kHasOnline); the others always. kProfiles .. kProfileEdit are not tabs: the header's avatar opens
-// kProfiles, the others follow from it.
-// Launcher 3.30 (Gustavo's "mods-galeria" mockup): Mods is a tab of its own, its sections kModsHighway to kModsTools,
-// and Updates the Settings tab's last category. Launcher next: kModsPacks, the mod packs, only when the game has them
-// (game::kHasModPacks).
-enum class Page : int {
-  kPlay, kDlc, kAchievements, kModsHighway, kModsGameplay, kModsStage, kModsSound, kModsTools, kModsPacks, kControls,
-  kDisplay, kGraphics, kEffects, kAudio, kGame, kOnline, kUpdates,
-  kProfiles, kProfile, kProfileGame, kProfileEdit,
-  kConvert,  // launcher next (convert.h, game::kHasConvert): after the others, their numbers unchanged
-  kControlsGlyphs,  // launcher next: the Controls tab's Glyphs section (its first, Controllers, is kControls)
-  kCharacters,      // launcher next: a PlayStation 4 game's Mods tab, its custom characters (character_mods.h)
-  kCount
-};
-// The Controls tab's sections (launcher next): Controllers (kControls) and Glyphs.
-inline constexpr bool IsControlsPage(Page page) { return page == Page::kControls || page == Page::kControlsGlyphs; }
-// The Settings tab's categories, kDisplay to kUpdates.
-inline constexpr bool IsSettingsPage(Page page) { return page >= Page::kDisplay && page <= Page::kUpdates; }
-// The Mods tab's sections, kModsHighway to kModsPacks.
-inline constexpr bool IsModsPage(Page page) { return page >= Page::kModsHighway && page <= Page::kModsPacks; }
 // A page's name, for the log.
 const char* PageName(Page page);
+// The modules off in this mode, for the log ("updates, save backups"; "none").
+std::string ModulesOffText();
 
 class App {
  public:
@@ -98,6 +89,8 @@ class App {
   void WaitForTasks();
   // Something is changing on screen (a key being assigned, a message): keep drawing.
   bool Busy() const;
+  // Not busy, but a progress bar moves: a few frames a second (Module::Progressing).
+  bool Progressing() const;
   // What makes it busy, for the log ("" when nothing).
   std::string BusyReasons() const;
   // A key is being assigned: the controller does not navigate meanwhile (B cancels).
@@ -121,6 +114,10 @@ class App {
   // Play, before the game starts (main.cpp): true when NativeXRenderer's pipelines are compiled first ("Compiling
   // shaders", pipelines.h; the launcher's screen until then, and Play again after). False the second time.
   bool PreparePipelinesFirst(const std::wstring& arguments);
+  // Play, before the game starts (main.cpp): the saves backed up when they changed (Settings > Saves).
+  void BackupSavesBeforePlay();
+  // Play without the game's files under RecompLauncher (setup_missing_): refused, Home saying why. True when refused.
+  bool RefusePlayWithoutSetup();
   // Play started the game (main.cpp): until its window shows, the launcher draws "Starting the game…" over its
   // page and takes no input.
   void GameStarted();
@@ -128,11 +125,19 @@ class App {
   // The game exited (the launcher shows again): back on the Play page with PLAY focused, the achievements read
   // again, and a notice when the exit code is not 0.
   void GameExited(uint32_t exit_code);
+  // Play could not start the game (main.cpp): why, and the system's code ("" for none), in a notice on Home.
+  void StartFailed(std::string why, std::string code);
+  // Cancel on "Starting the game…" (its button, Escape): main.cpp ends the game that is starting.
+  void CancelStart() { cancel_start_ = true; }
+  bool StartCancelled() const { return cancel_start_; }
   // While the game runs (main.cpp, at least once a minute): its playtime so far written to the profile.
   void GameTick();
 
   // The arguments of the launcher's next start after an update (main.cpp): it names the version it came from.
   std::string UpdatedFromArgument() const;
+
+  // The module's pages (module.h) use the launcher's own state and widgets as its own pages do.
+  friend class GuitarHero;
 
  private:
   // A setting changed: the options file (game::kOptionsFile) is written at once.
@@ -144,14 +149,11 @@ class App {
   // The shell (shell.cpp): the art under every page, darkened by `dim` (0 to 1); the header with the tabs, Donate and
   // the profile's avatar; the footer with the controller, the version and the controller's hints for the page.
   // kA .. kY and kView are ui::Button's (the same order).
-  enum class HintKey { kA, kB, kX, kY, kLB, kRB, kView, kBumpers, kArrows };
-  struct Hint {
-    HintKey key;
-    const char* label;
-  };
+  using HintKey = launcher::HintKey;
+  using Hint = launcher::Hint;
   // The frame's contents (Frame draws them, then the page's fade-in and the focus frame over every window).
   void FrameContents(ImVec2 size);
-  void Background(ImVec2 size, float dim);
+  void Background(ImVec2 size, float dim);  // board_shell.cpp
   // Launcher 3.35: under the pages other than Play, the window's color and the whole art at 9 % over it.
   void BackgroundFaint(ImVec2 size);
   // Launcher 3.18: "More info" (Y on a page): a panel at the right over a flat veil, the page's long help in it, the
@@ -198,10 +200,19 @@ class App {
     std::string title;
     std::string text;
     std::string action;
+    ui::Icon icon = ui::Icon::kAlert;
     std::function<void()> accept;
+    // Optional: Cancel's own label ("Not now"; empty: "Cancel"), and what Cancel does besides closing.
+    std::string cancel_label;
+    std::function<void()> decline;
+    // The buttons: 2 (Cancel and the action), 1 (the action only; B and Escape do nothing) or 0 (none: a step that
+    // runs, which its owner closes). `busy`: a turning ring in place of the icon.
+    int buttons = 2;
+    bool busy = false;
   };
-  void AskConfirm(std::string title, std::string text, std::string action, std::function<void()> accept);
-  void AskOpenUrl(const char* url);
+  void AskConfirm(std::string title, std::string text, std::string action, std::function<void()> accept,
+                  ui::Icon icon = ui::Icon::kAlert);
+  void AskOpenUrl(const char* url, ui::Icon icon = ui::Icon::kGlobe);
   void AskQuit();
   void ConfirmWindow(ImVec2 size);
   ConfirmDialog confirm_;
@@ -212,6 +223,35 @@ class App {
   void Header(const ImRect& rect);
   void Footer(const ImRect& rect, std::span<const Hint> hints);
   std::vector<Hint> PageHints() const;
+  // GXNova's shell (board_shell.cpp): the sections and what is at their right, over the window's top; the hints at its
+  // bottom right, `margin` and `bottom` dp from its edges, the launcher's version at the left with `version`. A hint
+  // clicked: its key (kLB or kRB for the sections').
+  struct BarPress {
+    bool pressed = false;
+    HintKey key = HintKey::kA;
+  };
+  void TopBar(const ImRect& window);
+  // Support (Donate) with its right edge at `right`, centred on `cy`; where it starts.
+  float SupportButton(float right, float cy);
+  // The first run's bar: the game's name, the steps, Support.
+  void InstallBar(const ImRect& window);
+  // The page's own hints, a click on one its button's press in the next frame: Pressed, for a controller's button or
+  // its hint; HintClicked, for the hint alone (A's: what has the focus is pressed, App::FrameContents).
+  void PageBar(const ImRect& window, float margin, float bottom, bool version);
+  bool HintClicked(HintKey key) const { return hint_now_ && hint_key_ == key; }
+  bool Pressed(ui::PadButton button) const { return ui::ButtonPressed(button) || HintClicked(HintKey(int(button))); }
+  bool hint_now_ = false, hint_next_ = false;
+  HintKey hint_key_ = HintKey::kA;
+  // Under the screens other than Home: the background blurred and dark.
+  void PageBackground(const ImRect& window);
+  BarPress BottomBar(const ImRect& window, std::span<const Hint> hints, float margin, float bottom, bool version);
+  // The connected controller (shell.cpp): a guitar first, then a drum kit, then any other.
+  struct Device {
+    ui::Icon icon = ui::Icon::kKeyboard;
+    bool connected = false;
+    int kind = 0;  // 0 keyboard and mouse, 1 guitar, 2 drum kit, 3 gamepad
+  };
+  static Device ConnectedDevice();
   // The header and the footer over the page, each a child window of its own; the header's controls join the page's
   // navigation (up from its top), the footer's hints take none.
   void Chrome(ImVec2 size);
@@ -227,12 +267,24 @@ class App {
   // stays. ImGui's own choice would take the nearest control, which can be the next column's (a list in a child
   // window). True when the focus was in the column and a move was taken.
   bool ColumnNav(std::span<const std::array<ImGuiID, 2>> rows);
+  void SideColumnNav();
   void Donate();
 
   // Pages, each in its own file (page_*.cpp). `rect` is the area right of the sidebar.
-  void PlayPage(const ImRect& rect);
+  void HomePage(ImVec2 size);  // page_home.cpp
+  // GXNova's other screens, between its two bars.
+  void BoardPage(ImVec2 size);
+  // A page in GXNova's design; the others are shell.cpp's.
+  // The DLC tab in the folder mode (game::kDlcMode) and its sections.
+  static bool IsBoardPage(Page page);
+  // A PlayStation 4 game's pages not redrawn for GXNova yet (shell.cpp): drawn as before, under the older header.
+  static bool IsOlderPage(Page page);
+  // The tab a page is under: the settings' categories are one; the profile's pages none (kCount).
+  static Page TabOf(Page page);
+  ImGuiID last_page_focus_ = 0;  // page_focus_ as the last frame left it
+  void HomeNotice(const ImRect& window);
   void DlcPage(const ImRect& rect);
-  void AchievementsPage(const ImRect& rect);
+  void AchievementsPage(const ImRect& window);
   // The Controls tab (page_controls.cpp): the devices, the chosen one's mapping, its help. Its rows, in the mapping's
   // scrolling region at `origin` (pixels), `width` wide: a controller's (page_controls.cpp) or the keyboard's
   // (page_keyboard.cpp). Each returns their height.
@@ -286,6 +338,47 @@ class App {
   const std::string& PadKey(SDL_JoystickID id);
   void UpdateMicMeter();
   void CloseMicMeter();
+  // GXNova's Controls (page_controls_board.cpp, Gustavo's 2026-12-11 design, WoR-Controles-*): the devices
+  // (page_controls.cpp; the chosen one marked), choosing one, a device's rows as data (a controller's, the keyboard's,
+  // the microphone's: each in its page's file), its reset, its tips (Y), and the page.
+  std::vector<ControlDevice> ControlDevices();
+  void ChooseControlDevice(const ControlDevice& device);
+  void PadControlRows(const ControlDevice& pad, std::vector<ControlRow>& rows);
+  void KeyControlRows(std::vector<ControlRow>& rows);
+  void MicControlRows(std::vector<ControlRow>& rows);
+  void ResetControlDevice(const ControlDevice& device);
+  void OpenControlTips(const ControlDevice& device);
+  void ControlsBoard(const ImRect& window);
+  std::string controls_board_row_;  // the chosen row, by its id
+  int controls_board_slot_ = 0;     // and its slot
+  bool controls_in_rows_ = false;   // the focus was last in the rows, not in the devices
+  // The footer's hints (shell.cpp's PageHints): 0 the devices, 1 a row with buttons, 2 one with values, 3 a sensor,
+  // 4 a fixed one, 5 waiting for a button or a key, 6 calibrating.
+  int controls_hints_ = 0;
+  ImGuiID editing_at_start_ = 0;  // ui::EditingRowId() as the frame began (B ends a row's change)
+  // A controller's control, or a control of the song, waiting for a button: from now, for kListenTimeout.
+  void StartPadListen(SDL_JoystickID id, int control);
+  // `set`: Guitar Hero III's layout's buttons (0), strummed as a guitar (1), a drum kit's (2).
+  void StartSongListen(SDL_JoystickID id, int action, int slot, int set = 0);
+  int song_listen_set_ = 0;
+  std::string& SongBindsText(int set);
+  // A whammy bar's or a tilt's state (AxisRow's, kept up to date by it): its position (0-1), its assignment, the
+  // calibration's step, the axes' values now (a calibration starts from them).
+  struct AxisState {
+    float position = 0.0f;
+    bool assigned = false;
+    int axis = -1;     // assigned: what it is on (kAxisNames)
+    std::string axis_label;
+    bool calibrating = false;
+    bool holding = false;  // the calibration's first step
+    bool failed = false;
+    bool done = false;
+    float seconds_left = 0.0f;
+    std::array<int, 10> axes{};
+  };
+  AxisState UpdateAxis(SDL_JoystickID id, SDL_JoystickType kind, bool tilt);
+  void StartCalibration(SDL_JoystickID id, bool tilt, const AxisState& state);
+  void ClearCalibration(SDL_JoystickID id, bool tilt);
   // The Settings tab's categories (launcher 3.28): Display, Graphics, Effects, Audio, Game, Mods and Online (pages
   // kDisplay to kOnline).
   void SettingsPage(const ImRect& rect, int card_category = -1, const char* card_id = nullptr);
@@ -293,51 +386,38 @@ class App {
   float settings_card_height_[4] = {300, 300, 300, 300};  // each card's height at the last frame (SettingsGrid)
   float settings_card_content_ = 0.0f;                   // the rows' height of the card just drawn
   float updates_bottom_ = 0.0f;                          // where UpdatesCategory's rows ended
+  // A Settings category's or Mods section's rows (page_settings.cpp), for `o` (the defaults' too: GXNova's reset).
+  void SettingsRowsOf(Page page, Options& o, std::vector<OptionRow>& rows);
+  // GXNova's Settings (page_settings_board.cpp, Gustavo's 2026-12-11 design): its sections (General is the Game
+  // category with Online under it), the page, and Updates' own (page_updates.cpp).
+  struct SettingsSection {
+    Page page;
+    const char* label;
+    ui::Icon icon;
+  };
+  std::vector<SettingsSection> SettingsSections() const;
+  void SettingsBoard(const ImRect& window);
+  void UpdatesBoard(const ImRect& window, const ImRect& list, const ImRect& panel);
+  Page settings_last_ = Page::kGame;  // the Settings tab opens on it
+  // GXNova's Customize tab (page_settings_board.cpp, Gustavo's 2026-12-11 design WoR-Personalizar-*): Highway (its
+  // rows, the preview and a short panel), Gameplay (with the sounds), Stage and Packs (page_mod_packs_board.cpp). Its
+  // other sections go elsewhere (Navigate): Import, Characters, Instruments to DLC > Import, Sound to Gameplay, Tools
+  // to Settings > General.
+  Page mods_last_ = Page::kModsHighway;  // the Customize tab opens on it
+  std::vector<SettingsSection> ModsSections() const;
+  OptionRow DebugKeysRow(Options& o);
+  void ModPacksBoard(const ImRect& window);
+  std::string mod_packs_chosen_;  // its chosen row: "add", "open" or "pack:<folder>"
+  int mouse_moved_frame_ = -1;  // the frame the mouse last moved in by the hand (OnEvent)
+  std::string settings_board_row_[int(Page::kCount)];  // each section's chosen row, by its id
   // Settings > Updates (launcher 3.30, page_updates.cpp): the version, the card that checks or updates, its switches and
   // the release notes' row, in the category's place; the release notes in the info sheet.
   void UpdatesCategory(const ImRect& rect);
   float ReleaseNotesSheet(ImVec2 pos, float width, bool draw);
   // The Mods tab's Packs section (launcher next, page_mod_packs.cpp; its state with the DLC page's, below).
   void ModPacksCategory(const ImRect& rect);
-  // The Mods tab's Highway section (launcher 3.30, page_highway.cpp; game::kHighwayPreview): the preview at the rows'
-  // right, or the gallery of the player's pictures over it (a popup: its own focus and buttons), the folder's dialog.
-  void HighwayPanel(const ImRect& rect);
-  void HighwayGalleryWindow();
-  // The Folder row's list (launcher 3.30.1): open the folder in Explorer, or change it; under the row's right side.
-  void HighwayFolderMenuWindow();
-  struct HighwayFolderMenu {
-    bool open = false;
-    bool opened = false;
-    ImRect anchor;  // the row
-  };
-  HighwayFolderMenu folder_menu_;
-  void OpenHighwayGallery();
-  void ChooseHighwayFolder();
-  void PollHighwayFolder();
-  highway::Look HighwayLook(std::string_view picture) const;
-  // The Image row's value: Original, Random or the picture's name.
-  std::string HighwayImageLabel() const;
-  std::unique_ptr<highway::GameTextures> highway_game_;
-  std::unique_ptr<highway::Pictures> highway_pictures_;
-  struct HighwayGalleryState {
-    bool open = false;
-    bool opened = false;
-    int filter = 0;        // 0 all, 1 favorites, 2 recent
-    std::string focus;     // the tile in focus: a picture's name, "" Original, kHighwayRandom Random
-    bool focus_valid = false;
-    std::string hovered;   // the mouse's tile (the preview follows it)
-    bool hovered_valid = false;
-    ImRect rect;           // where the preview's card is (the gallery opens over it)
-    int position = 0;      // the focus's place among the tiles, and how many
-    int count = 0;
-    bool refocus = false;  // the focus given again (the filter changed)
-  };
-  HighwayGalleryState gallery_;
   // The release notes (Markdown) at `pos`, `width` wide. Returns the height; draws only when `draw`.
   float ReleaseNotes(const std::string& markdown, ImVec2 pos, float width, bool draw);
-  // A notice across the top of the Play page's art (an error exit code, an update installed).
-  // `link_page` kCount: the link opens the logs folder; a null `link`: none.
-  void Notice(const ImRect& rect, bool error, const char* text, const char* link, Page link_page);
   // When updates were last checked ("22/10/2026 18:04"), or "never".
   std::string LastCheckedText() const;
 
@@ -357,6 +437,10 @@ class App {
   // gamepad_song_binds ("north", "dpup", "lt", "lstick"...).
   void AssignSong(const std::string& token);
   void StartListening(int bind, int slot);
+  // A key's assignment target past the menus' Binds: a song key, a drum key (GXNova's Controls).
+  static constexpr int kSongKeyBase = 100;
+  static constexpr int kDrumKeyBase = 200;
+  std::string& ListenKeys(int target);
   void StopListening();
   void Assign(std::string token);
   // A Bind's name: the game's function on it (game.h, GameControlsFor), else the Xbox 360 control's.
@@ -391,8 +475,10 @@ class App {
   ImGuiID header_focus_ = 0;   // the header's control up from the page reaches: the current tab, or the avatar
   std::vector<ImGuiID> header_items_;  // the header's controls (tabs, Donate, avatar), this frame
   ImGuiID category_focus_ = 0; // the Settings tab's current category button
-  int settings_row_[16] = {};  // the row in focus in each Mods section and Settings category (its help shows)
+  int settings_row_[int(Page::kCount)] = {};  // the row in focus in each Mods section and Settings category (its help shows)
   std::string settings_row_id_;  // the id of that row on the page shown (the footer's hints)
+  // The folding groups' rows that are open, by their keys (page_settings.cpp's fold_group; a module's lists too).
+  std::map<std::string, bool> row_group_open_;
   ImGuiID settings_row_focus_ = 0;  // the Settings row in focus last (right from a category returns to it)
   // Launcher 3.22, the rows as an accordion: how open each row is (0 small, 1 the big row; by its ImGuiID), the rows'
   // rectangles last frame (the mouse's row is found before this frame's layout), whether the mouse is in use (its row
@@ -413,6 +499,11 @@ class App {
   int focus_page_wait_ = 0;    // frames focus_page_ waited for a page with nothing to focus
   bool game_running_ = false;
   uint32_t game_exit_code_ = 0;
+  std::string start_error_;       // the game did not start: why (StartFailed)
+  std::string start_error_code_;
+  bool cancel_start_ = false;     // Cancel on "Starting the game…"
+  // While GXNova's screens are drawn one by one (2026-12): the ones not drawn yet open with --launcher_old_pages only.
+  bool old_pages_ = false;
   // NativeXRenderer's pipelines being compiled before Play, and compiled (or skipped) for the Play that follows.
   PipelinePreparation preparation_;
   bool preparing_ = false, prepared_ = false;  // the last game's, when not 0: a notice on the Play page
@@ -420,6 +511,10 @@ class App {
   // The Controls tab's keyboard.
   int listen_bind_ = -1;  // the Bind whose key is being assigned, or -1
   int listen_slot_ = 0;   // 0 = primary, 1 = secondary
+  // When the key's assignment began: it ends by itself after kListenTimeout without a key (3.41: Escape is assignable,
+  // so the keyboard alone cancels by waiting).
+  std::chrono::steady_clock::time_point listen_started_{};
+  static constexpr std::chrono::seconds kListenTimeout{6};
   uint8_t held_modifiers_ = 0;
   bool modifier_pressed_ = false;
   SDL_Scancode modifier_first_ = SDL_SCANCODE_UNKNOWN;  // the first of them pressed: alone, it is the key
@@ -507,6 +602,7 @@ class App {
   ImTextureID AchievementIcon(size_t index);
   uint32_t language_;
   std::future<AchievementsRead> achievements_loading_;
+  std::future<bool> achievement_list_copy_;  // the list copied into the profiles' store (PollAchievements)
   std::optional<Achievements> achievements_;
   std::vector<ImTextureID> achievement_icons_;
   bool achievements_requested_ = false;
@@ -533,6 +629,26 @@ class App {
   std::future<UpdateCheck> update_check_;
   std::optional<UpdateCheck> updates_;
   Update update_;
+  // Launcher next (GHWoRRecomp 2026-12-17): another version than the newer one, chosen in Settings > Updates' list. The
+  // version being installed (the card's title), and the install itself: the saves backed up first when it is older.
+  std::string update_target_;
+  void InstallRelease(const Release& release);
+  // Settings > Updates' list of versions: the ones offered (stable ones, betas too with Options::beta_updates).
+  std::vector<const Release*> OfferedReleases() const;
+  std::string versions_chosen_;  // the list's chosen version (its tag): the panel shows its notes
+
+  // Settings > Saves (page_saves.cpp, save_backups.h): the saves' backups of the profile the game runs with.
+  void SavesBoard(const ImRect& window, const ImRect& list, const ImRect& panel);
+  saves::Location SavesLocation() const;
+  void LoadBackups();
+  void SavesMessage(std::string text, bool error);
+  std::vector<saves::Backup> backups_;
+  saves::Location backups_location_;  // LoadBackups': the profile's store is read once, not each frame
+  bool backups_loaded_ = false;       // false: read again (the section opened, a backup made at Play)
+  std::string saves_chosen_;         // the chosen backup's folder name
+  bool saves_focus_backup_ = false;  // the controller is on a backup's row (the hints)
+  std::string saves_message_;        // under the card: what the last action did
+  bool saves_message_error_ = false;
 
   // The first run (page_install.cpp): the game's files extracted from the player's ISO.
   enum class InstallStep { kWelcome, kChooseIso, kExtracting, kDone };
@@ -551,6 +667,28 @@ class App {
   std::string Gigabytes(uint64_t bytes) const;
   std::filesystem::path exe_dir_;
   bool installing_ = false;
+  // Under RecompLauncher (gxnova_mode.h), without the first run: the game's files are not there, so Play waits for the
+  // game to be set up in RecompLauncher (Home says so).
+  bool setup_missing_ = false;
+  // GXNova's data move (data_import.h): what a standalone folder had that RecompLauncher's data folder lacks; offered at
+  // the start once, and in Settings > Saves while there is something.
+  data_import::Found data_found_;
+  bool profiles_wait_import_ = false;  // the offer is open: the profiles are read after its answer
+  // The move itself (data_import.h), on a thread: the dialog says it is running, then what came and counts down to the
+  // launcher's new start (the profiles, the DLC and the imports are read at the start); Restart now skips the wait.
+  enum class DataImportStage { kNone, kWorking, kDone };
+  DataImportStage data_import_stage_ = DataImportStage::kNone;
+  std::future<data_import::Result> data_import_task_;
+  data_import::Result data_import_result_;
+  std::chrono::steady_clock::time_point data_restart_at_;
+  // "Moving your data…" shows for 2 s at least (a move of a moment looked like a flicker); a longer one as long as it
+  // takes.
+  std::chrono::steady_clock::time_point data_import_started_;
+  void PollDataImport();
+  void RestartForImport();
+  bool restart_plain_ = false;  // kRestart after the data move: not an update (UpdatedFromArgument)
+  void OfferDataImport(bool at_start);
+  void DoDataImport();
   InstallStep install_step_ = InstallStep::kWelcome;
   bool step_changed_ = true;
   std::string iso_pending_;  // the file being checked, UTF-8
@@ -608,7 +746,6 @@ class App {
   std::future<std::string> source_applying_;  // what it did, for the notice
   std::string source_applied_note_;
   std::shared_ptr<DialogResult> dlc_dialog_ = std::make_shared<DialogResult>();
-  std::shared_ptr<DialogResult> highway_dialog_ = std::make_shared<DialogResult>();  // the Highway section's folder
   std::future<DlcLibrary> dlc_scan_;
   std::optional<DlcLibrary> dlc_library_;
   bool dlc_rescan_ = false;  // a change while the folder was read: read it again
@@ -620,6 +757,10 @@ class App {
   // Launcher 3.18: what the focus is on in the list, for the footer's hints: 0 another control, 1 a group (all of it
   // on: dlc_focus_all_on_), 2 a package of the folder, 3 an extracted one.
   int dlc_focus_kind_ = 0;
+  // A page's side column (the sections, a game's parts, the views), drawn each frame by the page that has one: left
+  // from its content goes to the active entry, right from an entry back to the page's last row (SideColumnNav).
+  std::vector<ImGuiID> side_ids_;
+  ImGuiID side_active_id_ = 0;
   bool dlc_focus_all_on_ = false;
   ImGuiID dlc_list_entry_ = 0;  // where right from the folder's column enters the list: its row in focus last, or its first
   std::future<std::vector<InstalledDlc>> dlc_listing_;
@@ -627,6 +768,16 @@ class App {
   std::string dlc_confirm_;  // the installed folder whose Remove waits for a second press
   bool dlc_listed_ = false;  // read once, and after each change
   bool dlc_relist_ = false;  // a change while the list was read: read it again
+  // GXNova's DLC tab (page_dlc_board.cpp; Gustavo's 2026-12-11 design, WoR-DLC-*): its sections at the left (LT and RT
+  // change them), the official DLC's page (the folder's card, the packages by game, the extracted copies) and its
+  // panel, the chosen row's: a package's state, size, format, game and file; a game's count. The module draws Import,
+  // a source game's page and Custom (Module::DrawBoard).
+  void DlcBoard(const ImRect& window);
+  void DlcSections(const ImRect& window);
+  void OfficialDlcBoard(const ImRect& window);
+  // The row whose panel shows: "f" the folder's card, "c" the copies' card, "g<key>" a group, "p<i>" a package of
+  // the folder (its index), "i<i>" an extracted one.
+  std::string dlc_chosen_;
   // kInstall (page_dlc_install.cpp): the packages found in the folder chosen, installed by the game at once.
   void DlcInstallPage(const ImRect& rect);
   void PollDlcInstall();
@@ -748,8 +899,9 @@ class App {
   void RunMigration(profiles::Keep keep);
   void OpenCreateProfile(bool first);
   void ProfileDialogs(ImVec2 size);
-  void CreateProfileCard(ImVec2 size);
-  void ConflictCard(ImVec2 size);
+  // `accept`: the footer's A was clicked.
+  void CreateProfileCard(const ImRect& window, bool accept);
+  void ConflictCard(const ImRect& window, bool accept);
   void BrowsePhoto();
   void PollPhoto();
   void SetPhoto(std::optional<Rgba> photo);
@@ -811,22 +963,26 @@ class App {
   void ForgetAvatar(const std::string& id);
   void SwitchProfile(const std::string& id);
   std::string UsedText(int64_t unix_time) const;    // "Usado ayer"
-  std::string WhenText(int64_t unix_time) const;    // "hoy", "ayer", a date
+  std::string WhenText(int64_t unix_time) const;    // "hoy", "ayer", "3 de diciembre" ("... de 2025" in another year)
+  std::string UnlockDate(uint64_t filetime) const;  // "12 de octubre de 2026"
+  std::string DurationText(int64_t seconds) const;  // "6 h 20 min"
   // A game's icon, else its mark on its accent, in a `size` dp square at `pos`.
   void GameTile(ImVec2 pos, float size, const ProfileGame& game);
   // "Who's playing?" (page_profiles.cpp): every profile, switching, creating.
-  void ProfilesPage(const ImRect& rect);
-  void ProfilePage(const ImRect& rect);
+  void ProfilesPage(const ImRect& window);
+  // The profile at the left of its pages (its showcase at the foot with `showcase`); the page's own area at its right.
+  ImRect ProfileAside(const ImRect& window, bool showcase);
+  void ProfilePage(const ImRect& window);
   void ProfileSummary(const ImRect& body);
-  void ProfileGames(const ImRect& body);
-  void ProfileGamePage(const ImRect& rect);
-  void ProfileEditPage(const ImRect& rect);
+  void ProfileGames(const ImRect& window, const ImRect& body);
+  void ProfileGamePage(const ImRect& window);
+  void ProfileEditPage(const ImRect& window);
+  bool profile_games_focused_ = false;  // one of the games' buttons has the focus
   void OpenProfileEdit();
   // The edit page empty, creating another profile.
   void OpenProfileCreate();
-  // One achievement's card (the Achievements page and a game's achievements): `pin` -1 none, 0 not pinned, 1 pinned;
-  // true when the pin was pressed.
-  bool AchievementCard(const ImRect& card, const Achievement& a, ImTextureID icon, int pin, bool pin_enabled);
+  // One of a game's achievements; true when it is to be pinned to the showcase, or taken off it.
+  bool AchievementRow(const ImRect& row, const Achievement& a, ImTextureID icon, bool pinned, bool pin_enabled);
   std::vector<ProfileGame> profile_games_;
   ProfileActivity profile_activity_;
   // The games, and every profile's gamerscore over them (the profiles page's levels), read on a thread.
@@ -835,6 +991,7 @@ class App {
     std::map<std::string, uint32_t> gamerscores;
   };
   std::future<ProfileGamesRead> profile_games_loading_;
+  bool profile_games_again_ = false;  // LoadProfileGames asked while a reading ran: again when it ends
   std::map<std::string, uint32_t> profile_gamerscores_;
   std::string profiles_selected_;       // the profiles page's chosen card (a profile's id)
   std::filesystem::path session_profile_;  // the running session's profile folder; empty: none is counted
@@ -872,6 +1029,9 @@ class App {
   std::shared_ptr<DialogResult> photo_dialog_ = std::make_shared<DialogResult>();
   std::string profile_notice_;          // the Play page's notice: the saves copied, or why not
   bool profile_notice_error_ = false;
+
+  // The pages a module adds (module.h: guitar_hero/, or none). The last member: gone before the rest.
+  std::unique_ptr<Module> module_;
 };
 
 }  // namespace launcher

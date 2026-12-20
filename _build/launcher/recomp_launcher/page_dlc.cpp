@@ -78,6 +78,7 @@ struct DlcRow {
   bool on = false;
   bool fits = true;
   bool copy = false;  // an extracted copy of a package of the DLC folder
+  bool covered = false;  // its songs are all among the songs imported from the player's discs
 };
 
 // A group of the list: the packages made for one game (by the header's title ID), or the extracted copies.
@@ -535,8 +536,11 @@ void App::DlcFolderPage(const ImRect& rect) {
       for (size_t i = 0; i < dlc_library_->packages.size(); ++i) {
         const LibraryDlc& p = dlc_library_->packages[i];
         if (!p.copy_folder.empty()) continue;
-        DlcGroup& group = group_for(p.title_id);
-        group.rows.push_back({true, i, &p.display_name, p.bytes, p.on, p.fits});
+        // Its game: its header's title ID; a package whose songs the game reads by their game_origin
+        // (game::DlcRule::song_origin, launcher 3.43) is this game's whatever its header says (The Beatles: Rock
+        // Band's community packages carry 454108B1 or the dashboard's FFFE07D1).
+        DlcGroup& group = group_for(game::kDlcRule.song_origin && p.fits ? game::kTitleId : p.title_id);
+        group.rows.push_back({true, i, &p.display_name, p.bytes, p.on, p.fits, false, p.covered});
         if (!p.title_name.empty()) ++group.names[p.title_name];
       }
     }
@@ -545,7 +549,8 @@ void App::DlcFolderPage(const ImRect& rect) {
         const InstalledDlc& d = (*dlc_installed_)[i];
         DlcGroup& group = group_for(kInstalledGroup);
         group.installed = true;
-        group.rows.push_back({false, i, &d.display_name, d.bytes, d.on, d.fits, copies.count(d.folder) != 0});
+        group.rows.push_back(
+            {false, i, &d.display_name, d.bytes, d.on, d.fits, copies.count(d.folder) != 0, d.covered});
       }
     }
     size_t total = 0;
@@ -557,9 +562,13 @@ void App::DlcFolderPage(const ImRect& rect) {
         group.fits = group.fits || r.fits;
       }
       total += group.rows.size();
-      // Its game's name: the one its headers give most (they spell it several ways), else the title ID.
+      // Its game's name: this game's own (launcher 3.43: the community's packages for it carry another game's name in
+      // their headers, The Beatles: Rock Band's "Rock Band 3"), else the one its headers give most (they spell it
+      // several ways), else the title ID.
       if (group.installed) {
         group.name = t_.dlc_group_installed;
+      } else if (uint32_t(group.key) == game::kTitleId) {
+        group.name = game::kName;
       } else if (!group.names.empty()) {
         group.name = std::max_element(group.names.begin(), group.names.end(),
                                       [](const auto& a, const auto& b) { return a.second < b.second; })
@@ -758,11 +767,13 @@ void App::DlcFolderPage(const ImRect& rect) {
             }
             text_right -= remove_width + Px(14.0f);
           }
-          // Not for this game (game::kDlcRule): a quiet note with an info icon, not an error.
-          if (!dlc.fits) {
-            float note_width = MeasureText(kSmall, t_.dlc_not_for_game).x;
+          // Not for this game (game::kDlcRule), or its songs imported from the player's discs already: a quiet note
+          // with an info icon, not an error.
+          if (!dlc.fits || dlc.covered) {
+            const char* note = !dlc.fits ? t_.dlc_not_for_game : t_.dlc_covered_by_import;
+            float note_width = MeasureText(kSmall, note).x;
             float note_x = text_right - note_width;
-            DrawLabel(kSmall, ImVec2(note_x, center_y - LineHeight(kSmall) * 0.5f), col::kTextDim, t_.dlc_not_for_game);
+            DrawLabel(kSmall, ImVec2(note_x, center_y - LineHeight(kSmall) * 0.5f), col::kTextDim, note);
             DrawIcon(Icon::kInfo, ImVec2(note_x - Px(6.0f) - Px(16.0f), center_y - Px(8.0f)), 16.0f, col::kTextDim, 1.8f);
             text_right = note_x - Px(6.0f) - Px(16.0f) - Px(14.0f);
           }
@@ -843,6 +854,7 @@ void App::DlcFolderPage(const ImRect& rect) {
   if (!ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId) && ButtonPressed(PadButton::kY)) {
     const char* foreign = game::kDlcRule.foreign == game::DlcForeign::kDamaged       ? t_.dlc_foreign_damaged
                           : game::kDlcRule.foreign == game::DlcForeign::kDisablesAll ? t_.dlc_foreign_all
+                          : game::kDlcRule.foreign == game::DlcForeign::kSongsFail   ? t_.dlc_foreign_songs
                                                                                     : t_.dlc_foreign_unused;
     std::vector<std::string> bullets;
     if (const char* where = game::GameTextsFor(language_).dlc_where) bullets.push_back(where);

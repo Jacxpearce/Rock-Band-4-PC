@@ -196,6 +196,9 @@ $launcher = Join-Path $LauncherDir 'launcher_build\Rock Band 4 Launcher.exe'
 if (-not (Test-Path -LiteralPath $launcher)) { Finish 42 'the launcher was not produced (see launcher\launcher_build.log)' }
 $stub = Join-Path $LauncherDir 'launcher_build\RB4Native.exe'
 if (-not (Test-Path -LiteralPath $stub)) { Finish 43 'the RB4Native.exe stand-in was not produced (see launcher\launcher_build.log)' }
+# The launcher itself since RecompLauncher 4.0: gxnova.dll, which "Rock Band 4 Launcher.exe" opens.
+$gxnova = Join-Path $LauncherDir 'launcher_build\gxnova.dll'
+if (-not (Test-Path -LiteralPath $gxnova)) { Finish 44 'gxnova.dll was not produced (see launcher\launcher_build.log)' }
 Say 'launcher built' 'Green'
 Set-Location -LiteralPath $Root
 
@@ -223,6 +226,7 @@ foreach ($old in @('RB4Game.dll', 'RB4Recomp.exe')) {
     if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Force; Say "removed the old $old" }
 }
 Copy-Item -LiteralPath $launcher -Destination $Out -Force
+Copy-Item -LiteralPath $gxnova -Destination $Out -Force
 Copy-Item -LiteralPath (Join-Path $Src 'LICENSE') -Destination (Join-Path $Out 'LICENSE.txt') -Force
 CopyFiles (Join-Path $Src 'LICENSES') '*' (Join-Path $Out 'licenses')
 Copy-Item -LiteralPath (Join-Path $LauncherDir 'recomp_launcher\LICENSE') -Destination (Join-Path $Out 'licenses\RecompLauncher-MIT.txt') -Force
@@ -283,7 +287,7 @@ Folder $Releases | Out-Null
 $dist = Join-Path $Releases $name
 if (Test-Path -LiteralPath $dist) { Remove-Item -LiteralPath $dist -Recurse -Force }
 Folder $dist | Out-Null
-foreach ($file in 'RB4.exe', 'RB4Native.exe', 'Rock Band 4 Launcher.exe', 'LICENSE.txt', 'README.txt') {
+foreach ($file in 'RB4.exe', 'RB4Native.exe', 'Rock Band 4 Launcher.exe', 'gxnova.dll', 'LICENSE.txt', 'README.txt') {
     $path = Join-Path $Out $file
     if (Test-Path -LiteralPath $path) { Copy-Item -LiteralPath $path -Destination $dist -Force }
 }

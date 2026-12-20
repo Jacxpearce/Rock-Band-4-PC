@@ -2,6 +2,8 @@
 
 #include "settings.h"
 #include "dlc.h"
+#include "module.h"
+#include "options_file.h"
 #include "texts.h"
 
 #ifdef _WIN32
@@ -124,11 +126,6 @@ void ResetGame(Options& o) {
 }
 
 void ResetModsHighway(Options& o) {
-  Options defaults;
-  o.highway_folder = o.highway_default_folder;
-  o.highway_image = defaults.highway_image;
-  o.highway_random_favorites = defaults.highway_random_favorites;
-  o.highway_dim = defaults.highway_dim;
   ResetToggles(o, {game::ToggleGroup::kModsHighway, game::ToggleGroup::kModsHighwayLook,
                    game::ToggleGroup::kModsNoteEffects});
 }
@@ -136,6 +133,8 @@ void ResetModsHighway(Options& o) {
 void ResetModsStage(Options& o) { ResetToggles(o, {game::ToggleGroup::kModsStage, game::ToggleGroup::kModsVenues}); }
 
 void ResetModsGameplay(Options& o) { ResetToggles(o, {game::ToggleGroup::kModsGameplay}); }
+
+void ResetModsTiming(Options& o) { ResetToggles(o, {game::ToggleGroup::kModsTiming}); }
 
 void ResetModsSound(Options& o) { ResetToggles(o, {game::ToggleGroup::kModsSound}); }
 
@@ -156,6 +155,8 @@ bool SameName(std::string_view a, std::string_view b) {
          });
 }
 
+}  // namespace
+
 std::vector<std::string> SplitList(std::string_view s, char separator) {
   std::vector<std::string> out;
   size_t start = 0;
@@ -175,45 +176,6 @@ std::string JoinList(const std::vector<std::string>& items) {
     out += item;
   }
   return out;
-}
-
-}  // namespace
-
-std::string HighwayImageDim(const Options& o, std::string_view name) {
-  for (const auto& [file, value] : o.highway_image_dims) {
-    if (SameName(file, name)) return value;
-  }
-  return {};
-}
-
-void SetHighwayImageDim(Options& o, std::string_view name, std::string_view value) {
-  auto& dims = o.highway_image_dims;
-  dims.erase(std::remove_if(dims.begin(), dims.end(), [&](const auto& d) { return SameName(d.first, name); }),
-             dims.end());
-  if (!value.empty()) dims.emplace_back(std::string(name), std::string(value));
-}
-
-bool IsHighwayFavorite(const Options& o, std::string_view name) {
-  return std::any_of(o.highway_favorites.begin(), o.highway_favorites.end(),
-                     [&](const std::string& f) { return SameName(f, name); });
-}
-
-void ToggleHighwayFavorite(Options& o, std::string_view name) {
-  auto& favorites = o.highway_favorites;
-  auto it = std::find_if(favorites.begin(), favorites.end(), [&](const std::string& f) { return SameName(f, name); });
-  if (it != favorites.end()) {
-    favorites.erase(it);
-  } else {
-    favorites.emplace_back(name);
-  }
-}
-
-void AddHighwayRecent(Options& o, std::string_view name) {
-  auto& recent = o.highway_recent;
-  recent.erase(std::remove_if(recent.begin(), recent.end(), [&](const std::string& r) { return SameName(r, name); }),
-               recent.end());
-  recent.insert(recent.begin(), std::string(name));
-  if (recent.size() > kHighwayRecentCount) recent.resize(kHighwayRecentCount);
 }
 
 void ResetAudio(Options& o) {
@@ -429,6 +391,54 @@ bool DrumKeysAreDefault(const Options& o, bool four_lanes) {
   return true;
 }
 
+bool KeyboardSings(const Options& o) {
+  return game::kHasMicrophones && PartOf(o.device_subtypes, kKeyboardKey) == kPartVocals;
+}
+
+// The keyboard's layouts as an Xbox 360 controller, in Bind's order (lstick up, down, left, right, press; rstick the
+// same; A, B, X, Y; LB, RB, LT, RT; D-pad up, down, left, right; Start, Back). No key twice in a layout. Researched
+// 2026-11-29 (Rock Band 2's local_docs/evidence/31): the emulators' keyboard defaults and Windows' own conventions.
+// The first (recommended) puts WASD on the left stick and the D-pad together, on purpose.
+const std::vector<PadLayout> kPadLayouts = {
+    // Recommended (Gustavo's own after trying the others, 2026-11-29, with Escape for Start): WASD both the left stick
+    // and the D-pad (the arrows too), Return A, Backspace B, X / Z X / Y, Q / E LB / RB, 1 / 3 the triggers, 2 the left
+    // stick's click, Escape Start, Tab Back; no right stick (a singer's controller has no use for it).
+    {"recommended",
+     {"W", "S", "A", "D", "2", "", "", "", "", "", "Return", "Backspace", "X", "Z", "Q", "E", "1", "3", "Up,W", "Down,S",
+      "Left,A", "Right,D", "Escape", "Tab"}},
+    // Windows' menus (Microsoft's arrows = D-pad, Enter = A, Escape = B), Steam's Tab = Back, RPG Maker's PageUp /
+    // PageDown = LB / RB; Start on Space. Keys named alike on any keyboard; a singer's menus with the right hand.
+    {"menus",
+     {"W", "S", "A", "D", "F", "I", "K", "J", "L", "H", "Return", "Escape", "Backspace", "Delete", "PageUp", "PageDown",
+      "Home", "End", "Up", "Down", "Left", "Right", "Space", "Tab"}},
+    // PCSX2's and DuckStation's defaults: WASD, the face buttons as a diamond on I / J / K / L, the D-pad on the arrows.
+    {"pcsx2",
+     {"W", "S", "A", "D", "2", "T", "G", "F", "H", "4", "K", "L", "J", "I", "Q", "E", "1", "3", "Up", "Down", "Left",
+      "Right", "Return", "Backspace"}},
+    // RetroArch's, PPSSPP's and RPG Maker's: the D-pad on the arrows, Z confirms and X goes back.
+    {"retro",
+     {"I", "K", "J", "L", "H", "Home", "End", "Delete", "PageDown", "PageUp", "Z", "X", "A", "S", "Q", "W", "1", "2", "Up",
+      "Down", "Left", "Right", "Return", "Backspace"}},
+    // Xenia's (the SDK's mnk driver's defaults, with its second keys).
+    {"xenia",
+     {"W", "S", "A", "D", "F", "Up", "Down", "Left", "Right", "K", "Semicolon,Space", "Quote,Backspace", "L", "P", "1",
+      "3", "Q,I", "E,O", "Shift+Up", "Shift+Down", "Shift+Left", "Shift+Right", "X,Return", "Z,Tab"}},
+};
+
+int PadLayoutOf(const Options& o) {
+  for (size_t l = 0; l < kPadLayouts.size(); ++l) {
+    bool same = true;
+    for (int i = 0; i < int(Bind::kCount) && same; ++i) same = o.pad_binds[size_t(i)] == kPadLayouts[l].keys[size_t(i)];
+    if (same) return int(l);
+  }
+  return -1;
+}
+
+void ApplyPadLayout(Options& o, int layout) {
+  if (layout < 0 || size_t(layout) >= kPadLayouts.size()) return;
+  for (int i = 0; i < int(Bind::kCount); ++i) o.pad_binds[size_t(i)] = kPadLayouts[size_t(layout)].keys[size_t(i)];
+}
+
 namespace {
 
 std::string_view TrimView(std::string_view s) {
@@ -500,6 +510,39 @@ bool KeyboardFourLanes(const Options& o) {
   return KeyboardDrums(o) && FourLanes(o.device_subtypes, kKeyboardKey);
 }
 
+namespace {
+// Each song key's control in the menus: a guitar's (kSongKeyNames) and a drum kit's (kDrumKeyNames).
+constexpr Bind kSongKeyControl[kSongKeys] = {Bind::kA,    Bind::kB,      Bind::kY,      Bind::kX,
+                                             Bind::kLeftShoulder, Bind::kRightShoulder, Bind::kBack, Bind::kRStickRight,
+                                             Bind::kDpadUp, Bind::kDpadDown, Bind::kCount};
+constexpr Bind kDrumKeyControl[kDrumKeys] = {Bind::kB, Bind::kY,     Bind::kX,           Bind::kRightShoulder,
+                                             Bind::kA, Bind::kLeftShoulder, Bind::kBack};
+}  // namespace
+
+void SongKeysFromMenus(Options& o) {
+  for (int i = 0; i < kSongKeys; ++i) {
+    const Bind control = kSongKeyControl[i];
+    o.song_keys[size_t(i)] = control == Bind::kCount ? std::string() : o.binds[size_t(control)];
+  }
+  // The whammy bar: any of the right stick's keys.
+  std::string whammy;
+  for (Bind b : {Bind::kRStickLeft, Bind::kRStickRight, Bind::kRStickUp, Bind::kRStickDown}) {
+    if (o.binds[size_t(b)].empty()) continue;
+    whammy += (whammy.empty() ? "" : ",") + o.binds[size_t(b)];
+  }
+  o.song_keys[7] = whammy;
+  for (int i = 0; i < kDrumKeys; ++i) o.drum_keys[size_t(i)] = o.drum_binds[size_t(kDrumKeyControl[i])];
+}
+
+void ResetSongKeys(Options& o) {
+  Options d;
+  ResetKeyboard(d);
+  ResetDrumKeys(d, KeyboardFourLanes(o));
+  SongKeysFromMenus(d);
+  o.song_keys = d.song_keys;
+  o.drum_keys = d.drum_keys;
+}
+
 void ResetKeyboard(Options& o) {
   for (int i = 0; i < int(Bind::kCount); ++i) {
     o.binds[i] = DefaultKeys(i);
@@ -519,6 +562,18 @@ std::string Trim(const std::string& s) {
   size_t end = s.find_last_not_of(" \t\r\n");
   return begin == std::string::npos ? std::string() : s.substr(begin, end - begin + 1);
 }
+
+std::string Utf8(const wchar_t* text) {
+  int length = WideCharToMultiByte(CP_UTF8, 0, text, -1, nullptr, 0, nullptr, nullptr);
+  if (length <= 1) {
+    return {};
+  }
+  std::string out(size_t(length - 1), '\0');
+  WideCharToMultiByte(CP_UTF8, 0, text, -1, out.data(), length, nullptr, nullptr);
+  return out;
+}
+
+}  // namespace
 
 std::string GetString(const Config& c, const std::string& key) {
   auto it = c.find(key);
@@ -568,21 +623,6 @@ std::string Escaped(std::string_view s) {
   return out;
 }
 
-std::string Utf8(const wchar_t* text) {
-#ifndef _WIN32
-  return posix::Utf8(text);
-#else
-  int length = WideCharToMultiByte(CP_UTF8, 0, text, -1, nullptr, 0, nullptr, nullptr);
-  if (length <= 1) {
-    return {};
-  }
-  std::string out(size_t(length - 1), '\0');
-  WideCharToMultiByte(CP_UTF8, 0, text, -1, out.data(), length, nullptr, nullptr);
-  return out;
-#endif
-}
-
-}  // namespace
 
 void ReadToml(const std::filesystem::path& path, Config& config) {
   std::ifstream f(path);
@@ -687,30 +727,8 @@ Options OptionsFromConfig(const Config& c, unsigned primary_dpi) {
         o.choices[i] = int(j);
       }
     }
-  }
-  // The Highway gallery (launcher 3.30): the game's cvars, and the launcher's recent pictures.
-  if (kHighwayPictures) {
-    const game::HighwayGallery& gallery = game::kHighwayGallery;
-    o.highway_folder = GetEscapedString(c, gallery.folder_cvar);
-    o.highway_image = GetEscapedString(c, gallery.image_cvar);
-    o.highway_random_favorites = GetString(c, gallery.random_from_cvar) == "favorites";
-    o.highway_favorites = SplitList(GetEscapedString(c, gallery.favorites_cvar), '|');
-    const std::string dim = GetString(c, gallery.dim_cvar);
-    o.highway_dim = "off";
-    for (const char* value : kHighwayDims) {
-      if (dim == value) o.highway_dim = value;
-    }
-    for (const std::string& item : SplitList(GetEscapedString(c, gallery.image_dims_cvar), '|')) {
-      const size_t colon = item.rfind(':');
-      if (colon == std::string::npos) continue;
-      const std::string value = item.substr(colon + 1);
-      if (std::find_if(std::begin(kHighwayDims), std::end(kHighwayDims),
-                       [&](const char* v) { return value == v; }) != std::end(kHighwayDims)) {
-        o.highway_image_dims.emplace_back(item.substr(0, colon), value);
-      }
-    }
-    o.highway_recent = SplitList(GetEscapedString(c, "launcher_highway_recent"), '|');
-    if (o.highway_recent.size() > kHighwayRecentCount) o.highway_recent.resize(kHighwayRecentCount);
+    // A switch this row replaced, turned off in an older launcher's file: the row's first value (its "off").
+    if (game::kChoices[i].off_switch && !GetBool(c, game::kChoices[i].off_switch, true)) o.choices[i] = 0;
   }
   // Off where the game has no such row (game::kHasLowLatencyAudio), whatever an older launcher left in the file.
   o.audio_exclusive = game::kHasLowLatencyAudio && GetBool(c, "audio_wasapi_exclusive", false);
@@ -829,16 +847,23 @@ Options OptionsFromConfig(const Config& c, unsigned primary_dpi) {
     o.binds[i] = guitar != c.end() ? guitar->second : it != c.end() ? it->second : DefaultKeys(i);
   }
   o.keyboard_tap = *game::kKeyboardTapTarget && !GetString(c, "mnk_tap_target").empty();
-  o.gamepad_tap = *game::kKeyboardTapTarget && !GetString(c, "gamepad_tap_target").empty();
+  // GXNova (2026-12-11): where controllers play on Guitar Hero III's layout, "Strum on press" is their play style, and
+  // the frets that strum as they are pressed stay the keyboard's only.
+  o.gamepad_tap = *game::kKeyboardTapTarget && !game::kHasGh3PadLayout && !GetString(c, "gamepad_tap_target").empty();
   // Guitar Hero III's layout unless the file says "guitar" (the game's own default, src/startup.cpp).
   o.gh3_pad = game::kHasGh3PadLayout && GetString(c, "gamepad_guitar_layout") != "guitar";
   // The keyboard's too unless the file says "guitar" (launcher 3.33; the game's own default, src/startup.cpp).
-  o.gh3_keyboard = game::kHasGh3PadLayout && GetString(c, "keyboard_guitar_layout") != "guitar";
+  o.gh3_keyboard = game::kHasGh3PadLayout && GetString(c, "keyboard_guitar_layout") != "guitar" &&
+                   GetString(c, "keyboard_guitar_layout") != "strum";
+  // GXNova: Auto strum off is "strum" (the SDK's buttons for songs strummed); "guitar" before it.
+  if (game::kHasGh3PadLayout && GetString(c, "gamepad_guitar_layout") == "strum") o.gh3_pad = false;
 
   o.gamepad_remap = GetString(c, "gamepad_remap");
   o.device_remap = GetEscapedString(c, "gamepad_device_remap");
   if (game::kHasGh3PadLayout) {
     o.song_binds = GetEscapedString(c, "gamepad_song_binds");
+    o.strum_song_binds = GetEscapedString(c, "gamepad_strum_song_binds");
+    o.drum_song_binds = GetEscapedString(c, "gamepad_drum_song_binds");
     o.guitar_layouts = GetEscapedString(c, "gamepad_device_guitar_layout");
   }
   if (game::kHasWhammy) {
@@ -871,12 +896,31 @@ Options OptionsFromConfig(const Config& c, unsigned primary_dpi) {
     }
     FitDrumKeys(o);
   }
+  // The singer's controller keys (3.41): their own, or the first layout. Before 3.41 the keyboard sang with the guitar's
+  // keys as keybind_*, read above as the guitar's.
+  ApplyPadLayout(o, 0);
+  for (int i = 0; i < int(Bind::kCount); ++i) {
+    auto it = c.find(std::string("launcher_pad_") + kBinds[i].cvar);
+    if (it != c.end()) o.pad_binds[size_t(i)] = it->second;
+  }
+
+  // The keyboard's song keys: their own, or (an options file before GXNova) the menus' keys of their controls.
+  SongKeysFromMenus(o);
+  if (c.find("keybind_song_green") != c.end()) {
+    for (int i = 0; i < kSongKeys; ++i) o.song_keys[size_t(i)] = GetString(c, std::string("keybind_song_") + kSongKeyNames[i]);
+  }
+  if (c.find("keybind_drum_red") != c.end()) {
+    for (int i = 0; i < kDrumKeys; ++i) o.drum_keys[size_t(i)] = GetString(c, std::string("keybind_drum_") + kDrumKeyNames[i]);
+  }
 
   o.any_frame_rate = GetBool(c, "launcher_any_frame_rate", false);
   o.launcher_language = uint32_t(std::max(GetInt(c, "launcher_language", 0), 0));
   if (TextsLanguage(o.launcher_language) != o.launcher_language) o.launcher_language = 0;
   o.check_updates = GetBool(c, "launcher_check_updates", true);
   o.beta_updates = GetBool(c, "launcher_beta_updates", false);
+  o.save_backups = GetBool(c, "launcher_save_backups", true);
+  o.save_backups_kept = std::clamp(int(GetInt(c, "launcher_save_backups_kept", 10)), 1, 50);
+  o.ui_glyphs = std::clamp(int(GetInt(c, "launcher_glyphs", 0)), 0, 2);
   o.last_update_check = std::strtoll(GetString(c, "launcher_last_update_check").c_str(), nullptr, 10);
   o.ui_fullscreen = GetBool(c, "launcher_ui_fullscreen", true);
   o.ui_maximized = GetBool(c, "launcher_ui_maximized", false);
@@ -1302,10 +1346,12 @@ void Settings::FitFrameRate() {
 
 Settings LoadSettings(const std::filesystem::path& exe_dir) {
   Settings s;
-  s.options_path = exe_dir / game::kOptionsFile;
+  s.exe_dir = exe_dir;
+  const std::filesystem::path& data = gxnova::DataFolder();
+  s.options_path = (data.empty() ? exe_dir : data) / game::kOptionsFile;
   // The same the game will see: its base settings, then what the launcher saved on top.
   Config config;
-  ReadToml(exe_dir / game::kConfigFile, config);
+  ReadToml(s.options_path.parent_path() / game::kConfigFile, config);
   ReadToml(s.options_path, config);
   s.monitors = EnumerateMonitors();
   s.gpus = EnumerateGpus();
@@ -1330,20 +1376,7 @@ Settings LoadSettings(const std::filesystem::path& exe_dir) {
   s.FitFrameRate();
   Size output = s.OutputSize();
   s.o.upscale_quality = FitUpscaleQuality(s.o.upscaler, s.o.upscale_quality, output, ImageAspect(output, s.o.native_aspect));
-  // The Highway gallery's folder by default: Highways in the game's user data folder (launcher 3.30), written whole so
-  // that the game finds it. A default folder of another place (the game moved) that is gone: this one's.
-  if (kHighwayPictures) {
-    const std::filesystem::path default_folder = GameUserDataFolder(exe_dir) / game::kHighwayGallery.folder;
-    const std::u8string folder = default_folder.u8string();
-    s.o.highway_default_folder.assign(reinterpret_cast<const char*>(folder.data()), folder.size());
-    const std::filesystem::path chosen(
-        std::u8string(reinterpret_cast<const char8_t*>(s.o.highway_folder.data()), s.o.highway_folder.size()));
-    std::error_code ec;
-    if (s.o.highway_folder.empty() ||
-        (chosen.filename() == default_folder.filename() && !std::filesystem::is_directory(chosen, ec))) {
-      s.o.highway_folder = s.o.highway_default_folder;
-    }
-  }
+  LoadModuleOptions(config, exe_dir);
   return s;
 }
 
@@ -1419,6 +1452,17 @@ std::optional<Size> Settings::FollowedWindow() const {
     return window_sizes.empty() ? std::optional<Size>{} : std::optional<Size>{window_sizes.back()};
   }
   return std::nullopt;
+}
+
+void ReloadGameRows(Settings& s) {
+  Config config;
+  ReadToml(s.options_path.parent_path() / game::kConfigFile, config);
+  ReadToml(s.options_path, config);
+  const Options read = OptionsFromConfig(config, s.primary_dpi);
+  s.o.toggles = read.toggles;
+  s.o.choices = read.choices;
+  // The module's own (Guitar Hero: the highway's picture and its darkening, which GH Warriors of Rock's menu changes).
+  LoadModuleOptions(config, s.exe_dir);
 }
 
 bool SaveOptions(const Settings& s) {
@@ -1551,19 +1595,7 @@ bool SaveOptions(const Settings& s) {
     f << "rb4_profile_name = \"" << Escaped(s.profile_name) << "\"\n";
   }
 #endif
-  // The Highway gallery (launcher 3.30): the folder of pictures, the one chosen ("" the game's own, "<random>"), where
-  // a random one comes from, the favorites, the darkenings (every picture's, each one's).
-  if (kHighwayPictures) {
-    const game::HighwayGallery& gallery = game::kHighwayGallery;
-    std::vector<std::string> dims;
-    for (const auto& [name, value] : o.highway_image_dims) dims.push_back(name + ":" + value);
-    f << gallery.folder_cvar << " = \"" << Escaped(o.highway_folder) << "\"\n";
-    f << gallery.image_cvar << " = \"" << Escaped(o.highway_image) << "\"\n";
-    f << gallery.random_from_cvar << " = \"" << (o.highway_random_favorites ? "favorites" : "all") << "\"\n";
-    f << gallery.favorites_cvar << " = \"" << Escaped(JoinList(o.highway_favorites)) << "\"\n";
-    f << gallery.dim_cvar << " = \"" << o.highway_dim << "\"\n";
-    f << gallery.image_dims_cvar << " = \"" << Escaped(JoinList(dims)) << "\"\n";
-  }
+  SaveModuleOptions(f);
   // The sound in exclusive mode (WASAPI), past Windows' audio engine; the shared output when the device refuses.
   f << "audio_wasapi_exclusive = " << boolean(o.audio_exclusive) << "\n";
   // Settings > Audio (the SDK's change 85): the output device by name ("" = Windows' default), the channels (auto,
@@ -1724,26 +1756,48 @@ bool SaveOptions(const Settings& s) {
   const bool keyboard_drums = KeyboardDrums(o);
   if (*game::kKeyboardTapTarget) {
     // Off while the keyboard plays drums: its pads are not frets.
-    f << "mnk_tap_target = \"" << (o.keyboard_tap && !keyboard_drums ? game::kKeyboardTapTarget : "") << "\"\n";
+    // GXNova: where controllers and the keyboard play Guitar Hero III's layout, Auto strum is the game's own (its
+    // controller code), and the strum made of each fret's press is gone.
+    f << "mnk_tap_target = \""
+      << (o.keyboard_tap && !keyboard_drums && !game::kHasGh3PadLayout ? game::kKeyboardTapTarget : "") << "\"\n";
     f << "gamepad_tap_target = \"" << (o.gamepad_tap ? game::kKeyboardTapTarget : "") << "\"\n";
   }
   if (game::kHasGh3PadLayout) {
-    f << "gamepad_guitar_layout = \"" << (o.gh3_pad ? "gh3" : "guitar") << "\"\n";
-    f << "keyboard_guitar_layout = \"" << (o.gh3_keyboard ? "gh3" : "guitar") << "\"\n";
+    f << "gamepad_guitar_layout = \"" << (o.gh3_pad ? "gh3" : "strum") << "\"\n";
+    f << "keyboard_guitar_layout = \"" << (o.gh3_keyboard ? "gh3" : "strum") << "\"\n";
+    // The keyboard's keys in a song, apart from the menus' (an empty one has none).
+    f << "keybind_song_only = true\n";
+    for (int i = 0; i < kSongKeys; ++i) {
+      f << "keybind_song_" << kSongKeyNames[i] << " = \"" << o.song_keys[size_t(i)] << "\"\n";
+    }
+    for (int i = 0; i < kDrumKeys; ++i) {
+      f << "keybind_drum_" << kDrumKeyNames[i] << " = \"" << o.drum_keys[size_t(i)] << "\"\n";
+    }
   }
   {
     char text[32];
     std::snprintf(text, sizeof(text), "%.2f", double(o.mnk_sensitivity));
     f << "mnk_sensitivity = " << text << "\n";
   }
-  // The keys of what the keyboard plays; while it plays drums the guitar's are kept for later.
+  // The keys of what the keyboard plays; while it plays drums or sings the guitar's are kept for later.
+  const bool keyboard_sings = KeyboardSings(o);
   for (int i = 0; i < int(Bind::kCount); ++i) {
-    f << kBinds[i].cvar << " = \"" << (keyboard_drums ? o.drum_binds[size_t(i)] : o.binds[i]) << "\"\n";
+    f << kBinds[i].cvar << " = \""
+      << (keyboard_drums ? o.drum_binds[size_t(i)] : keyboard_sings ? o.pad_binds[size_t(i)] : o.binds[i]) << "\"\n";
   }
   if (game::kHasDrums) {
     for (int i = 0; i < int(Bind::kCount); ++i) {
       f << "launcher_drums_" << kBinds[i].cvar << " = \"" << o.drum_binds[size_t(i)] << "\"\n";
-      if (keyboard_drums) f << "launcher_guitar_" << kBinds[i].cvar << " = \"" << o.binds[i] << "\"\n";
+    }
+  }
+  if (game::kHasMicrophones) {
+    for (int i = 0; i < int(Bind::kCount); ++i) {
+      f << "launcher_pad_" << kBinds[i].cvar << " = \"" << o.pad_binds[size_t(i)] << "\"\n";
+    }
+  }
+  if (keyboard_drums || keyboard_sings) {
+    for (int i = 0; i < int(Bind::kCount); ++i) {
+      f << "launcher_guitar_" << kBinds[i].cvar << " = \"" << o.binds[i] << "\"\n";
     }
   }
   // The controllers' layouts: per SDL gamepad type, which button presses each Xbox 360 control
@@ -1754,6 +1808,9 @@ bool SaveOptions(const Settings& s) {
   if (game::kHasGh3PadLayout) {
     // Each controller's buttons in a song on Guitar Hero III's layout ("<GUID>:orange=north,star=back|dpup").
     f << "gamepad_song_binds = \"" << Escaped(o.song_binds) << "\"\n";
+    // And strummed as a guitar, and playing drums ("<GUID>:strum_up=dpup,kick=lb").
+    f << "gamepad_strum_song_binds = \"" << Escaped(o.strum_song_binds) << "\"\n";
+    f << "gamepad_drum_song_binds = \"" << Escaped(o.drum_song_binds) << "\"\n";
     // Each controller's play style where it is not the default's ("<GUID>=guitar": a guitar through an adapter).
     f << "gamepad_device_guitar_layout = \"" << Escaped(o.guitar_layouts) << "\"\n";
   }
@@ -1786,9 +1843,9 @@ bool SaveOptions(const Settings& s) {
   f << "launcher_language = " << o.launcher_language << "\n";
   f << "launcher_check_updates = " << boolean(o.check_updates) << "\n";
   f << "launcher_beta_updates = " << boolean(o.beta_updates) << "\n";
-  if (kHighwayPictures) {
-    f << "launcher_highway_recent = \"" << Escaped(JoinList(o.highway_recent)) << "\"\n";
-  }
+  f << "launcher_save_backups = " << boolean(o.save_backups) << "\n";
+  f << "launcher_save_backups_kept = " << o.save_backups_kept << "\n";
+  f << "launcher_glyphs = " << o.ui_glyphs << "\n";
   if (o.last_update_check > 0) {
     f << "launcher_last_update_check = " << o.last_update_check << "\n";
   }

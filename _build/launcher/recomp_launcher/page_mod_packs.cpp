@@ -204,7 +204,10 @@ void App::RemoveModPackAt(size_t index) {
   }
   const std::string folder = mod_packs_->packs[index].folder;
   const std::string name = Localized(mod_packs_->packs[index].names, mod_packs_->packs[index].name, language_);
+  // What the module keeps of the pack elsewhere (an imported game's highways), gone with it.
+  const std::function<void()> gone = module_->PackGoes(ModsFolder(exe_dir_) / Wide(folder));
   const ModPackRemove removed = RemoveModPack(exe_dir_, *mod_packs_, index);
+  if (removed.result != ModPackRemove::Result::kFailed && gone) gone();
   switch (removed.result) {
     case ModPackRemove::Result::kRemoved:
       Log("mod pack %s: deleted", folder.c_str());
@@ -354,7 +357,8 @@ void App::PollModPacks() {
     ReadModPacks();
   }
   // Play pressed meanwhile: now, unless a question waits (a pack to replace) or a reading started again.
-  if (play_after_mod_packs_ && !mod_packs_scan_.valid() && !mod_pack_adding_.valid()) {
+  if (play_after_mod_packs_ && !mod_packs_scan_.valid() && !mod_pack_adding_.valid() &&
+      !module_->HoldsPlay()) {
     play_after_mod_packs_ = false;
     if (profile_notice_ == t_.mod_packs_play_waits) profile_notice_.clear();
     if (confirm_.open) {

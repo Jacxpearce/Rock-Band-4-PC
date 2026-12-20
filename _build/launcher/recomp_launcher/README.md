@@ -31,6 +31,31 @@ belongs to one game stays in its own repository.
 KameoRecomp's, PiratesAtWorldsEndRecomp's or GHMetalRecomp's files are examples; recomp-tools' `New-RecompProject.ps1`
 writes a new game's.
 
+## One program or two
+
+The launcher is `gxnova.dll`. A game ships it either way, or both:
+
+- **A program of its own.** `recomp_launcher_add`'s target, `<OUTPUT_NAME>.exe`: a small program that opens the DLL. The
+  game's executable is the game alone.
+- **Inside the game's.** `IN_GAME <game target>` in `recomp_launcher_add`, and the game's main asks first
+  (`gxnova.h`, nothing to link):
+
+  ```cpp
+  #include "gxnova.h"
+  if (int code = 0; gxnova::OpenLauncher(&code)) return code;  // the launcher was open and closed
+  ```
+
+  The executable opens the launcher; Play starts the same executable again with `--gxnova_play`, the game, and the
+  launcher is back when it ends. A shortcut with `--gxnova_play` starts the game at once. The game's own command line
+  reader should leave that argument out.
+
+## Modules
+
+What only some games have is a module, in a folder of its own: `guitar_hero/` (the note highway's preview and pictures,
+the imports from other Guitar Hero games, the Custom tab). A game takes it with `MODULES guitar_hero` in its
+`recomp_launcher_add`; without it none of its code is built. The common code knows a module through `module.h` alone:
+its pages, its options, what it does each frame. A game's own switches and rows need no module (`kToggles`, `kChoices`).
+
 ## Building
 
 From the game's `CMakeLists.txt`:
@@ -63,13 +88,14 @@ first, then each game moves its submodule to it and is checked (recomp-tools' `T
 
 ## Contributing
 
-- Pull requests target `ghmetal`, the branch the games' submodules follow.
+- Pull requests target `main`. Since 3.45.0 one launcher builds with either ReXGlue SDK (the old `recomp` line and 0.13),
+  so every game follows `main`; `ghmetal` (3.44.0) is kept until every game has moved past it.
 - A pull request adds its `CHANGELOG.md` entry under `## Unreleased` and leaves `launcher_version.h` as it is: the
   version is given at merge, in the order merged.
 - A row only some games can use is behind a flag in `game_types.h` (off where a game does not set it); every new
   text comes in the five languages.
 - How the games and their submodules move together (feature branches, merges into `dev`): GHWoRRecomp's
-  [`docs/development.md`](https://github.com/ElGuslml/GHWoRRecomp/blob/dev/docs/development.md#contributing-branches-and-pull-requests).
+  [`docs/development.md`](https://github.com/ElGuslml/GHWoR-Ultimate-Edition/blob/dev/docs/technical/development.md#contributing-branches-and-pull-requests).
 
 ## License
 

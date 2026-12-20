@@ -1,6 +1,7 @@
-# Rock Band 4 Launcher: RecompLauncher (ElGuslml, MIT; recomp_launcher/, version 3.39.0 with its PlayStation 4
+# Rock Band 4 Launcher: RecompLauncher (ElGuslml, MIT; recomp_launcher/, version 4.0.0 with its PlayStation 4
 # support, GAME_PS4_TITLE_ID) with Rock Band 4's profile (launcher/, src/project.h, res/). Its Play button starts
-# RB4.exe, which also installs the player's packages on the first run.
+# RB4.exe, which also installs the player's packages on the first run. Since 4.0 the launcher is gxnova.dll, opened by
+# "Rock Band 4 Launcher.exe" (rb4_launcher); both ship.
 #
 # The launcher's libraries come from a ReXGlue SDK tree (REXSDK_DIR): Dear ImGui, SDL3, toml++, inja's nlohmann
 # json and stb, built here as the SDK builds them (static SDL3, imgui as an object library).

@@ -47,12 +47,17 @@ struct Language {
 //   each with its group's title only where the game has rows in it;
 // - kModsGameplay (launcher 3.38): the Mods tab's Gameplay section, after Highway (how the game takes your input: GH
 //   Warriors of Rock's infinite front-end and sustain drop leniency), shown where the game has rows in it.
+// - kModsTiming (GXNova, GHWoRRecomp 2026-12-13): the Customize tab's Hit window section, after Gameplay (how the game
+//   judges a note: its window, the strum and HOPO leniencies, anti-ghosting), usually rows governed by a preset (a
+//   Choice's `preset`, kPresetValues), shown where the game has rows in it.
 enum class ToggleGroup {
   kGame, kScreenEffects, kStart, kSmoothness, kUpscaling, kModsSound, kModsTools, kModsHighway, kModsStage,
   kModsHighwayLook, kModsNoteEffects, kModsVenues, kModsGameplay,
   kControlsGlyphs,  // launcher next: Controls > Glyphs (the game's button glyphs)
   kScreen,  // Settings > Display > Screen, under Resolution (Rock Band 4's render resolution)
-  kControlsLauncherGlyphs  // under them, a Glyphs group: the launcher's own glyphs only (a game whose section is another's)
+  kControlsLauncherGlyphs,  // under them, a Glyphs group: the launcher's own glyphs only (a game whose section is another's)
+  // GXNova: what applies to every imported venue (the module's DLC > Import, a game's venues).
+  kImportedVenues, kModsTiming
 };
 
 // When a switch under Upscaling is shown (it is ignored otherwise; its value is kept): always, while something enlarges
@@ -89,6 +94,29 @@ struct Choice {
   bool quoted = false;
   // Launcher 3.30: a switch's cvar this row is under (indented); while that switch is off the row is locked.
   const char* needs = nullptr;
+  // GXNova: the cvar of a switch this row replaced (its first value is that switch off, e.g. a strength of 0 %): an
+  // options file with that switch false reads as the first value.
+  const char* off_switch = nullptr;
+  // GXNova (GHWoRRecomp 2026-12-13): the cvar of a preset row (another Choice) this row is governed by. While that row
+  // is not at kPresetCustom the row shows the preset's value (kPresetValues; "-" where the preset has none) and is
+  // locked; at kPresetCustom it takes its own. Choosing kPresetCustom starts the rows from the preset chosen before.
+  const char* preset = nullptr;
+  // GHWoRRecomp 2026-12-15: the row is shown only while another row (a Choice's cvar) is at one of these values,
+  // separated by '|' (the preset's value where a preset governs that row): a setting the other one does not use.
+  const char* shown_row = nullptr;
+  const char* shown_values = nullptr;
+};
+
+// A preset row's value that leaves the rows it governs to the player (Choice::preset).
+inline constexpr const char* kPresetCustom = "custom";
+
+// What a preset sets (game.h's kPresetValues, GXNova): while the row `preset_cvar` is at `preset`, the row `cvar`
+// (governed by it) shows `value`, one of its values.
+struct PresetValue {
+  const char* preset_cvar;
+  const char* preset;
+  const char* cvar;
+  const char* value;
 };
 
 // Launcher 3.30: the Mods tab's Highway section (game.h's kHighwayPreview): a gallery of the player's pictures for the
@@ -115,6 +143,11 @@ struct HighwayGallery {
   // Launcher 3.32: a switch's cvar (kToggles) that keeps the notes' speed at the strike line whatever the perspective
   // (the time on the highway times the perspective's speed there, as the game does); null: none.
   const char* keep_speed_cvar = nullptr;
+  // GXNova: the pictures switched off (DLC > Import, a game's highways; names separated by |): out of the gallery and of
+  // a random choice. Null: none.
+  const char* hidden_cvar = nullptr;
+  // The row that narrows or widens the highway at the same height (game::kChoices' cvar, percentages); null: none.
+  const char* width_cvar = nullptr;
 };
 
 // The preview's assets in the installed game (launcher 3.30): a Neversoft pak (CHNK-compressed; launcher 3.34: or one
@@ -147,6 +180,8 @@ struct HighwayAssets {
   // Launcher 3.39: the gem's cap drawn this much narrower than the gem (GH Metallica's nb_cap1_base_01, a chrome cap
   // that sits inside the cup's ring); 1: as wide, as GH5's layers.
   float gem_cap_scale = 1.0f;
+  // The y the highway's scale keeps still (the strike line and the far end move toward it); 0: the strike line.
+  float scale_anchor = 0.0f;
 };
 
 // A control's keys by default where they are not the SDK's (game.h's kKeyboardDefaults: the Keyboard page's "Reset to
@@ -188,11 +223,12 @@ enum class DlcForeign {
   kUnused,       // it passes it by (GH Metallica reads only Death Magnetic's adl1.pak)
   kDamaged,      // it reports the package damaged at start (GH Warriors of Rock)
   kDisablesAll,  // it reports a damaged package and turns off every DLC (Guitar Hero 5)
+  kSongsFail,    // it lists the package's songs, which do not play, and some close it (The Beatles: Rock Band)
 };
 
 // Which installed packages the game reads (game.h's kDlcRule; the DLC page, dlc.cpp). One it does not read is turned
-// off, moved out of the game's content folder, until the player turns it on. With neither `files` nor
-// `manifest_prefix`, every package is read: no check.
+// off, moved out of the game's content folder, until the player turns it on. With none of `files`, `manifest_prefix`
+// and `song_origin`, every package is read: no check.
 struct DlcRule {
   // The package holds one of these files at its root, in lower case (GH Metallica: "adl1.pak.xen").
   std::span<const char* const> files;
@@ -203,7 +239,21 @@ struct DlcRule {
   const char* manifest_prefix = nullptr;
   size_t name_length = 128;
   std::span<const uint32_t> known_names;
+  // Harmonix's song packages (launcher 3.43): the package's songs\songs.dta gives a song this game_origin, in lower
+  // case (The Beatles: Rock Band's "beatles"; the other Rock Bands' songs say rb1, rb2, rb3, ugc or nothing). The
+  // header's title ID cannot tell: the community's packages for a game carry its title ID or another one.
+  const char* song_origin = nullptr;
   DlcForeign foreign = DlcForeign::kUnused;
+};
+
+// Launcher 3.40: saved-game packages (content type 1) the game reads as its downloadable content (game.h's
+// kDlcSavedGames; the DLC page in kFolder mode, the SDK's change 129 listing them as such). Rock Band 2's songs exported
+// from the first Rock Band: each a saved game of 45410829 with the songs folder at its root, read as a song DLC.
+// Without title IDs (the default), the DLC folder's saved games are passed by, as before.
+struct DlcSavedGames {
+  std::span<const uint32_t> title_ids;  // the games that saved them
+  const char* root_folder = nullptr;    // a folder they hold at their root, in lower case (another save of the same
+                                        // game, Rock Band's "netcache", has none); null: any
 };
 
 // A part of the game's art, in the art's own units (its SVG's viewBox): game.h's kArtCorner (unused since 3.35).
@@ -234,6 +284,8 @@ inline constexpr float kArtTitleSize = 96.0f;
 inline constexpr bool kHasLowLatencyAudio = true;
 // The DLC page's check of installed packages: none, every package stays on.
 inline constexpr DlcRule kDlcRule{};
+// The DLC page's saved-game packages read as downloadable content (launcher 3.40): none.
+inline constexpr DlcSavedGames kDlcSavedGames{};
 // The DLC page's mode: extracting the packages, as before 3.16 (kFolder where the game has been tried reading them in
 // place).
 inline constexpr DlcMode kDlcMode = DlcMode::kInstall;
@@ -317,6 +369,27 @@ inline constexpr bool kHasModPacks = false;
 // by Onyx (onyx\ next to the launcher), into the DLC folder's Conversions folder. For a Rock Band game with the DLC
 // page's folder mode. False: no tab.
 inline constexpr bool kHasConvert = false;
+// The Mods tab's Characters section (launcher next, character_import.h): characters of the player's other Guitar Hero
+// games (an installed recomp, a disc image or a folder) converted into the game's formats as a mod pack each
+// (Mods\imported-<game>), every character and look switched on or off (imported_characters_off). Needs kHasModPacks.
+// False: no section, and the options file gains no key.
+inline constexpr bool kCharacterImport = false;
+// The Mods tab's Highway section's preview (launcher 3.30), the Guitar Hero module's. False: the section has the game's
+// switches only, where it has any.
+inline constexpr bool kHighwayPreview = false;
+// The Guitar Hero module's content index of every package (dlc_index.h; GHWoRRecomp's local_docs/159): the games of
+// Guitar Hero 5's engine load the song lists of one package only, the one whose content index (cdl<N>.pak) has the
+// highest number, so a community package's songs were missing whenever another package's number was higher. Before
+// each Play the launcher merges every package's index into one of its own (DLC folder\gxnova-dlc-index), numbered
+// above all of them. False: nothing is written.
+inline constexpr bool kDlcIndex = false;
+// The looks the game takes switched on at once (its cap; GHWoRRecomp's local_docs/112). Mods > Characters counts the
+// looks on in the packs that are on against it, and says past it how many the game leaves out. 0: no count.
+inline constexpr int kCharacterImportMaxLooks = 0;
+
+// The "In a song" rows' open note on Guitar Hero III's layout (kHasGh3PadLayout, launcher 3.44): a Guitar Hero game's
+// bass plays it. False: no row, for a game without open notes (Rock Band's), and the SDK's binding of it stays as it is.
+inline constexpr bool kHasOpenNote = true;
 }  // namespace defaults
 using namespace defaults;
 

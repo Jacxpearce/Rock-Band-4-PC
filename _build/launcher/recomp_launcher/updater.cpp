@@ -31,6 +31,10 @@ using json = nlohmann::json;
 
 // The files an update replaced but could not delete (in use), for the next start (CleanUpAfterUpdate).
 constexpr const wchar_t* kLeftovers = L"update-leftovers.txt";
+// Launcher next (GHWoRRecomp 2026-12-17): the files the last update put in place, one relative path a line, so that
+// the next one (a newer version or an older one, Settings > Updates' list) deletes those its archive lacks. An
+// installation from the setup or a zip has none until its first update: nothing is deleted then.
+constexpr const wchar_t* kInstalledFiles = L"install-files.txt";
 
 std::string String(const json& object, const char* key) {
   auto it = object.find(key);
@@ -133,6 +137,12 @@ bool Kept(const std::string& relative) {
   return first == "assets" || first == "userdata" || first == "logs" || first == "update" || first == "game_code" ||
          first == "addcont" || first == "dlc" || first == "user" || first == "rb4game.dll" ||
          first == "rb4_addons.txt" || EndsWith(relative, ".toml");
+}
+
+// A file the player may edit that a release ships (GHWoRRecomp issue #19: the controller mappings,
+// gamecontrollerdb.txt): an update puts it in place when there is none, and never replaces or deletes one.
+bool PlayersOwn(const std::string& relative) {
+  return Lower(relative) == "gamecontrollerdb.txt";
 }
 
 }  // namespace
@@ -410,6 +420,7 @@ void Update::Run(Release release, std::filesystem::path exe_dir) {
       return;
     }
     if (Kept(relative)) continue;
+    if (PlayersOwn(relative) && std::filesystem::exists(exe_dir / FromUtf8(relative), ec)) continue;
     if (!archive.Extract(entry, data, &error)) {
       Fail(error);
       clean();
@@ -426,10 +437,24 @@ void Update::Run(Release release, std::filesystem::path exe_dir) {
     files.push_back(relative);
   }
   auto has = [&](const char* name) { return std::find(files.begin(), files.end(), name) != files.end(); };
-  if (!has(game::kLauncherExecutable) || !has(game::kRecompExecutable)) {
+  // The launcher's own program may not be there (GXNova inside the game's, gxnova.h). Launchers before GXNova ask for it
+  // too: a game they were in ships it still.
+  if (!has(game::kRecompExecutable)) {
     Fail("the archive is not a release of this game");
     clean();
     return;
+  }
+
+  // The files of the last update that this archive lacks: renamed away with the others (put back on a failure).
+  std::vector<std::string> obsolete;
+  {
+    std::ifstream in(exe_dir / kInstalledFiles);
+    for (std::string line; std::getline(in, line);) {
+      if (!line.empty() && line.back() == '\r') line.pop_back();
+      if (line.empty() || !SafeRelative(line) || Kept(line) || PlayersOwn(line)) continue;
+      const bool kept = std::any_of(files.begin(), files.end(), [&](const std::string& f) { return Lower(f) == Lower(line); });
+      if (!kept && std::filesystem::is_regular_file(exe_dir / FromUtf8(line), ec)) obsolete.push_back(line);
+    }
   }
 
   // Into place: each file replaced is renamed *.old-update first, and put back if any step fails.
@@ -443,6 +468,25 @@ void Update::Run(Release release, std::filesystem::path exe_dir) {
       if (!it->backup.empty()) MoveFileExW(it->backup.c_str(), it->target.c_str(), MOVEFILE_REPLACE_EXISTING);
     }
   };
+  for (const std::string& relative : obsolete) {
+    std::filesystem::path target = exe_dir / FromUtf8(relative);
+    std::filesystem::path backup = target;
+    backup += L".old-update";
+    for (int n = 2; std::filesystem::exists(backup, ec) && !std::filesystem::remove(backup, ec); ++n) {
+      backup = target;
+      backup += L".old-update" + std::to_wstring(n);
+    }
+    if (!MoveFileExW(target.c_str(), backup.c_str(), 0)) {
+      DWORD code = GetLastError();
+      bool in_use = code == ERROR_SHARING_VIOLATION || code == ERROR_ACCESS_DENIED || code == ERROR_LOCK_VIOLATION;
+      Fail("cannot remove " + relative + " (" + std::to_string(code) + ")", in_use ? Problem::kInUse : Problem::kOther,
+           relative);
+      rollback();
+      clean();
+      return;
+    }
+    moved.push_back({target, backup});
+  }
   for (const std::string& relative : files) {
     std::filesystem::path target = exe_dir / FromUtf8(relative);
     std::filesystem::path source = staging / FromUtf8(relative);
@@ -474,6 +518,11 @@ void Update::Run(Release release, std::filesystem::path exe_dir) {
       clean();
       return;
     }
+  }
+  // What this version installed, for the next update.
+  {
+    std::ofstream out(exe_dir / kInstalledFiles, std::ios::trunc);
+    for (const std::string& relative : files) out << relative << "\n";
   }
   // The replaced files go now; those still open (the running launcher) at the next start, from a list.
   std::vector<std::string> leftovers;

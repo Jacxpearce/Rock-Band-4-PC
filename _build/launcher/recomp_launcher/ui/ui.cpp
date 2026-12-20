@@ -5,7 +5,9 @@
 #include "game.h"
 
 #include "resources.h"
+#include "ui/board.h"
 #include "ui/gfx.h"
+#include "ui/keyboard.h"
 
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -72,7 +74,16 @@ struct Metrics {
 };
 constexpr Metrics kSourceSans{1.326f, 1.024f, 1.424f};
 constexpr Metrics kOswald{1.482f, 1.193f, 1.482f};
-const Metrics& MetricsOf(const Type& type) { return type.font >= Font::kDisplayMedium ? kOswald : kSourceSans; }
+// GXNova's: Google Fonts' files, static instances of the variable ones.
+constexpr Metrics kManrope{1.366f, 1.066f, 1.366f};
+constexpr Metrics kJetBrainsMono{1.32f, 1.02f, 1.32f};
+constexpr Metrics kUnbounded{1.24f, 0.995f, 1.24f};
+const Metrics& MetricsOf(const Type& type) {
+  if (type.font >= Font::kTitle) return kUnbounded;
+  if (type.font >= Font::kMono) return kJetBrainsMono;
+  if (type.font >= Font::kUiRegular) return kManrope;
+  return type.font >= Font::kDisplayMedium ? kOswald : kSourceSans;
+}
 float FontPixels(const Type& type) { return Px(type.size) * MetricsOf(type).file_height; }
 
 // The paths of each icon, in a 24-unit box (the mockup's, which follow Lucide's style; drawn here
@@ -151,6 +162,55 @@ constexpr const char* kIconBodies[int(Icon::kCount)] = {
     /* kMicrophone */
     "<rect x='9' y='2' width='6' height='12' rx='3'/><path d='M5 10v1a7 7 0 0 0 14 0v-1'/><path d='M12 18v4'/>"
     "<path d='M8 22h8'/>",
+    /* kList */
+    "<path d='M9 6h11'/><path d='M9 12h11'/><path d='M9 18h11'/><path d='M4 6h.5'/><path d='M4 12h.5'/>"
+    "<path d='M4 18h.5'/>",
+    /* kListPlus */
+    "<path d='M3 6h14'/><path d='M3 12h9'/><path d='M3 18h7'/><path d='M18 13v8'/><path d='M14 17h8'/>",
+    /* kCup */
+    "<path d='M6 9H4.5a2.5 2.5 0 0 1 0-5H6'/><path d='M18 9h1.5a2.5 2.5 0 0 0 0-5H18'/><path d='M4 22h16'/>"
+    "<path d='M10 14.66V17c0 .55-.47.98-.97 1.21C7.85 18.75 7 20.24 7 22'/>"
+    "<path d='M14 14.66V17c0 .55.47.98.97 1.21C16.15 18.75 17 20.24 17 22'/><path d='M18 2H6v7a6 6 0 0 0 12 0V2Z'/>",
+    /* kMonitor */ "<rect x='2' y='3' width='20' height='14' rx='2'/><path d='M8 21h8'/><path d='M12 17v4'/>",
+    /* kDownload */
+    "<path d='M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4'/><path d='M7 10l5 5 5-5'/><path d='M12 15V3'/>",
+    /* kHeartOpen */
+    "<path d='M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 "
+    "8.5c0 2.3 1.5 4.05 3 5.5l7 7Z'/>",
+    /* kExit */ "<path d='M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4'/><path d='M16 17l5-5-5-5'/><path d='M21 12H9'/>",
+    /* kWarning */
+    "<path d='M21.73 18l-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3'/><path d='M12 9v4'/>"
+    "<path d='M12 17h.01'/>",
+    /* kTimer */ "<circle cx='12' cy='12' r='9'/><path d='M12 7v5l3.5 2'/>",
+    /* kGlobe */
+    "<circle cx='12' cy='12' r='9'/><path d='M3 12h18'/><path d='M12 3a14 14 0 0 1 0 18a14 14 0 0 1 0-18z'/>",
+    /* kStar */
+    "<path d='M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01z'/>",
+    /* kGamerscore */ "<circle cx='12' cy='12' r='10'/><path d='M15 9.5a3.5 3.5 0 1 0 0 5V12h-2.5'/>",
+    /* kCheckCircle */ "<path d='M21.801 10A10 10 0 1 1 17 3.335'/><path d='M9 11l3 3L22 4'/>",
+    /* kFire */
+    "<path d='M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.38-.5-2-1-3-1.072-2.143-.224-4.054 2-6 .5 2.5 2 4.9 4 6.5 2 1.6 3 3.5 3 "
+    "5.5a7 7 0 1 1-14 0c0-1.153.433-2.294 1-3a2.5 2.5 0 0 0 2.5 2.5z'/>",
+    /* kSlidersH */
+    "<path d='M21 4h-7'/><path d='M10 4H3'/><path d='M21 12h-9'/><path d='M8 12H3'/><path d='M21 20h-5'/>"
+    "<path d='M12 20H3'/><path d='M14 2v4'/><path d='M8 10v4'/><path d='M16 18v4'/>",
+    /* kImage */
+    "<rect x='3' y='3' width='18' height='18' rx='2'/><circle cx='9' cy='9' r='2'/>"
+    "<path d='M21 15l-3.086-3.086a2 2 0 0 0-2.828 0L6 21'/>",
+    /* kSparkles */
+    "<path d='M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135"
+    "a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 "
+    "1.437l-1.582 6.135a.5.5 0 0 1-.963 0z'/>",
+    /* kSpeaker */
+    "<path d='M11 4.702a.705.705 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416"
+    "a1.4 1.4 0 0 1 .997.413l3.383 3.384A.705.705 0 0 0 11 19.298z'/><path d='M16 9a5 5 0 0 1 0 6'/>"
+    "<path d='M19.364 18.364a9 9 0 0 0 0-12.728'/>",
+    /* kHighway */
+    "<path d='M8 3L4 21'/><path d='M16 3l4 18'/><path d='M12 4v3M12 11v3M12 18v2'/>",
+    /* kBolt */
+    "<path d='M13 2L4 14h7l-1 8 9-12h-7z'/>",
+    /* kVenue */
+    "<path d='M3 10l9-6 9 6'/><path d='M5 10v10h14V10'/><path d='M10 20v-5h4v5'/>",
 };
 
 struct Picture {
@@ -230,7 +290,13 @@ std::string_view Resource(int id) {
 #ifndef _WIN32
   return launcher::posix::Resource(id);
 #else
-  HMODULE module = GetModuleHandleW(nullptr);
+  // The launcher's own (gxnova.dll), whatever program opened it.
+  static const HMODULE module = [] {
+    HMODULE own = nullptr;
+    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                       reinterpret_cast<LPCWSTR>(&Resource), &own);
+    return own;
+  }();
   HRSRC info = FindResourceW(module, MAKEINTRESOURCEW(id), MAKEINTRESOURCEW(10));  // RT_RCDATA
   if (!info) {
     return {};
@@ -352,11 +418,19 @@ bool LoadFonts() {
   constexpr int kIds[int(Font::kCount)] = {IDR_FONT_REGULAR,         IDR_FONT_MEDIUM,
                                            IDR_FONT_SEMIBOLD,        IDR_FONT_BOLD,
                                            IDR_FONT_DISPLAY_MEDIUM,  IDR_FONT_DISPLAY_SEMIBOLD,
-                                           IDR_FONT_DISPLAY_BOLD};
+                                           IDR_FONT_DISPLAY_BOLD,    IDR_FONT_UI_REGULAR,
+                                           IDR_FONT_UI_MEDIUM,       IDR_FONT_UI_SEMIBOLD,
+                                           IDR_FONT_UI_BOLD,         IDR_FONT_UI_EXTRABOLD,
+                                           IDR_FONT_MONO,            IDR_FONT_MONO_MEDIUM,
+                                           IDR_FONT_MONO_BOLD,       IDR_FONT_TITLE};
   constexpr const char* kNames[int(Font::kCount)] = {"Source Sans 3 Regular", "Source Sans 3 Medium",
                                                      "Source Sans 3 SemiBold", "Source Sans 3 Bold",
                                                      "Oswald Medium",          "Oswald SemiBold",
-                                                     "Oswald Bold"};
+                                                     "Oswald Bold",            "Manrope Regular",
+                                                     "Manrope Medium",         "Manrope SemiBold",
+                                                     "Manrope Bold",           "Manrope ExtraBold",
+                                                     "JetBrains Mono Regular", "JetBrains Mono Medium",
+                                                     "JetBrains Mono Bold",    "Unbounded ExtraBold"};
   for (int i = 0; i < int(Font::kCount); ++i) {
     std::string_view data = Resource(kIds[i]);
     if (data.empty()) {
@@ -694,19 +768,29 @@ int LimitField(ImGuiInputTextCallbackData* data) {
 
 }  // namespace
 
-bool TextField(const char* id, const ImRect& rect, std::string* value, size_t max_chars, std::string_view hint) {
-  constexpr Type kType{Font::kMedium, 16};
+bool TextField(const char* id, const ImRect& rect, std::string* value, size_t max_chars, std::string_view hint,
+               const FieldLook* look) {
+  static const FieldLook kPlain;
+  const FieldLook& style = look ? *look : kPlain;
+  const Type& kType = style.type;
   ImGuiID item = ImGui::GetID(id);
+  // Taken with a controller (A on the field with the focus, or while it is typed in): the on-screen keyboard
+  // (keyboard.h). What Done typed there is written here as typing writes it.
+  if (!KeyboardOpen() && ((GImGui->NavId == item && GImGui->NavCursorVisible) || GImGui->ActiveId == item) &&
+      ImGui::IsKeyPressed(ImGuiKey_GamepadFaceDown, false)) {
+    OpenKeyboard(item, hint, {}, *value, max_chars);
+  }
+  const bool typed = TakeKeyboardText(item, value);
   bool active = ImGui::GetActiveID() == item;
   bool hovered = ImGui::IsMouseHoveringRect(rect.Min, rect.Max);
   // Launcher 3.18: 12 dp corners; being typed in (or focused) it shows the focus's outline, not the accent.
-  FillRect(rect, col::kField, 12.0f);
-  StrokeRect(rect, hovered && !active ? col::kTextDim : col::kFieldBorder, 12.0f);
+  FillRect(rect, style.fill, style.radius);
+  StrokeRect(rect, hovered && !active ? style.hovered : style.line, style.radius, style.border);
 
   // Dear ImGui's own field, without its frame, over the text's line.
   ImFont* font = FontOf(kType);
   float pixels = FontPixels(kType);
-  float padding_x = Px(14.0f);
+  float padding_x = Px(style.padding);
   ImGui::PushFont(font, pixels);
   float frame_height = ImGui::GetFrameHeight();
   ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(0.0f, ImGui::GetStyle().FramePadding.y));
@@ -714,7 +798,7 @@ bool TextField(const char* id, const ImRect& rect, std::string* value, size_t ma
   ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, IM_COL32(0, 0, 0, 0));
   ImGui::PushStyleColor(ImGuiCol_FrameBgActive, IM_COL32(0, 0, 0, 0));
   ImGui::PushStyleColor(ImGuiCol_Text, col::kText);
-  ImGui::PushStyleColor(ImGuiCol_TextDisabled, col::kTextDim);
+  ImGui::PushStyleColor(ImGuiCol_TextDisabled, style.hint);
   ImGui::PushStyleColor(ImGuiCol_TextSelectedBg, Fade(col::kAccent, 0.35f));
   ImGui::PushStyleColor(ImGuiCol_NavCursor, IM_COL32(0, 0, 0, 0));
   ImGui::SetCursorScreenPos(Snap(ImVec2(rect.Min.x + padding_x, rect.Min.y + (rect.GetHeight() - frame_height) * 0.5f)));
@@ -725,17 +809,29 @@ bool TextField(const char* id, const ImRect& rect, std::string* value, size_t ma
   std::string hint_text(hint);
   bool changed = ImGui::InputTextWithHint(id, hint_text.c_str(), buffer, sizeof(buffer),
                                           ImGuiInputTextFlags_CallbackEdit, LimitField, &limit);
+  // A focus asked for this field (RequestFocus, from a column's up and down): given as Item() does; the field is an
+  // item of Dear ImGui's own, which that does not see.
+  if (g_focus_request == item && (GImGui->ActiveId == 0 || GImGui->ActiveId == item)) {
+    g_focus_request = 0;
+    ImGui::SetFocusID(item, ImGui::GetCurrentWindow());
+    if (g_focus_request_show) ImGui::SetNavCursorVisible(true);
+    ImGui::ScrollToBringRectIntoView(ImGui::GetCurrentWindow(), rect);
+  }
   bool focused = ImGui::IsItemFocused() && GImGui->NavCursorVisible;
   ImGui::PopStyleColor(7);
   ImGui::PopStyleVar();
   ImGui::PopFont();
   if (focused || active) {
-    FocusRow(rect, 12.0f);
+    if (style.focused) {
+      StrokeRect(rect, style.focused, style.radius, style.border);
+    } else {
+      FocusRow(rect, style.radius);
+    }
   }
   if (changed) {
     *value = buffer;
   }
-  return changed;
+  return changed || typed;
 }
 
 void ReleasePictures() {
@@ -751,6 +847,7 @@ void ReleasePictures() {
     Release(picture);
   }
   g_svg_icons.clear();
+  ReleaseShadows();
   for (ArtCache& art : g_art) {
     Release(art.picture);
   }
@@ -851,6 +948,8 @@ struct FocusReport {
   ImRect rect;
   float rounding = 0.0f;
   ImVec4 clip;
+  float thickness = 0.0f;  // pixels
+  float gap = 0.0f;        // pixels of the window's color inside the line (FocusHalo)
 };
 FocusReport g_focus_now;
 
@@ -886,11 +985,22 @@ ImRect Lerp(const ImRect& a, const ImRect& b, float t) {
                 ImVec2(a.Max.x + (b.Max.x - a.Max.x) * t, a.Max.y + (b.Max.y - a.Max.y) * t));
 }
 
-void ReportFocus(const ImRect& line, float rounding) {
+void ReportFocus(const ImRect& line, float rounding, float thickness, float gap = 0.0f) {
   ImDrawList* list = List();
   g_focus_now = {true, GImGui->NavId, line, rounding,
                  ImVec4(list->GetClipRectMin().x, list->GetClipRectMin().y, list->GetClipRectMax().x,
-                        list->GetClipRectMax().y)};
+                        list->GetClipRectMax().y),
+                 thickness, gap};
+}
+
+float FocusThickness() { return std::max(1.0f, Snap(Px(2.0f))); }
+
+// A halo's line, its middle `line`: the dark gap inside it, then the light ring.
+void PaintHalo(ImDrawList* list, const ImRect& line, float rounding, float thickness, float gap) {
+  const float in = (thickness + gap) * 0.5f;
+  list->AddRect(ImVec2(line.Min.x + in, line.Min.y + in), ImVec2(line.Max.x - in, line.Max.y - in), col::kBackground,
+                std::max(0.0f, rounding - in), 0, gap + 1.0f);
+  list->AddRect(line.Min, line.Max, Fade(col::kText, 0.9f), rounding, 0, thickness);
 }
 
 }  // namespace
@@ -918,7 +1028,23 @@ void FocusRing(const ImRect& rect, float rounding) {
   // "outline: 2px solid; outline-offset: 3px": the line's middle 4 dp out, its corners the item's plus that.
   float offset = Px(4.0f);
   ReportFocus(ImRect(ImVec2(rect.Min.x - offset, rect.Min.y - offset), ImVec2(rect.Max.x + offset, rect.Max.y + offset)),
-              Radius(rounding) + offset);
+              Radius(rounding) + offset, FocusThickness());
+}
+
+void FocusHalo(const ImRect& rect, float rounding, float gap, float width) {
+  float thickness = std::max(1.0f, Px(width));
+  float out = Px(gap) + thickness * 0.5f;
+  float radius = std::min(Radius(rounding), std::min(rect.GetWidth(), rect.GetHeight()) * 0.5f);
+  ReportFocus(ImRect(ImVec2(rect.Min.x - out, rect.Min.y - out), ImVec2(rect.Max.x + out, rect.Max.y + out)),
+              radius + out, thickness, Px(gap));
+}
+
+void DrawHalo(const ImRect& rect, float rounding, float gap, float width) {
+  float thickness = std::max(1.0f, Px(width));
+  float out = Px(gap) + thickness * 0.5f;
+  float radius = std::min(Radius(rounding), std::min(rect.GetWidth(), rect.GetHeight()) * 0.5f);
+  PaintHalo(List(), ImRect(ImVec2(rect.Min.x - out, rect.Min.y - out), ImVec2(rect.Max.x + out, rect.Max.y + out)),
+            radius + out, thickness, Px(gap));
 }
 
 namespace {
@@ -935,6 +1061,8 @@ void SetRowEditing(ImGuiID id) { g_editing_row = id; }
 
 bool AnyRowEditing() { return RowEditing(g_editing_row); }
 
+ImGuiID EditingRowId() { return g_editing_row; }
+
 int EditingStep(ImGuiID id) {
   ImGuiContext& g = *GImGui;
   if (!RowEditing(id) || !g.NavMoveSubmitted) return 0;
@@ -948,8 +1076,10 @@ void FocusRow(const ImRect& rect, float rounding) {
   FillRect(rect, Fade(col::kFocus, 0.06f), rounding);
   float inset = Px(1.0f);
   ReportFocus(ImRect(ImVec2(rect.Min.x + inset, rect.Min.y + inset), ImVec2(rect.Max.x - inset, rect.Max.y - inset)),
-              std::max(0.0f, Radius(rounding) - inset));
+              std::max(0.0f, Radius(rounding) - inset), FocusThickness());
 }
+
+void DropFocus() { g_focus_now.valid = false; }
 
 void DrawFocusFrame() {
   double now = ImGui::GetTime();
@@ -986,7 +1116,11 @@ void DrawFocusFrame() {
   }
   ImDrawList* list = ImGui::GetForegroundDrawList();
   list->PushClipRect(ImVec2(clip.x, clip.y), ImVec2(clip.z, clip.w), false);
-  list->AddRect(Snap(rect.Min), Snap(rect.Max), col::kFocus, rounding, 0, std::max(1.0f, Snap(Px(2.0f))));
+  if (target.gap > 0.0f) {
+    PaintHalo(list, rect, rounding, target.thickness, target.gap);
+  } else {
+    list->AddRect(Snap(rect.Min), Snap(rect.Max), col::kFocus, rounding, 0, target.thickness);
+  }
   list->PopClipRect();
   // Where it is now: another move during the slide starts from here.
   g_focus_drawn = {true, target.id, rect, rounding, clip, now};
@@ -1029,7 +1163,7 @@ void StrokeRect(const ImRect& rect, ImU32 color, float rounding_dp, float thickn
                   std::max(0.0f, Radius(rounding_dp) - h), 0, t);
 }
 
-void DashedRect(const ImRect& rect, ImU32 color, float rounding_dp, float dash_dp, float gap_dp) {
+void DashedRect(const ImRect& rect, ImU32 color, float rounding_dp, float dash_dp, float gap_dp, float thickness_dp) {
   ImDrawList* list = List();
   ImVec2 a = Snap(rect.Min);
   ImVec2 b = Snap(rect.Max);
@@ -1048,7 +1182,7 @@ void DashedRect(const ImRect& rect, ImU32 color, float rounding_dp, float dash_d
   float gap = Px(gap_dp);
   float period = dash + gap;
   float travelled = 0.0f;
-  float thickness = std::max(1.0f, Snap(Px(1.0f)));
+  float thickness = std::max(1.0f, Snap(Px(thickness_dp)));
   for (size_t i = 0; i + 1 < points.size(); ++i) {
     ImVec2 p = points[i];
     ImVec2 q = points[i + 1];
@@ -1084,22 +1218,22 @@ const char* GlyphText(PadButton button) {
   int i = int(button);
   switch (g_glyph_style) {
     case GlyphStyle::kKeyboard: {
-      static constexpr const char* kKeys[] = {"Enter", "Esc", "F", "R", "Q", "E", "P"};
+      static constexpr const char* kKeys[] = {"Enter", "Esc", "F", "R", "Q", "E", "P", "Z", "C", "Enter"};
       return kKeys[i];
     }
     case GlyphStyle::kPlayStation: {
-      static constexpr const char* kNames[] = {"", "", "", "", "L1", "R1", ""};
+      static constexpr const char* kNames[] = {"", "", "", "", "L1", "R1", "", "L2", "R2", "Options"};
       return button == PadButton::kView ? g_view_label : kNames[i];
     }
     case GlyphStyle::kNintendo: {
       // By position: the bottom button is B on a Switch controller, the right one A.
-      static constexpr const char* kNames[] = {"B", "A", "Y", "X", "L", "R", "â"};
+      static constexpr const char* kNames[] = {"B", "A", "Y", "X", "L", "R", "â", "ZL", "ZR", "+"};
       return kNames[i];
     }
     case GlyphStyle::kXbox:
       break;
   }
-  static constexpr const char* kNames[] = {"A", "B", "X", "Y", "LB", "RB", ""};
+  static constexpr const char* kNames[] = {"A", "B", "X", "Y", "LB", "RB", "", "LT", "RT", "Start"};
   return button == PadButton::kView ? g_view_label : kNames[i];
 }
 
@@ -1117,6 +1251,7 @@ void SetGlyphStyle(GlyphStyle style, const char* view) {
 GlyphStyle CurrentGlyphStyle() { return g_glyph_style; }
 
 void SetGlyphPictures(const ImTextureID* pictures) { g_glyph_pictures = pictures; }
+const char* GlyphLabel(PadButton button) { return GlyphText(button); }
 
 float GlyphWidth(PadButton button, float size) {
   if (UsesPictures()) return Px(size * kPictureScale);
@@ -1183,9 +1318,11 @@ void DrawGlyph(PadButton button, ImVec2 pos, float size, bool on_accent) {
 bool ButtonPressed(PadButton button) {
   static constexpr ImGuiKey kPad[] = {ImGuiKey_GamepadFaceDown, ImGuiKey_GamepadFaceRight, ImGuiKey_GamepadFaceLeft,
                                       ImGuiKey_GamepadFaceUp,   ImGuiKey_GamepadL1,        ImGuiKey_GamepadR1,
-                                      ImGuiKey_GamepadBack};
-  static constexpr ImGuiKey kKeys[] = {ImGuiKey_Enter, ImGuiKey_Escape, ImGuiKey_F, ImGuiKey_R,
-                                       ImGuiKey_Q,     ImGuiKey_E,      ImGuiKey_P};
+                                      ImGuiKey_GamepadBack,     ImGuiKey_GamepadL2,        ImGuiKey_GamepadR2,
+                                      ImGuiKey_GamepadStart};
+  static constexpr ImGuiKey kKeys[] = {ImGuiKey_Enter, ImGuiKey_Escape, ImGuiKey_F, ImGuiKey_R, ImGuiKey_Q,
+                                       ImGuiKey_E,     ImGuiKey_P,      ImGuiKey_Z, ImGuiKey_C,
+                                       ImGuiKey_Enter};
   int i = int(button);
   if (ImGui::IsKeyPressed(kPad[i], false)) {
     return true;
@@ -1282,10 +1419,32 @@ void DrawToggle(ImVec2 pos, bool value, bool enabled, bool mixed, bool hovered) 
   if (hovered && enabled) {
     track = Brighten(track);
   }
+  // GXNova: mixed is the accent dimmed with a light knob in the middle holding a dash.
+  if (mixed && enabled) {
+    track = Fade(col::kAccent, hovered ? 0.55f : 0.45f);
+    border = Fade(col::kAccent, 0.6f);
+  }
   FillRect(rect, track, 15.0f);
   StrokeRect(rect, border, 15.0f);
   float knob_x = mixed && enabled ? rect.Min.x + Px(16.0f) : on ? rect.Min.x + Px(27.0f) : rect.Min.x + Px(5.0f);
+  if (mixed && enabled) knob = Hex(0xF2EEE6);
   FillRect(ImRect(ImVec2(knob_x, rect.Min.y + Px(5.0f)), ImVec2(knob_x + Px(20.0f), rect.Min.y + Px(25.0f))), knob, 10.0f);
+  if (mixed && enabled) {
+    FillRect(ImRect(ImVec2(knob_x + Px(5.0f), rect.Min.y + Px(14.0f)), ImVec2(knob_x + Px(15.0f), rect.Min.y + Px(16.0f))),
+             Fade(col::kAccent, 0.9f), 1.0f);
+  }
+}
+
+bool ArrowButton(const char* id, ImVec2 pos, bool left, bool active) {
+  ImRect rect(pos, ImVec2(pos.x + Px(28.0f), pos.y + Px(28.0f)));
+  ImGui::PushItemFlag(ImGuiItemFlags_NoNav, true);
+  ItemState state = Item(id, rect);
+  ImGui::PopItemFlag();
+  if (state.hovered) FillRect(rect, Fade(col::kFocus, 0.08f), 14.0f);
+  // While the row is changing (A), the arrows in the accent: left and right step it.
+  DrawIcon(left ? Icon::kChevronLeft : Icon::kChevronRight, ImVec2(pos.x + Px(2.0f), pos.y + Px(2.0f)), 24.0f,
+           active ? col::kAccent : state.hovered ? col::kText : col::kTextSoft, active ? 2.4f : 1.9f);
+  return state.pressed;
 }
 
 bool Toggle(const char* id, ImVec2 pos, bool* value, bool enabled, bool mixed, bool navigable) {

@@ -28,7 +28,11 @@
 
 #if defined(LAUNCHER_HAS_GAMEINPUT)
 #include "gameinput_instruments.h"
+#if defined(LAUNCHER_GAMEINPUT_IN_HID)
+namespace gameinput = rex::hid::sdl3::gameinput;  // SDK 0.13's place
+#else
 namespace gameinput = rex::input::sdl::gameinput;
+#endif
 #endif
 
 namespace launcher {
@@ -306,6 +310,7 @@ bool InstallGameInput() {
   return false;
 #else
   if (g_gameinput_installer || !GameInputInstallerFound()) return false;
+  if (!gxnova::ModuleOn(game::kModules, gxnova::Module::kGameInputInstall)) return false;  // gxnova_mode.h
   // msiexec with its progress bar only (/passive): the package installs for the whole PC, so Windows asks for an
   // administrator's consent itself.
   std::wstring parameters = L"/i \"" + (LauncherDir() / L"GameInputRedist.msi").wstring() + L"\" /passive /norestart";
@@ -384,6 +389,22 @@ bool IsXboxOneGuitar(SDL_JoystickID id) {
   return (vendor == 0x0E6F && (product == 0x0248 || product == 0x0170)) ||  // PDP Riffmaster, Jaguar
          (vendor == 0x0738 && product == 0x4161) ||                         // Mad Catz Stratocaster
          ((vendor == 0x3651 || vendor == 0x3958) && product == 0x4161);     // CRKD / RedOctane Stage Tour
+}
+
+void UseGamepadMappingsFile() {
+  const std::filesystem::path file = LauncherDir() / L"gamecontrollerdb.txt";
+  std::error_code error;
+  if (!std::filesystem::is_regular_file(file, error)) return;
+  const std::u8string path = file.u8string();
+  const bool set = SDL_SetHint(SDL_HINT_GAMECONTROLLERCONFIG_FILE, reinterpret_cast<const char*>(path.c_str()));
+  Log("gamecontrollerdb.txt beside the launcher: %s",
+      set ? "its controller mappings are used" : "left alone (SDL_GAMECONTROLLERCONFIG_FILE is set)");
+}
+
+bool IsPlayStationRockBandGuitar(SDL_JoystickID id) {
+  if (!game::kHasWhammy || SDL_GetJoystickTypeForID(id) != SDL_JOYSTICK_TYPE_GUITAR) return false;
+  const SDL_GamepadType type = SDL_GetGamepadTypeForID(id);
+  return type == SDL_GAMEPAD_TYPE_PS4 || type == SDL_GAMEPAD_TYPE_PS5;
 }
 
 int XboxOneGuitarTilt(SDL_JoystickID id) {
