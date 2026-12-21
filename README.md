@@ -4,7 +4,7 @@
 
 <h1 align="center">Rock Band 4 PC</h1>
 
-<p align="center"><b>Play Rock Band 4 on your PC, natively, from your own PlayStation 4 copy.</b></p>
+<p align="center"><b>A native PC Port of Rock Band 4, built from your own PlayStation 4 copy.</b></p>
 
 <p align="center">
   <a href="https://github.com/Jacxpearce/Rock-Band-4-PC/releases"><img src="https://img.shields.io/github/v/release/Jacxpearce/Rock-Band-4-PC?include_prereleases&label=download" alt="Download"></a>
