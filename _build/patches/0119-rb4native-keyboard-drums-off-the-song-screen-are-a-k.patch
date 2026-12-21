@@ -1,0 +1,53 @@
+From 4a83d989124d0649e0bc715b6e2f8dd53515214e Mon Sep 17 00:00:00 2001
+From: RB4Recomp <rb4@local>
+Date: Sun, 20 Dec 2026 20:30:33 -0500
+Subject: [PATCH] rb4native: keyboard drums off the song screen are a kit's hub
+ buttons
+
+In the menus and the difficulty screen the drum keys press the face buttons (and the bumpers) with no
+pad hit, as a kit's hub buttons: the game picks nothing there from a pad hit. In a song they hit the
+pads as before.
+---
+ src/rb4native/host/lib_pad.cpp | 19 +++++++++++++++----
+ 1 file changed, 15 insertions(+), 4 deletions(-)
+
+diff --git a/src/rb4native/host/lib_pad.cpp b/src/rb4native/host/lib_pad.cpp
+index c283669b..bc0e0f7d 100644
+--- a/src/rb4native/host/lib_pad.cpp
++++ b/src/rb4native/host/lib_pad.cpp
+@@ -444,10 +444,10 @@ void ApplyKeyboardGuitar(OrbisPadData& data) {
+ // The keyboard as its player's drums: the keys of the launcher's keyboard page as a controller
+ // playing drums has them (input/instruments.cpp): Circle red, Triangle yellow, Square blue, Cross
+ // green, and with R1's key held the yellow, blue and green cymbals; L1's key the kick (L3's the
+-// second). A key pressed is one hit, as a kit reports it (input/midi_drums.cpp): the pad's velocity
+-// and button for 40 ms, not for as long as the key is held. Added to what a kit or controller already
+-// reports (EncodeDrums only adds); the menus' d-pad, Options and Back (the kit's select) when nothing
+-// is hit, as a controller playing drums has them.
++// second). In a song a key pressed is one hit, as a kit reports it (input/midi_drums.cpp): the pad's
++// velocity and button for 40 ms, not for as long as the key is held. Added to what a kit or
++// controller already reports (EncodeDrums only adds); the d-pad, Options and Back (the kit's select)
++// when nothing is hit, as a controller playing drums has them.
+ void ApplyKeyboardDrums(OrbisPadData& data) {
+     OrbisPadData keyboard{};
+     keyboard.leftStick = keyboard.rightStick = {128, 128};
+@@ -465,6 +465,17 @@ void ApplyKeyboardDrums(OrbisPadData& data) {
+     static std::array<Pad, 6> pads{{{0x2000}, {0x1000}, {0x8000}, {0x4000}, {0x400}, {0x2}}};
+     static std::mutex mutex;
+     std::scoped_lock lock{mutex};
++    // Off the song screen (the menus, the difficulty screen): the keys as a kit's hub buttons, the
++    // face buttons with no pad hit (velocities 0), the bumpers, the d-pad, Options and the
++    // touchpad; the game picks nothing from a pad hit there.
++    if (!InSong()) {
++        for (auto& pad : pads) pad.down = (k & pad.bit) != 0;  // no hit when the song starts on a key held
++        Report::EncodeDrums({}, data);
++        data.buttons = static_cast<Buttons>(
++            static_cast<u32>(data.buttons) |
++            (k & (0x4000 | 0x2000 | 0x1000 | 0x8000 | 0x400 | 0x800 | 0x10 | 0x20 | 0x40 | 0x80 | 0x8 | 0x100000)));
++        return;
++    }
+     const auto now = std::chrono::steady_clock::now();
+     std::array<bool, 6> hit{};
+     for (size_t i = 0; i < pads.size(); ++i) {
+-- 
+2.43.0
+
