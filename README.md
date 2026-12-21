@@ -19,7 +19,7 @@
 > own copy of Rock Band 4 for PS4: the launcher installs it on your PC. Mods and custom content are yours to source
 > too: the launcher builds everything from your own files. This repo is not affiliated with Harmonix or Sony.
 
-##Start playing in 4 steps
+**Start playing in 4 steps
 
 1. **Download** the latest `RB4PC-x.x.x.zip` from [Releases](https://github.com/Jacxpearce/Rock-Band-4-PC/releases)
    and extract it anywhere you can write to (not `Program Files`).
