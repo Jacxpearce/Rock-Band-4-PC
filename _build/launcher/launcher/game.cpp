@@ -41,7 +41,7 @@ const GameTexts& GameTextsFor(uint32_t) {
                   "Sharpening", "AMD CAS-style sharpening (RCAS) of the whole picture.",
                   "Brightness", "Lighter or darker than the game's own picture.",
                   "Texture filtering", "How smoothly textures blend into the distance.",
-                  "Bot's player", "Who the bot plays for.",
+                  "Bot's part", "The part the bot plays.",
                   "Keyboard's player", "The player the keyboard plays as."},
       .choice_help = {
           "Vocals: a controller as the game's own, for a player who sings (with the microphone chosen on the "
@@ -66,9 +66,8 @@ const GameTexts& GameTextsFor(uint32_t) {
           "Game's own: as the PS4 draws. Trilinear: the textures of the stage, the crowd and the highway blend between "
           "their detail levels instead of stepping, so no visible lines where they get blurrier. Anisotropic filtering "
           "(below) keeps them sharp at an angle, such as the highway toward the horizon.",
-          "Every player: the game plays every guitar, bass, drums and keys part. Player 1 to 4: only that player's "
-          "part (the controller given that player on the Controls tab); the others play as usual. It applies the "
-          "next time the game starts.",
+          "Every part: the game plays guitar, bass and drums by itself. Guitar, Bass or Drums: only that part; the "
+          "others play as usual (vocals are never played by the bot). It applies the next time the game starts.",
           "The player the keyboard plays as in the game. Player 1 by default; Player 2 or more lets a second "
           "player use the keyboard while player 1 has a controller."},
       .choice_values = {{{"Vocals", "Guitar", "Drums"},
@@ -84,7 +83,7 @@ const GameTexts& GameTextsFor(uint32_t) {
                          {"Off", "Low", "Medium", "High"},
                          {"Darker", "Slightly darker", "Default", "Slightly brighter", "Brighter"},
                          {"Game's own", "Trilinear"},
-                         {"Every player", "Player 1", "Player 2", "Player 3", "Player 4"},
+                         {"Every part", "Guitar", "Bass", "Drums"},
                          {"Player 1", "Player 2", "Player 3", "Player 4"}}},
       .extracting_title = "Installing the game",
       .extracting_text =

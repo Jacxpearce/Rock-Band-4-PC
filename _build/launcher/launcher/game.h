@@ -161,8 +161,9 @@ inline constexpr std::array<const char*, 4> kSharpeningValues{"off", "low", "med
 // At most 6 values a row (GameTexts::choice_values).
 inline constexpr std::array<const char*, 5> kBrightnessValues{"-2", "-1", "0", "1", "2"};
 inline constexpr std::array<const char*, 2> kTextureFilteringValues{"game", "trilinear"};
-// Settings > Developer Settings > Bot's player (RB4.exe's PatchBot): every player, or one by its number.
-inline constexpr std::array<const char*, 5> kBotPlayerValues{"all", "1", "2", "3", "4"};
+// Settings > Developer Settings > Bot's part (RB4.exe's PatchBot): every part, or one: the game's
+// beatmatchers are numbered by part (guitar, bass, drums), not by player.
+inline constexpr std::array<const char*, 4> kBotPartValues{"all", "guitar", "bass", "drums"};
 // The keyboard's player (Controls > Keyboard > Player; RB4.exe's pad library gives it the keyboard).
 inline constexpr std::array<const char*, 4> kKeyboardPlayerValues{"1", "2", "3", "4"};
 inline constexpr std::array<Choice, 15> kChoices{{
@@ -179,7 +180,7 @@ inline constexpr std::array<Choice, 15> kChoices{{
     {.cvar = "rb4_sharpening", .values = kSharpeningValues, .default_value = "off", .group = ToggleGroup::kUpscaling, .quoted = true},
     {.cvar = "rb4_brightness", .values = kBrightnessValues, .default_value = "0", .group = ToggleGroup::kUpscaling},
     {.cvar = "rb4_texture_filtering", .values = kTextureFilteringValues, .default_value = "game", .group = ToggleGroup::kUpscaling, .quoted = true},
-    {.cvar = "rb4_bot_player", .values = kBotPlayerValues, .default_value = "all", .group = ToggleGroup::kDeveloper, .quoted = true, .needs = "rb4_bot"},
+    {.cvar = "rb4_bot_part", .values = kBotPartValues, .default_value = "all", .group = ToggleGroup::kDeveloper, .quoted = true, .needs = "rb4_bot"},
     {.cvar = "rb4_keyboard_player", .values = kKeyboardPlayerValues, .default_value = "1", .group = ToggleGroup::kControlsGlyphs, .quoted = true},
 }};
 inline constexpr bool kHighwayPreview = false;

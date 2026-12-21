@@ -1,0 +1,70 @@
+From d09bd74698d6db8e8b2394ea89f06360795cb8f9 Mon Sep 17 00:00:00 2001
+From: RB4Recomp <rb4@local>
+Date: Sun, 20 Dec 2026 20:41:49 -0500
+Subject: [PATCH] rb4native: the bot by part (guitar, bass, drums), not by
+ player
+
+The beatmatcher's number (+0xC8) is the band's slot of its part (guitar 0, drums 2 in the log), not
+the PS4 user: the launcher's Bot part (rb4_bot_part) picks the part the game plays.
+---
+ src/rb4native/host/runtime.cpp | 22 ++++++++++++----------
+ 1 file changed, 12 insertions(+), 10 deletions(-)
+
+diff --git a/src/rb4native/host/runtime.cpp b/src/rb4native/host/runtime.cpp
+index fd9e6307..c7a25a20 100644
+--- a/src/rb4native/host/runtime.cpp
++++ b/src/rb4native/host/runtime.cpp
+@@ -247,21 +247,23 @@ bool PatchCode(u64 at, std::initializer_list<unsigned char> expected, std::initi
+ // The launcher's Settings > Developer Settings > Bot: the beatmatcher's own autoplay (the gem
+ // players': guitar, bass, drums and keys; not the vocals). Its flag (+0xE4, read by its hit logic at
+ // 0x122F2F0, 0x122F3DA, 0x1230F20 and 0x1231361, which hits each gem on time, its error +0xE8 left at
+-// 0) is decided by its player number (+0xC8, the constructor's second argument) and the launcher's
+-// Bot player (rb4_bot_player: "all", or "1" to "4" for player numbers 0 to 3): in the constructor
+-// (0x122E203, "movb $0, 0xe4(%r13)", made a call to BotDecide) and in its setter (0x122FE60, made a
+-// jump to BotSetAutoplay). A saved state put back (rollback's) copies the flag as it was saved.
+-u32 g_bot_players = 0;  // bit n: player number n's notes are played by the game
++// 0) is decided by its part (+0xC8, the constructor's second argument: the band's slot of the part,
++// 0 guitar, 1 bass, 2 drums, as the game's log of it shows; not the PS4 user) and the launcher's
++// Bot part (rb4_bot_part: "all", "guitar", "bass" or "drums"): in the constructor (0x122E203,
++// "movb $0, 0xe4(%r13)", made a call to BotDecide) and in its setter (0x122FE60, made a jump to
++// BotSetAutoplay). A saved state put back (rollback's) copies the flag as it was saved.
++u32 g_bot_players = 0;  // bit n: part n's notes are played by the game
+ 
+ SYSV void BotDecide(u8* self) {
+     const s32 player = *reinterpret_cast<const s32*>(self + 0xC8);
+     const bool known = player >= 0 && player < 32;
+     const bool on = known && ((g_bot_players >> player) & 1) != 0;
+     self[0xE4] = on ? 1 : 0;
+-    // Each player number logged once: which one the launcher's "Player N" is.
++    // Each part logged once.
+     static std::atomic<u32> logged{0};
+     if (known && !(logged.fetch_or(1u << player) & (1u << player))) {
+-        Log("bot: player number %d (the launcher's Player %d): %s", player, player + 1,
++        static constexpr const char* kParts[] = {"guitar", "bass", "drums"};
++        Log("bot: part %d (%s): %s", player, player < 3 ? kParts[player] : "another",
+             on ? "the game plays its notes" : "played by the player");
+     }
+ }
+@@ -269,8 +271,8 @@ SYSV void BotDecide(u8* self) {
+ SYSV void BotSetAutoplay(u8* self, bool) { BotDecide(self); }
+ 
+ void PatchBot() {
+-    const std::string who = Option("rb4_bot_player");
+-    g_bot_players = who.size() == 1 && who[0] >= '1' && who[0] <= '4' ? 1u << (who[0] - '1') : ~0u;
++    const std::string who = Option("rb4_bot_part");
++    g_bot_players = who == "guitar" ? 1u : who == "bass" ? 2u : who == "drums" ? 4u : ~0u;
+     constexpr u64 kConstructor = 0x122E203;
+     constexpr u64 kSetter = 0x122FE60;  // 16 bytes to the next function: its "ret" and nops
+     auto* ctor = reinterpret_cast<unsigned char*>(g_image.base + kConstructor);
+@@ -310,7 +312,7 @@ void PatchBot() {
+     setter[0] = 0x48, setter[1] = 0xB8;
+     std::memcpy(setter + 2, &set, 8);
+     setter[10] = 0xFF, setter[11] = 0xE0;
+-    Log("bot: on for %s (the game's autoplay)", who.size() == 1 ? ("player " + who).c_str() : "every player");
++    Log("bot: on for %s (the game's autoplay)", g_bot_players == ~0u ? "every part" : who.c_str());
+ }
+ 
+ // The launcher's Settings > General > Star sound, off: the game mode's play_star_sfx (+0x31 of the
+-- 
+2.43.0
+
