@@ -1,0 +1,59 @@
+From 754ca9ee40d3f59907a0efd82e64c693d7158261 Mon Sep 17 00:00:00 2001
+From: RB4Recomp <rb4@local>
+Date: Mon, 21 Dec 2026 08:58:35 -0500
+Subject: [PATCH] rb4native: the bot's drum crash gets the fill hits it needs;
+ each fill end and fill logged
+
+---
+ src/rb4native/host/runtime.cpp | 20 ++++++++++++++++----
+ 1 file changed, 16 insertions(+), 4 deletions(-)
+
+diff --git a/src/rb4native/host/runtime.cpp b/src/rb4native/host/runtime.cpp
+index cf3d9f5e..f5dc886f 100644
+--- a/src/rb4native/host/runtime.cpp
++++ b/src/rb4native/host/runtime.cpp
+@@ -291,12 +291,19 @@ SYSV void BotFillSwing(u8* self, s32 tick) {
+     const Swing swing = *reinterpret_cast<const Swing*>(vtable + 0x108);
+     const s32 slots = vtable == g_image.base + 0x19A7698 + 0x10 ? 5 : 1;
+     for (s32 slot = 0; slot < slots; ++slot) swing(self, tick, slot);
++    static std::atomic<int> logged{0};
++    if (slots > 1 && logged.fetch_add(1) < 5) {
++        Log("bot: drum fill hits at tick %d (%d of %d to crash)", tick, *reinterpret_cast<const s32*>(self + 0x170),
++            *reinterpret_cast<const s32*>(self + 0x174));
++    }
+ }
+ 
+ // The bot's hit of a gem (Poll's autoplay at 0x122F52E: Hit, 0x1230EF0). A drum gem on the green pad
+ // (slot 4) that ends a fill (0x1231540: a ready fill ends at its tick, in the window) is hit as a
+ // player's crash is (0x1231D54: Swing(tick, 4, gem, crash) at the drum's 0x100, then 0xF0 with the
+-// fill's end): the fill's crash, which deploys Overdrive. A plain hit never does.
++// fill's end): the fill's crash, which deploys Overdrive. A plain hit never does. The crash counts only
++// once the fill has its crash_fill_ready_hits (+0x174) fill hits (+0x170, counted by the drum's Swing at
++// 0x1232DA3); the bot's fill hits need the fill autoplay (+0xE5), so a fill without them gets its count here.
+ SYSV void BotHit(u8* self, u8* node, u32 lanes, u32 flags, float ms) {
+     using Hit = SYSV void (*)(u8*, u8*, u32, u32, float);
+     const u64 vtable = *reinterpret_cast<const u64*>(self);
+@@ -312,12 +319,17 @@ SYSV void BotHit(u8* self, u8* node, u32 lanes, u32 flags, float ms) {
+         const bool end = reinterpret_cast<FillEnd>(g_image.base + 0x1231540)(self, tick, fill, ms);
+         const bool in_fill =
+             end && (*reinterpret_cast<const InFill*>(*reinterpret_cast<const u64*>(sink) + 0x70))(sink, tick, 1);
++        s32& hits = *reinterpret_cast<s32*>(self + 0x170);
++        const s32 ready = *reinterpret_cast<const s32*>(self + 0x174);
+         static std::atomic<int> logged{0};
+-        if (end && logged.fetch_add(1) < 20) {
+-            Log("bot: a fill's crash at tick %d (fill %d-%d)%s", tick, fill[0], fill[1],
+-                in_fill ? ": still in the fill, a plain hit" : "");
++        if (fill[1] != s32(0x80000001) && logged.fetch_add(1) < 40) {  // a fill found here, ready or not
++            Log("bot: green at tick %d: %s (fill %d-%d), %s, %d of %d fill hits, fill autoplay %d", tick,
++                end ? "the fill's end, ready" : "a fill, not ready or out of time", fill[0], fill[1],
++                in_fill ? "in the fill" : "after it",
++                hits, ready, self[0xE5]);
+         }
+         if (end && !in_fill) {
++            if (hits < ready) hits = ready;
+             (*reinterpret_cast<const Swing*>(vtable + 0x100))(self, tick, 4, node, 1);
+             (*reinterpret_cast<const Deploy*>(vtable + 0xF0))(self, fill[1]);
+             return;
+-- 
+2.43.0
+
