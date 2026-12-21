@@ -1,0 +1,67 @@
+From 5c8bbfa66901ef7bcebcdb1e013426724e9ae1e2 Mon Sep 17 00:00:00 2001
+From: RB4Recomp <rb4@local>
+Date: Sun, 20 Dec 2026 21:26:56 -0500
+Subject: [PATCH] rb4native: the bot ends drum fills (every pad swung where the
+ game swings the kick)
+
+---
+ src/rb4native/host/runtime.cpp | 26 +++++++++++++++++++++++++-
+ 1 file changed, 25 insertions(+), 1 deletion(-)
+
+diff --git a/src/rb4native/host/runtime.cpp b/src/rb4native/host/runtime.cpp
+index 5a2d9882..8a01b557 100644
+--- a/src/rb4native/host/runtime.cpp
++++ b/src/rb4native/host/runtime.cpp
+@@ -281,17 +281,34 @@ SYSV void BotDecide(u8* self) {
+ 
+ SYSV void BotSetAutoplay(u8* self, bool) { BotDecide(self); }
+ 
++// A fill's autoplay (Poll at 0x122F328, every 80 ms in a fill): the game swings slot 0 (the kick)
++// only, which never hits the fill's last note. A drum beatmatcher (vtable 0x19A7698) swings every
++// pad (slots 0 to 4) through the same 0x108 a player's fill swing takes (0x1231D38), so the last
++// note is hit and Overdrive deploys. The other parts swing slot 0 as the game does.
++SYSV void BotFillSwing(u8* self, s32 tick) {
++    using Swing = SYSV void (*)(u8*, s32, s32);
++    const u64 vtable = *reinterpret_cast<const u64*>(self);
++    const Swing swing = *reinterpret_cast<const Swing*>(vtable + 0x108);
++    const s32 slots = vtable == g_image.base + 0x19A7698 + 0x10 ? 5 : 1;
++    for (s32 slot = 0; slot < slots; ++slot) swing(self, tick, slot);
++}
++
+ void PatchBot() {
+     const std::string who = Option("rb4_bot_part");
+     g_bot_types = who == "guitar" ? 2u : who == "bass" ? 4u : who == "drums" ? 1u : ~0u;
+     constexpr u64 kConstructor = 0x122E203;
+     constexpr u64 kSetter = 0x122FE60;  // 16 bytes to the next function: its "ret" and nops
++    constexpr u64 kFillSwing = 0x122F328;  // "mov rax, [r13]; xor edx, edx; ...; call [rax+0x108]"
+     auto* ctor = reinterpret_cast<unsigned char*>(g_image.base + kConstructor);
+     auto* setter = reinterpret_cast<unsigned char*>(g_image.base + kSetter);
++    auto* fill = reinterpret_cast<unsigned char*>(g_image.base + kFillSwing);
+     const unsigned char ctor_expected[] = {0x41, 0xC6, 0x85, 0xE4, 0x00, 0x00, 0x00, 0x00};
+     const unsigned char setter_expected[] = {0x40, 0x88, 0xB7, 0xE4, 0x00, 0x00, 0x00, 0xC3};
++    const unsigned char fill_expected[] = {0x49, 0x8B, 0x45, 0x00, 0x31, 0xD2, 0x4C, 0x89, 0xEF,
++                                           0x44, 0x89, 0xF6, 0xFF, 0x90, 0x08, 0x01, 0x00, 0x00};
+     if (std::memcmp(ctor, ctor_expected, sizeof(ctor_expected)) != 0 ||
+-        std::memcmp(setter, setter_expected, sizeof(setter_expected)) != 0) {
++        std::memcmp(setter, setter_expected, sizeof(setter_expected)) != 0 ||
++        std::memcmp(fill, fill_expected, sizeof(fill_expected)) != 0) {
+         Log("bot: not where version 2.21 has it; left as it is");
+         return;
+     }
+@@ -323,6 +340,13 @@ void PatchBot() {
+     setter[0] = 0x48, setter[1] = 0xB8;
+     std::memcpy(setter + 2, &set, 8);
+     setter[10] = 0xFF, setter[11] = 0xE0;
++    // The fill's swing: "mov rdi, r13; mov esi, r14d; mov rax, BotFillSwing; call rax" (18 bytes, the
++    // call where the game's was, so the stack is aligned as it was).
++    const u64 fill_swing = reinterpret_cast<u64>(&BotFillSwing);
++    const unsigned char fill_code[] = {0x4C, 0x89, 0xEF, 0x44, 0x89, 0xF6, 0x48, 0xB8};
++    std::memcpy(fill, fill_code, sizeof(fill_code));
++    std::memcpy(fill + 8, &fill_swing, 8);
++    fill[16] = 0xFF, fill[17] = 0xD0;
+     Log("bot: on for %s (the game's autoplay)", g_bot_types == ~0u ? "every part" : who.c_str());
+ }
+ 
+-- 
+2.43.0
+

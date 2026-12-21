@@ -906,6 +906,32 @@ void App::KeyControlRows(std::vector<ControlRow>& rows) {
   // In a song (not the singer's): the song's keys in the game's groups, each by the control its function is on.
   Options d = o;
   ResetSongKeys(d);
+#ifdef GAME_PS4_TITLE_ID
+  // Its player plays drums: RB4.exe reads the pads on the menus' keys (lib_pad.cpp's ApplyKeyboardDrums), so in a
+  // song those keys' rows in the kit's order (game.h's GameDrumPadsFor), the cymbals a pad with R1's key held.
+  if (!sings && PlaysDrumsInGame(KeyboardPlayer())) {
+    start_section(t_.section_song);
+    Options pad_defaults = o;
+    ResetKeyboard(pad_defaults);
+    for (const game::GameControlGroup& pads : game::GameDrumPadsFor(language_)) {
+      start_group(pads.title);
+      for (const game::GameControl& pad : pads.controls) {
+        if (pad.bind < 0) {
+          ControlRow row;
+          row.kind = ControlRow::Kind::kFixed;
+          row.id = "drum:" + std::string(pad.name);
+          row.label = pad.name;
+          row.value = pad.on_pad;
+          row.desc = describe(pad.name);
+          push(std::move(row));
+          continue;
+        }
+        key_row("drum:" + std::to_string(pad.bind), pad.bind, pad.name, Hex(pad.chip_color), describe(pad.name),
+                pad_defaults.binds[size_t(pad.bind)]);
+      }
+    }
+  } else
+#endif
   if (!sings) {
     start_section(t_.section_song);
     const std::vector<game::GameControlGroup>& functions =

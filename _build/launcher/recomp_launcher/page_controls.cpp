@@ -1860,6 +1860,12 @@ int App::KeyboardPlayer() const {
   return 1;
 }
 
+// Whether player `player` (1-4) plays drums in the game (game.h's rb4_player<N>_instrument).
+bool App::PlaysDrumsInGame(int player) const {
+  const int instrument = player ? PlayerChoice(player, "instrument") : -1;
+  return instrument >= 0 && settings_.o.choices[size_t(instrument)] == ValueIndex(instrument, "drums");
+}
+
 // The keyboard's rows of a PlayStation 4 game: its player, then that player's (PlayerRows).
 void App::KeyboardPlayerRows(std::vector<ControlRow>& rows) {
   int choice = -1;
@@ -2093,6 +2099,7 @@ void App::PadControlRows(const ControlDevice& device, std::vector<ControlRow>& r
   };
 
 #ifdef GAME_PS4_TITLE_ID
+  bool ps4_drums = false;  // its player plays drums
   // A PlayStation 4 game: the controller's player (RB4.exe gives each its own), what that player plays and its auto
   // strum (PlayerRows), in place of the part this controller plays.
   {
@@ -2125,6 +2132,7 @@ void App::PadControlRows(const ControlDevice& device, std::vector<ControlRow>& r
     start_group(t_.controls_in_game);
     push(std::move(row));
     if (player) PlayerRows(player, rows);
+    ps4_drums = PlaysDrumsInGame(player);
   }
   if (false)
 #endif
@@ -2314,6 +2322,29 @@ void App::PadControlRows(const ControlDevice& device, std::vector<ControlRow>& r
     return;
   }
 
+#ifdef GAME_PS4_TITLE_ID
+  // Its player plays drums: RB4.exe reads the pads on the menus' buttons (src/input/instruments.cpp), so in a song
+  // those buttons' rows in the kit's order (game.h's GameDrumPadsFor), the cymbals a pad with R1 held.
+  if (ps4_drums) {
+    start_section(t_.section_song);
+    for (const game::GameControlGroup& pads : game::GameDrumPadsFor(language_)) {
+      start_group(pads.title);
+      for (const game::GameControl& pad : pads.controls) {
+        const int control = ControlOf(pad.bind);
+        if (control < 0) {
+          fixed("drum:" + std::string(pad.name), pad.name, pad.on_pad, Format(t_.bind_desc_button, pad.name));
+          continue;
+        }
+        pad_bind(control, pad.name, Hex(pad.chip_color), Format(t_.bind_desc_button, pad.name));
+        rows.back().id = "drum:" + std::to_string(control);  // its button's row in the menus has "pad:"
+      }
+    }
+    start_section(t_.section_menus);
+    start_group(t_.group_buttons, t_.nav_note);
+    xbox_rows();
+    return;
+  }
+#endif
   // A controller playing guitar or drums (GXNova, Gustavo 2026-12-11): in a song its own buttons (the SDK's
   // gamepad_song_binds on Guitar Hero III's layout, gamepad_strum_song_binds strummed, gamepad_drum_song_binds), in the
   // menus the menus' layout.

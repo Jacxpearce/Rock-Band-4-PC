@@ -348,6 +348,7 @@ class App {
   void PlayerRows(int player, std::vector<ControlRow>& rows);  // a PlayStation 4 game's player's instrument, auto strum
   void KeyboardPlayerRows(std::vector<ControlRow>& rows);       // the keyboard's player, then PlayerRows
   int KeyboardPlayer() const;                                   // 1-4
+  bool PlaysDrumsInGame(int player) const;                     // rb4_player<N>_instrument is drums
 #endif
   void MicControlRows(std::vector<ControlRow>& rows);
   void ResetControlDevice(const ControlDevice& device);

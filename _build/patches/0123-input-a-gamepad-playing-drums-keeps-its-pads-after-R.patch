@@ -1,0 +1,41 @@
+From 0f095a170f8783a7aaf087fbfdff16f1e840137b Mon Sep 17 00:00:00 2001
+From: RB4Recomp <rb4@local>
+Date: Sun, 20 Dec 2026 21:30:24 -0500
+Subject: [PATCH] input: a gamepad playing drums keeps its pads after R1's
+ cymbals (the flags latch for a real kit only)
+
+---
+ src/input/instruments.cpp | 10 ++++++++--
+ 1 file changed, 8 insertions(+), 2 deletions(-)
+
+diff --git a/src/input/instruments.cpp b/src/input/instruments.cpp
+index b4724a4f..0abde832 100644
+--- a/src/input/instruments.cpp
++++ b/src/input/instruments.cpp
+@@ -153,7 +153,13 @@ static void ApplyControllerGuitar(const ControllerState& controller, OrbisPadDat
+ // sticks.
+ static void ApplyControllerRockBandDrums(s32 player, const ControllerState& controller,
+                                          OrbisPadData& data) {
+-    static std::array<bool, 4> has_flags{};
++    static std::array<bool, 4> kit_flags{};
++    // A kit's flags, once seen, are needed on every hit; a gamepad standing in for a kit has no pad
++    // flag, so its face buttons stay pads and R1 held makes them cymbals.
++    bool gamepad_flags = false;
++    const bool kit = SDL_GetJoystickType(SDL_GetGamepadJoystick(controller.Gamepad())) ==
++                     SDL_JOYSTICK_TYPE_DRUM_KIT;
++    bool& has_flags = kit ? kit_flags[player - 1] : gamepad_flags;
+     const u8 hits =
+         DecodeFourLaneHits({.red = controller.Button(SDL_GAMEPAD_BUTTON_EAST),
+                             .yellow = controller.Button(SDL_GAMEPAD_BUTTON_NORTH),
+@@ -163,7 +169,7 @@ static void ApplyControllerRockBandDrums(s32 player, const ControllerState& cont
+                             .cymbal = controller.Button(SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER),
+                             .dpad_up = controller.Button(SDL_GAMEPAD_BUTTON_DPAD_UP),
+                             .dpad_down = controller.Button(SDL_GAMEPAD_BUTTON_DPAD_DOWN)},
+-                           has_flags[player - 1]);
++                           has_flags);
+     // The 15 bit velocities are inverted, the hardest hit is zero. The Y axes are inverted as
+     // well, which SDL undoes.
+     const auto velocity = [&controller](SDL_GamepadAxis axis) {
+-- 
+2.43.0
+

@@ -231,6 +231,9 @@ inline constexpr bool kHasOnline = false;
 
 // The game's functions on the controls pages; empty: the Xbox 360 controls (game.cpp).
 const std::vector<GameControlGroup>& GameControlsFor(uint32_t language);
+// A player playing drums (rb4_player<N>_instrument "drums"), on the Controls and Keyboard pages: the pads in the
+// kit's order on their buttons, the cymbals (no button of their own: bind -1, on_pad says how) a pad with R1 held.
+const std::vector<GameControlGroup>& GameDrumPadsFor(uint32_t language);
 
 // --- Texts of the game's own (game.cpp) ---
 

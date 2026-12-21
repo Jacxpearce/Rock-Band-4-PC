@@ -124,4 +124,24 @@ const std::vector<GameControlGroup>& GameControlsFor(uint32_t) {
   return kControls;
 }
 
+// A player playing drums, as RB4.exe reads a controller then (src/input/instruments.cpp: Circle red, Triangle yellow,
+// Square blue, Cross green, L1 the kick, R1 held a cymbal) and the keyboard (lib_pad.cpp's ApplyKeyboardDrums, the
+// same buttons' keys).
+const std::vector<GameControlGroup>& GameDrumPadsFor(uint32_t) {
+  static const std::vector<GameControlGroup> kPads = {
+      {"Drums",
+       {
+           {int(Bind::kB), "", 0xE8343A, 0xFFFFFF, "Red pad"},
+           {int(Bind::kY), "", 0xF2C318, 0x000000, "Yellow pad"},
+           {int(Bind::kX), "", 0x2F7CF6, 0xFFFFFF, "Blue pad"},
+           {int(Bind::kA), "", 0x2ECC40, 0xFFFFFF, "Green pad"},
+           {int(Bind::kLeftShoulder), "", 0xF5821F, 0xFFFFFF, "Kick (Orange)"},
+           {-1, "", 0xF2C318, 0x000000, "Yellow cymbal", "R1 + Triangle"},
+           {-1, "", 0x2F7CF6, 0xFFFFFF, "Blue cymbal", "R1 + Square"},
+           {-1, "", 0x2ECC40, 0xFFFFFF, "Green cymbal", "R1 + Cross"},
+       }},
+  };
+  return kPads;
+}
+
 }  // namespace launcher::game
