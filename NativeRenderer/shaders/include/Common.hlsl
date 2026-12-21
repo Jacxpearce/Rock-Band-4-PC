@@ -54,7 +54,13 @@
 
 // Declarations.
 #define SEMANTIC(declaration, semantic) declaration : semantic
+// RB4_NO_CLIP_DISTANCE (the native materials, build_native_map.py): a plain varying, as clip distances
+// clip whether or not the draw enables them; the runtime keeps the translation of a draw that does.
+#if RB4_NO_CLIP_DISTANCE
+#define SEMANTIC_CLIP_DISTANCE(name) float4 name : TEXCOORD15
+#else
 #define SEMANTIC_CLIP_DISTANCE(name) float4 name : SV_ClipDistance0
+#endif
 #define HX_NO_PERSPECTIVE_SEMANTIC(declaration, semantic) noperspective declaration : semantic
 #define HX_POSITION SV_Position
 #define HX_TARGET0 SV_Target0

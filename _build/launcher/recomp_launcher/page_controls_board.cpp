@@ -699,6 +699,8 @@ void App::ControlsBoard(const ImRect& window) {
         keys.push_back({PadButton::kB, t_.cancel, 2});
       } else if (row.uncalibrate) {
         keys.push_back({PadButton::kX, t_.hint_automatic, 1});
+      } else if (row.unbind) {
+        keys.push_back({PadButton::kX, t_.hint_unbind, 1});
       }
     } else if (row.kind == ControlRow::Kind::kBind) {
       keys.push_back({PadButton::kA, t_.hint_assign, 0});
@@ -740,6 +742,8 @@ void App::ControlsBoard(const ImRect& window) {
           } else if (key.action == 1) {
             if (sensor && row.uncalibrate) {
               row.uncalibrate();
+            } else if (sensor && row.unbind) {
+              row.unbind();
             } else if (row.kind == ControlRow::Kind::kBind && row.clear) {
               row.clear(slot_selected);
             }
@@ -756,11 +760,17 @@ void App::ControlsBoard(const ImRect& window) {
     // X: the focused slot cleared, a sensor back to automatic, a value back to its default (not while waiting).
     if (!popup && !Listening() && !pad_release_wait_ && !focus_in_devices && Pressed(PadButton::kX)) {
       if (on_axis) {
-        if (row.uncalibrate) row.uncalibrate();
+        if (row.uncalibrate) {
+          row.uncalibrate();
+        } else if (row.unbind) {
+          row.unbind();
+        }
       } else if (row.kind == ControlRow::Kind::kBind && row.clear && !row.slots[size_t(slot_selected)].empty()) {
         row.clear(slot_selected);
       } else if (row.kind == ControlRow::Kind::kSensor && row.uncalibrate) {
         row.uncalibrate();
+      } else if (row.kind == ControlRow::Kind::kSensor && row.unbind) {
+        row.unbind();
       } else if (row.kind == ControlRow::Kind::kChoice && !row.locked && row.default_index >= 0 &&
                  row.index != row.default_index && row.apply) {
         row.apply(row.default_index);

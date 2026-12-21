@@ -13,6 +13,9 @@ RB4Recomp's own shader code for the native renderer. Nothing here comes from the
 - `tools/inspect_materials.py`: reads the game's compiled materials (`*.sgraph_ps4ps4`) and writes, for every PS4
   program, its hash (the runtime's), material, shading mode, skinning and stage, where its resources come from (user
   SGPRs) and its reflection (constant buffers and their layouts, textures, samplers, inputs, outputs), as JSON.
+- `tools/build_native_map.py`: builds `user\native_materials\` for RB4.exe: the chosen materials' programs the
+  game draws, compiled with their own vertex inputs, and `map.txt` (where each program's resources and inputs come
+  from). See M3 in `../notes/forge_renderer.md`.
 
 ## Checking that every material compiles
 
@@ -31,3 +34,14 @@ python NativeRenderer\shaders\tools\inspect_materials.py _research\renderer\mate
 ```
 
 Result on 2026-12-21: 484 materials, 10,041 programs, all compiled; 4,330 distinct PS4 programs mapped.
+
+## Drawing a material with its own shaders (M3)
+
+With `materials.json` from above and the program hashes in the runtime's shader cache (`used_hashes.txt`, one hex hash
+a line), build the folder for the gems and copy it next to RB4.exe as `user\native_materials`:
+
+```
+python NativeRenderer\shaders\tools\build_native_map.py _build\build\externals\glslang\StandAlone\glslang.exe _research\renderer\materials.json _research\renderer\materials _research\renderer\used_hashes.txt _research\renderer\native_materials track/guitar/gem_unlit
+```
+
+Deleting `user\native_materials` puts the translated programs back.

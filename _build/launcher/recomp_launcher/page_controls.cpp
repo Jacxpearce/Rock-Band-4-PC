@@ -272,6 +272,7 @@ struct WhammyEntry {
   int axis = -1;  // -1: not calibrated
   int rest = 0;
   int full = 0;
+  bool off = false;  // "key=off": unbound, the controller has none
 };
 
 // gamepad_whammy_calibration's entry for the controller `key` ("key=axis:rest:full"; the key is cut at the entry's
@@ -282,6 +283,11 @@ WhammyEntry WhammyEntryOf(std::string_view text, std::string_view key) {
     size_t equals = entry.rfind('=');
     if (equals == std::string_view::npos || !EqualsCI(Trim(entry.substr(0, equals)), key)) return;
     std::string value(Trim(entry.substr(equals + 1)));
+    if (value == "off") {
+      found = WhammyEntry{};
+      found.off = true;
+      return;
+    }
     char axis[3] = {};
     WhammyEntry e;
     if (std::sscanf(value.c_str(), "%2[a-z]:%d:%d", axis, &e.rest, &e.full) != 3 || e.rest == e.full) return;
@@ -1287,17 +1293,20 @@ App::AxisState App::UpdateAxis(SDL_JoystickID id, SDL_JoystickType kind, bool ti
   // reports itself as a gamepad); a tilt is the right stick's Y upward.
   WhammyEntry entry = WhammyEntryOf(assignments, key);
   const bool assigned = entry.axis >= 0;
-  if (!assigned && !tilt && IsPs3Guitar(id)) {
+  const bool off = entry.off;  // its axis -1: no fallback below
+  if (!assigned && !off && !tilt && IsPs3Guitar(id)) {
     entry = {SDL_GAMEPAD_AXIS_RIGHTX, kPs3GuitarWhammyRest, kPs3GuitarWhammyFull};
   }
-  if (!assigned && xbox_one_guitar) {
+  if (!assigned && !off && xbox_one_guitar) {
     entry = {kGipTiltSource, kXboxOneGuitarTiltRest, kXboxOneGuitarTiltFull};
   }
-  if (!assigned && ps_guitar) {
+  if (!assigned && !off && ps_guitar) {
     entry = {kAccelSource, kPsGuitarTiltRest, kPsGuitarTiltFull};
   }
   double position = 0.0;
-  if (entry.axis >= 0) {
+  if (off) {
+    // Unbound: stays at rest.
+  } else if (entry.axis >= 0) {
     position = double(axes[size_t(entry.axis)] - entry.rest) / double(entry.full - entry.rest);
     position = std::clamp(tilt ? position / kTiltReachedAt : position, 0.0, 1.0);
   } else if (tilt) {
@@ -1323,6 +1332,7 @@ App::AxisState App::UpdateAxis(SDL_JoystickID id, SDL_JoystickType kind, bool ti
   AxisState state;
   state.position = float(position);
   state.assigned = assigned;
+  state.off = off;
   state.axis = entry.axis;
   if (entry.axis >= 0) state.axis_label = AxisLabel(entry.axis);
   state.calibrating = mine && WhammyCalibrating();
@@ -2198,9 +2208,13 @@ void App::PadControlRows(const ControlDevice& device, std::vector<ControlRow>& r
     row.step_now = axis.calibrating ? (axis.holding ? 0 : 1) : axis.done ? 2 : -1;
     row.status = axis.calibrating ? (axis.holding ? hold : release)
                  : axis.failed    ? t_.whammy_failed
+                 : axis.off       ? t_.unbound
                  : axis.assigned  ? Capital(t_.whammy_calibrated) + " (" + axis.axis_label + ")"
                                   : Capital(t_.whammy_automatic);
-    row.axis = axis.assigned ? Format(t_.axis_of, axis.axis_label) : tilt ? t_.tilt_sensor : Format(t_.axis_of, "RX");
+    row.axis = axis.off        ? t_.unbound
+               : axis.assigned ? Format(t_.axis_of, axis.axis_label)
+               : tilt          ? t_.tilt_sensor
+                               : Format(t_.axis_of, "RX");
     row.min_label = tilt ? t_.tilt_min : t_.whammy_min;
     row.max_label = tilt ? t_.tilt_max : t_.whammy_max;
     row.calibrate = [this, id, tilt, axis] {
@@ -2210,7 +2224,14 @@ void App::PadControlRows(const ControlDevice& device, std::vector<ControlRow>& r
         StartCalibration(id, tilt, axis);
       }
     };
-    if (axis.assigned) row.uncalibrate = [this, id, tilt] { ClearCalibration(id, tilt); };
+    if (axis.assigned || axis.off) row.uncalibrate = [this, id, tilt] { ClearCalibration(id, tilt); };
+    // A tilt can be unbound: nothing tilts from this controller (RB4.exe's controller_remap.cpp reads "off").
+    if (tilt && !axis.off && !axis.assigned && !axis.calibrating) {
+      row.unbind = [this, id] {
+        settings_.o.tilt_calibration = WithWhammyEntry(settings_.o.tilt_calibration, PadKey(id), "off");
+        Changed();
+      };
+    }
   };
   // A button of the menus' layout (gamepad_device_remap): its slot, its default, its assignment and its clearing.
   auto pad_bind = [&](int control, const std::string& name, ImU32 dot, const std::string& desc) {

@@ -1,0 +1,90 @@
+From e60809f53eaf84e81bc1a91d2480ceb8dbf3bf41 Mon Sep 17 00:00:00 2001
+From: RB4Recomp <rb4@local>
+Date: Mon, 21 Dec 2026 09:22:40 -0500
+Subject: [PATCH] rb4: a controller's tilt unbound on the launcher's Controls
+ tab (gamepad_tilt_calibration "off")
+
+---
+ src/input/instruments.cpp    |  3 +++
+ src/rb4/controller_remap.cpp | 14 ++++++++++++--
+ src/rb4/controller_remap.h   |  2 ++
+ 3 files changed, 17 insertions(+), 2 deletions(-)
+
+diff --git a/src/input/instruments.cpp b/src/input/instruments.cpp
+index 0abde832..3a9d24fd 100644
+--- a/src/input/instruments.cpp
++++ b/src/input/instruments.cpp
+@@ -116,6 +116,9 @@ static u8 GuitarWhammy(const ControllerState& controller) {
+ }
+ 
+ static u8 GuitarTilt(const ControllerState& controller) {
++    if (Rb4::Remap::TiltOff(controller.Gamepad())) {
++        return 0;
++    }
+     if (const auto tilt = Rb4::Remap::Tilt(controller.Gamepad())) {
+         return std::max(*tilt, u8(!controller.IsGuitar() &&
+                                           controller.Button(SDL_GAMEPAD_BUTTON_DPAD_LEFT)
+diff --git a/src/rb4/controller_remap.cpp b/src/rb4/controller_remap.cpp
+index 4f07fdf8..18819ee9 100644
+--- a/src/rb4/controller_remap.cpp
++++ b/src/rb4/controller_remap.cpp
+@@ -200,6 +200,7 @@ struct Calibration {
+     int axis = -1; // -1: none
+     int rest = 0;
+     int full = 0;
++    bool off = false; // "controller=off": unbound on the launcher's Controls tab
+ };
+ 
+ Calibration CalibrationOf(std::string_view text, SDL_Gamepad* gamepad) {
+@@ -210,6 +211,10 @@ Calibration CalibrationOf(std::string_view text, SDL_Gamepad* gamepad) {
+             return;
+         }
+         const std::string value(Trim(entry.substr(equals + 1)));
++        if (value == "off") {
++            found = Calibration{.off = true};
++            return;
++        }
+         char axis[3] = {};
+         Calibration c;
+         if (std::sscanf(value.c_str(), "%2[a-z]:%d:%d", axis, &c.rest, &c.full) != 3 ||
+@@ -292,10 +297,10 @@ Device& DeviceOf(SDL_Gamepad* gamepad) {
+     device.custom = device.sources != kDefaultSources;
+     device.whammy = CalibrationOf(g_whammy, gamepad);
+     device.tilt = CalibrationOf(g_tilt, gamepad);
+-    if (device.custom || device.whammy.axis >= 0 || device.tilt.axis >= 0) {
++    if (device.custom || device.whammy.axis >= 0 || device.tilt.axis >= 0 || device.tilt.off) {
+         LOG_INFO(Input, "rb4: controller {} ({}) uses the launcher's layout{}{}", key,
+                  type ? type : "standard", device.whammy.axis >= 0 ? ", whammy calibrated" : "",
+-                 device.tilt.axis >= 0 ? ", tilt calibrated" : "");
++                 device.tilt.off ? ", tilt unbound" : device.tilt.axis >= 0 ? ", tilt calibrated" : "");
+     }
+     return g_devices.emplace(id, device).first->second;
+ }
+@@ -410,6 +415,11 @@ std::optional<u8> Tilt(SDL_Gamepad* gamepad) {
+     return Calibrated(gamepad, DeviceOf(gamepad).tilt, kTiltReachedAt);
+ }
+ 
++bool TiltOff(SDL_Gamepad* gamepad) {
++    std::scoped_lock lock{g_mutex};
++    return DeviceOf(gamepad).tilt.off;
++}
++
+ bool RewriteEvent(const SDL_Event& event, std::vector<SDL_Event>& out) {
+     SDL_JoystickID id;
+     if (event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN || event.type == SDL_EVENT_GAMEPAD_BUTTON_UP) {
+diff --git a/src/rb4/controller_remap.h b/src/rb4/controller_remap.h
+index 9ebd483f..b273b246 100644
+--- a/src/rb4/controller_remap.h
++++ b/src/rb4/controller_remap.h
+@@ -41,6 +41,8 @@ int Axis(SDL_Gamepad* gamepad, SDL_GamepadAxis target);
+ // The calibrated whammy bar or tilt, 0 to 255, when the controller has a calibration.
+ std::optional<u8> Whammy(SDL_Gamepad* gamepad);
+ std::optional<u8> Tilt(SDL_Gamepad* gamepad);
++// The tilt unbound ("controller=off"): the controller never tilts, not even d-pad left.
++bool TiltOff(SDL_Gamepad* gamepad);
+ 
+ // A controller's button or trigger event rewritten as the events of the controls its layout
+ // changes (into `out`); false when the event passes as it is.
+-- 
+2.43.0
+

@@ -1,0 +1,717 @@
+From 14694449ff0e896cdd9ca9c628ba2053d73fcae2 Mon Sep 17 00:00:00 2001
+From: RB4Recomp <rb4@local>
+Date: Mon, 21 Dec 2026 09:34:16 -0500
+Subject: [PATCH] rb4: native materials (M3): a material's own shaders,
+ compiled from its HLSL, in place of the translated programs
+ (user\native_materials)
+
+---
+ CMakeLists.txt                                |   2 +
+ src/rb4/native_materials.cpp                  | 472 ++++++++++++++++++
+ src/rb4/native_materials.h                    |  41 ++
+ src/shader_recompiler/info.h                  |   4 +
+ .../passes/flatten_extended_userdata_pass.cpp |  15 +-
+ .../renderer_vulkan/vk_pipeline_cache.cpp     |   4 +
+ .../vk_pipeline_serialization.cpp             |   5 +
+ .../renderer_vulkan/vk_rasterizer.cpp         |  13 +
+ 8 files changed, 554 insertions(+), 2 deletions(-)
+ create mode 100644 src/rb4/native_materials.cpp
+ create mode 100644 src/rb4/native_materials.h
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 3b44a30c..9df284ad 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -1190,6 +1190,8 @@ set(SHADPS4_OBJECT_SOURCES
+     src/rb4/trophy_list.cpp
+     src/rb4/controller_remap.cpp
+     src/rb4/controller_remap.h
++    src/rb4/native_materials.cpp
++    src/rb4/native_materials.h
+     src/rb4/trophy_list.h
+     src/rb4/gfx_stats.h
+     src/rb4/game_install.cpp
+diff --git a/src/rb4/native_materials.cpp b/src/rb4/native_materials.cpp
+new file mode 100644
+index 00000000..009d088d
+--- /dev/null
++++ b/src/rb4/native_materials.cpp
+@@ -0,0 +1,472 @@
++// SPDX-FileCopyrightText: Copyright 2026 RB4Recomp contributors
++// SPDX-License-Identifier: GPL-2.0-or-later
++
++#include <algorithm>
++#include <cstdlib>
++#include <cstring>
++#include <filesystem>
++#include <fstream>
++#include <mutex>
++#include <sstream>
++#include <string>
++#include <unordered_map>
++#include <unordered_set>
++
++#include "common/logging/log.h"
++#include "common/path_util.h"
++#include "rb4/native_materials.h"
++#include "shader_recompiler/backend/bindings.h"
++#include "shader_recompiler/frontend/fetch_shader.h"
++#include "shader_recompiler/info.h"
++#include "shader_recompiler/runtime_info.h"
++#include "video_core/amdgpu/pixel_format.h"
++
++namespace Rb4::NativeMaterials {
++namespace {
++
++// --- user\native_materials\map.txt ---
++//
++//   program <hash> <vs|ps> <spv file> <material>
++//   slot <usage> <api slot> <sgpr>     (the PS4 header's input usage slots)
++//   input <semantic> <vgpr>            (a vertex program's inputs)
++
++struct Slot {
++    std::string usage;
++    u32 api_slot = 0;
++    u32 sgpr = 0;
++};
++
++struct Program {
++    bool vertex = false;
++    std::string material;
++    std::vector<Slot> slots;
++    std::unordered_map<u32, u32> input_vgpr; // Forge's semantic (our input location) to its VGPR
++    std::vector<u32> spv;
++};
++
++std::once_flag g_once;
++std::unordered_map<u64, Program> g_programs;
++std::mutex g_log_mutex;
++std::unordered_set<u64> g_logged;
++
++void Load() {
++    const auto dir = Common::FS::GetUserPath(Common::FS::PathType::UserDir) / "native_materials";
++    std::ifstream map(dir / "map.txt");
++    if (!map) {
++        return;
++    }
++    Program* program = nullptr;
++    std::string line;
++    while (std::getline(map, line)) {
++        std::istringstream in(line);
++        std::string kind;
++        in >> kind;
++        if (kind == "program") {
++            std::string hash, stage, file;
++            in >> hash >> stage >> file >> std::ws;
++            Program p;
++            p.vertex = stage == "vs";
++            std::getline(in, p.material);
++            std::ifstream spv(dir / file, std::ios::binary);
++            const std::string bytes{std::istreambuf_iterator<char>(spv), {}};
++            if (bytes.size() < 20 || bytes.size() % 4 != 0) {
++                LOG_ERROR(Render_Vulkan, "native materials: {} is missing or not SPIR-V", file);
++                program = nullptr;
++                continue;
++            }
++            p.spv.resize(bytes.size() / 4);
++            std::memcpy(p.spv.data(), bytes.data(), bytes.size());
++            program = &(g_programs[std::strtoull(hash.c_str(), nullptr, 16)] = std::move(p));
++        } else if (kind == "slot" && program) {
++            Slot s;
++            in >> s.usage >> s.api_slot >> s.sgpr;
++            program->slots.push_back(s);
++        } else if (kind == "input" && program) {
++            u32 semantic = 0, vgpr = 0;
++            in >> semantic >> vgpr;
++            program->input_vgpr[semantic] = vgpr;
++        }
++    }
++    LOG_INFO(Render_Vulkan, "native materials: {} programs from {}", g_programs.size(),
++             dir.string());
++}
++
++const Program* Find(u64 pgm_hash) {
++    std::call_once(g_once, Load);
++    const auto it = g_programs.find(pgm_hash);
++    return it == g_programs.end() ? nullptr : &it->second;
++}
++
++// Logged once per program: why it keeps its translation, or that it is native.
++template <typename... Args>
++void Note(u64 pgm_hash, const Program& p, fmt::format_string<Args...> format, Args&&... args) {
++    std::scoped_lock lock{g_log_mutex};
++    if (g_logged.insert(pgm_hash).second) {
++        LOG_INFO(Render_Vulkan, "native materials: {:#x} ({} {}): {}", pgm_hash, p.material,
++                 p.vertex ? "vs" : "ps", fmt::format(format, std::forward<Args>(args)...));
++    }
++}
++
++// --- SPIR-V ---
++
++namespace Op {
++constexpr u32 TypeInt = 21, TypeFloat = 22, TypeVector = 23, TypeImage = 25, TypeSampler = 26,
++              TypeSampledImage = 27, TypeArray = 28, TypeRuntimeArray = 29, TypeStruct = 30,
++              TypePointer = 32, Function = 54, FunctionCall = 57, Variable = 59,
++              ImageTexelPointer = 60, Load = 61, Store = 62, CopyMemory = 63, AccessChain = 65,
++              InBoundsAccessChain = 66, ArrayLength = 68, Decorate = 71;
++}
++namespace Deco {
++constexpr u32 Block = 2, BufferBlock = 3, BuiltIn = 11, Location = 30, Binding = 33,
++              DescriptorSet = 34;
++}
++namespace Storage {
++constexpr u32 UniformConstant = 0, Input = 1, Uniform = 2, StorageBuffer = 12;
++}
++
++struct Module {
++    std::vector<u32>& w;
++    std::unordered_map<u32, size_t> types;      // result id: its instruction
++    std::unordered_map<u32, size_t> variables;  // id: its OpVariable
++    std::unordered_map<u32, std::unordered_map<u32, size_t>> decorations; // id: decoration: word
++    std::unordered_set<u32> used;               // variables an instruction in a function reads
++
++    explicit Module(std::vector<u32>& words) : w{words} {
++        bool in_function = false;
++        for (size_t i = 5; i < w.size();) {
++            const u32 op = w[i] & 0xFFFF, n = w[i] >> 16;
++            if (n == 0 || i + n > w.size()) {
++                break;
++            }
++            const u32* a = &w[i + 1];
++            if (op == Op::Function) {
++                in_function = true;
++            }
++            if (op >= Op::TypeInt && op <= Op::TypePointer) {
++                types[a[0]] = i;
++            } else if (op == Op::Variable && !in_function) {
++                variables[a[1]] = i;
++            } else if (op == Op::Decorate && n >= 3) {
++                decorations[a[0]][a[1]] = n >= 4 ? i + 3 : i + 2;
++            } else if (in_function) {
++                switch (op) {
++                case Op::Load:
++                case Op::AccessChain:
++                case Op::InBoundsAccessChain:
++                case Op::ArrayLength:
++                case Op::ImageTexelPointer:
++                    used.insert(a[2]);
++                    break;
++                case Op::Store:
++                    used.insert(a[0]);
++                    break;
++                case Op::CopyMemory:
++                    used.insert(a[0]), used.insert(a[1]);
++                    break;
++                case Op::FunctionCall:
++                    for (u32 k = 3; k + 1 < n; ++k) {
++                        used.insert(a[k]);
++                    }
++                    break;
++                }
++            }
++            i += n;
++        }
++    }
++
++    u32 Op(size_t at) const {
++        return w[at] & 0xFFFF;
++    }
++    // The decoration's value word, or null.
++    u32* Decoration(u32 id, u32 decoration) {
++        const auto it = decorations.find(id);
++        if (it == decorations.end()) {
++            return nullptr;
++        }
++        const auto d = it->second.find(decoration);
++        return d == it->second.end() ? nullptr : &w[d->second];
++    }
++    bool Has(u32 id, u32 decoration) {
++        const auto it = decorations.find(id);
++        return it != decorations.end() && it->second.contains(decoration);
++    }
++    // A type through its arrays.
++    u32 Element(u32 type) const {
++        for (;;) {
++            const auto it = types.find(type);
++            if (it == types.end()) {
++                return type;
++            }
++            const u32 op = Op(it->second);
++            if (op != Op::TypeArray && op != Op::TypeRuntimeArray) {
++                return type;
++            }
++            type = w[it->second + 2];
++        }
++    }
++    // A variable's storage class and pointee.
++    std::pair<u32, u32> Pointee(u32 variable) const {
++        const u32 ptr_type = w[variables.at(variable) + 1];
++        const size_t at = types.at(ptr_type);
++        return {w[at + 2], w[at + 3]};
++    }
++};
++
++// --- Where a resource comes from ---
++
++// The flattened dword an HLSL register is read from: its own user SGPR, or its entry in a table
++// whose pointer is in one (Info::flat_sources).
++std::optional<u32> FlatIndex(const Program& p, const Shader::Info& info, char kind, u32 slot) {
++    const char* direct = kind == 'b' ? "const_buffer" : kind == 't' ? "resource" : "sampler";
++    const char* table = kind == 'b'   ? "const_buffer_table"
++                        : kind == 't' ? "resource_table"
++                                      : "sampler_table";
++    const u32 entry_dwords = kind == 't' ? 8 : 4;
++    for (const Slot& s : p.slots) {
++        if (s.usage == direct && s.api_slot == slot) {
++            return s.sgpr;
++        }
++    }
++    for (const Slot& s : p.slots) {
++        if (s.usage != table) {
++            continue;
++        }
++        const u32 source = (s.sgpr << 16) | (slot * entry_dwords);
++        for (size_t i = 0; i < info.flat_sources.size(); ++i) {
++            if (info.flat_sources[i] == source) {
++                return u32(Shader::NUM_USER_DATA_REGS + i);
++            }
++        }
++    }
++    return std::nullopt;
++}
++
++template <typename T>
++bool ReadFrom(const T& fetch, u32 flat) {
++    return fetch.summary == T::Summary::SingleLoad && fetch.offsets[0] == flat;
++}
++
++} // namespace
++
++bool Has(u64 pgm_hash) {
++    return Find(pgm_hash) != nullptr;
++}
++
++std::optional<std::vector<u32>> Build(const Shader::Info& info,
++                                      const Shader::RuntimeInfo& runtime_info,
++                                      const Shader::Backend::Bindings& start) {
++    const Program* found = Find(info.pgm_hash);
++    if (!found) {
++        return std::nullopt;
++    }
++    const Program& p = *found;
++    const u64 hash = info.pgm_hash;
++    const bool vertex = info.sw_stage == Shader::SwStage::Vertex;
++    if (vertex != p.vertex ||
++        (info.sw_stage != Shader::SwStage::Vertex && info.sw_stage != Shader::SwStage::Fragment)) {
++        Note(hash, p, "kept: the pipeline uses it as another stage");
++        return std::nullopt;
++    }
++
++    // What the translation does that ours does not.
++    if (vertex) {
++        const auto& vs = runtime_info.hw.vs;
++        if (vs.clip_disable || vs.emulate_depth_negative_one_to_one || vs.user_clip_plane_mask) {
++            Note(hash, p, "kept: clip_disable, depth -1..1 or user clip planes");
++            return std::nullopt;
++        }
++        for (const auto& outputs : vs.outputs) {
++            for (const auto output : outputs) {
++                if (output >= Shader::Output::ClipDist0 && output <= Shader::Output::ClipDist7) {
++                    Note(hash, p, "kept: the draw enables clip distances (ours has none)");
++                    return std::nullopt;
++                }
++            }
++        }
++    } else {
++        const auto& fs = runtime_info.hw.fs;
++        if (fs.dual_source_blending) {
++            Note(hash, p, "kept: dual source blending");
++            return std::nullopt;
++        }
++    }
++
++    std::vector<u32> spv = p.spv;
++    Module m(spv);
++
++    // Bindings: the translated program's buffers, then its images, then its samplers.
++    u32 next = start.unified;
++    std::vector<u32> buffer_binding, image_binding, sampler_binding;
++    for (size_t i = 0; i < info.buffers.size(); ++i) {
++        buffer_binding.push_back(next++);
++    }
++    for (const auto& image : info.images) {
++        image_binding.push_back(next);
++        next += image.NumBindings(info);
++    }
++    for (size_t i = 0; i < info.samplers.size(); ++i) {
++        sampler_binding.push_back(next++);
++    }
++
++    u32 rebound = 0;
++    for (const auto& [id, at] : m.variables) {
++        u32* binding = m.Decoration(id, Deco::Binding);
++        if (!binding || !m.used.contains(id)) {
++            continue;
++        }
++        const auto [storage, pointee] = m.Pointee(id);
++        const u32 element = m.Element(pointee);
++        const auto type_at = m.types.find(element);
++        const u32 type_op = type_at == m.types.end() ? 0 : m.Op(type_at->second);
++        char kind;
++        if (storage == Storage::Uniform && type_op == Op::TypeStruct &&
++            m.Has(element, Deco::BufferBlock)) {
++            kind = 't'; // StructuredBuffer (Uniform + BufferBlock)
++        } else if (storage == Storage::Uniform) {
++            kind = 'b';
++        } else if (storage == Storage::StorageBuffer) {
++            kind = 't';
++        } else if (type_op == Op::TypeSampler) {
++            kind = 's';
++        } else if (type_op == Op::TypeImage || type_op == Op::TypeSampledImage) {
++            kind = 't';
++        } else {
++            Note(hash, p, "kept: resource {} of an unknown kind", id);
++            return std::nullopt;
++        }
++        const u32 slot = *binding;
++        const auto flat = FlatIndex(p, info, kind, slot);
++        if (!flat) {
++            Note(hash, p, "kept: {}{} has no source in the PS4 header", kind, slot);
++            return std::nullopt;
++        }
++        std::optional<u32> to;
++        if (kind == 's') {
++            for (size_t i = 0; i < info.samplers.size() && !to; ++i) {
++                if (ReadFrom(info.samplers[i].sharp_fetch, *flat)) {
++                    to = sampler_binding[i];
++                }
++            }
++        } else if (type_op == Op::TypeImage || type_op == Op::TypeSampledImage) {
++            for (size_t i = 0; i < info.images.size() && !to; ++i) {
++                if (ReadFrom(info.images[i].sharp_fetch, *flat)) {
++                    to = image_binding[i];
++                }
++            }
++        } else {
++            for (size_t i = 0; i < info.buffers.size() && !to; ++i) {
++                const auto& buffer = info.buffers[i];
++                if (buffer.buffer_type == Shader::BufferType::Guest &&
++                    ReadFrom(buffer.sharp_fetch, *flat)) {
++                    to = buffer_binding[i];
++                }
++            }
++        }
++        if (!to) {
++            Note(hash, p, "kept: {}{} (dword {}) is not one of the translation's resources", kind,
++                 slot, *flat);
++            return std::nullopt;
++        }
++        *binding = *to;
++        ++rebound;
++        if (u32* set = m.Decoration(id, Deco::DescriptorSet)) {
++            *set = 0;
++        }
++    }
++
++    // Constant buffers as the storage buffers the pipeline binds (SPIR-V 1.3: the StorageBuffer
++    // storage class, Block). Every Uniform pointer type and variable changes: our modules have no
++    // other Uniform storage.
++    for (const auto& [id, at] : m.types) {
++        if (m.Op(at) == Op::TypePointer && spv[at + 2] == Storage::Uniform) {
++            spv[at + 2] = Storage::StorageBuffer;
++        }
++    }
++    for (const auto& [id, at] : m.variables) {
++        if (spv[at + 3] == Storage::Uniform) {
++            spv[at + 3] = Storage::StorageBuffer;
++        }
++    }
++    for (const auto& [id, at] : m.types) {
++        if (u32* deco = m.Decoration(id, Deco::BufferBlock)) {
++            *deco = Deco::Block; // no value follows it: Decoration() gives the decoration word
++        }
++    }
++
++    // Vertex inputs: our location is Forge's semantic; the translation's is the index of the fetch
++    // shader attribute that fills the same VGPR.
++    if (vertex) {
++        Shader::Gcn::FetchShaderData fetch;
++        const bool has_fetch = Shader::Gcn::ParseFetchShader(info, fetch);
++        for (const auto& [id, at] : m.variables) {
++            u32* location = m.Decoration(id, Deco::Location);
++            if (!location || spv[at + 3] != Storage::Input || m.Has(id, Deco::BuiltIn)) {
++                continue;
++            }
++            const u32 semantic = *location;
++            const auto vgpr = p.input_vgpr.find(semantic);
++            if (vgpr == p.input_vgpr.end() || !has_fetch) {
++                Note(hash, p, "kept: input {} is not in the program's vertex inputs", semantic);
++                return std::nullopt;
++            }
++            std::optional<u32> to;
++            for (size_t k = 0; k < fetch.attributes.size() && !to; ++k) {
++                if (fetch.attributes[k].dest_vgpr == vgpr->second) {
++                    to = u32(k);
++                }
++            }
++            if (!to) {
++                Note(hash, p, "kept: no fetch attribute fills v{} (input {})", vgpr->second,
++                     semantic);
++                return std::nullopt;
++            }
++            // The attribute's number class must be the input's (float, signed, unsigned).
++            const auto [storage, pointee] = m.Pointee(id);
++            u32 scalar = pointee;
++            if (const auto v = m.types.find(pointee);
++                v != m.types.end() && m.Op(v->second) == Op::TypeVector) {
++                scalar = spv[v->second + 2];
++            }
++            const auto s = m.types.find(scalar);
++            const bool is_float = s != m.types.end() && m.Op(s->second) == Op::TypeFloat;
++            const bool is_signed = s != m.types.end() && m.Op(s->second) == Op::TypeInt &&
++                                   spv[s->second + 3] != 0;
++            const auto number_class =
++                AmdGpu::GetNumberClass(fetch.attributes[*to].GetSharp(info).GetNumberFmt());
++            const auto ours = is_float    ? AmdGpu::NumberClass::Float
++                              : is_signed ? AmdGpu::NumberClass::Sint
++                                          : AmdGpu::NumberClass::Uint;
++            if (number_class != ours) {
++                Note(hash, p, "kept: input {} is {} in the vertex buffer, {} here", semantic,
++                     u32(number_class), u32(ours));
++                return std::nullopt;
++            }
++            *location = *to;
++        }
++    } else {
++        // Render targets the translation converts or swizzles on export stay translated.
++        const auto& fs = runtime_info.hw.fs;
++        AmdGpu::CompMapping identity{};
++        identity.array = {AmdGpu::CompSwizzle::Red, AmdGpu::CompSwizzle::Green,
++                          AmdGpu::CompSwizzle::Blue, AmdGpu::CompSwizzle::Alpha};
++        for (const auto& [id, at] : m.variables) {
++            const u32* location = m.Decoration(id, Deco::Location);
++            if (!location || spv[at + 3] != 3 /* Output */ || *location >= fs.color_buffers.size()) {
++                continue;
++            }
++            const auto& target = fs.color_buffers[*location];
++            if (target.num_conversion != AmdGpu::NumberConversion::None ||
++                !(target.swizzle == identity) || target.blend_self_scale ||
++                AmdGpu::GetNumberClass(target.num_format) != AmdGpu::NumberClass::Float) {
++                Note(hash, p, "kept: render target {} is converted, swizzled or not float",
++                     *location);
++                return std::nullopt;
++            }
++        }
++    }
++
++    Note(hash, p, "native ({} resources rebound)", rebound);
++    return spv;
++}
++
++} // namespace Rb4::NativeMaterials
+diff --git a/src/rb4/native_materials.h b/src/rb4/native_materials.h
+new file mode 100644
+index 00000000..e00d839b
+--- /dev/null
++++ b/src/rb4/native_materials.h
+@@ -0,0 +1,41 @@
++// SPDX-FileCopyrightText: Copyright 2026 RB4Recomp contributors
++// SPDX-License-Identifier: GPL-2.0-or-later
++
++#pragma once
++
++#include <optional>
++#include <vector>
++
++#include "common/types.h"
++
++namespace Shader {
++struct Info;
++struct RuntimeInfo;
++namespace Backend {
++struct Bindings;
++}
++} // namespace Shader
++
++// The native renderer's materials (NativeRenderer/notes/forge_renderer.md, M3): a material's own
++// shaders, compiled from the game's generated HLSL against RB4Recomp's headers, drawn in place of
++// its translated GCN programs. user\native_materials\ holds map.txt and the SPIR-V
++// (NativeRenderer/shaders/tools/build_native_map.py); without that folder nothing changes.
++//
++// A native program is bound as its translated program is: each of its resources (an HLSL register)
++// takes the binding of the translated program's resource read from the same user SGPR or table
++// entry, its constant buffers become the storage buffers the pipeline binds, and its vertex inputs
++// (Forge's semantics) take the locations of the fetch shader's attributes that fill the same VGPRs.
++// A program that does not fit (a resource or input with no match, a render target the translation
++// converts, clip distances) keeps its translation, logged once.
++namespace Rb4::NativeMaterials {
++
++// Whether `pgm_hash` has a native program (the pipeline cache's preload leaves it to be built).
++bool Has(u64 pgm_hash);
++
++// The native program for the program just translated (`info` from its translation, `start` the
++// first binding it was given), or nothing.
++std::optional<std::vector<u32>> Build(const Shader::Info& info,
++                                      const Shader::RuntimeInfo& runtime_info,
++                                      const Shader::Backend::Bindings& start);
++
++} // namespace Rb4::NativeMaterials
+diff --git a/src/shader_recompiler/info.h b/src/shader_recompiler/info.h
+index 75dcac52..6298f199 100644
+--- a/src/shader_recompiler/info.h
++++ b/src/shader_recompiler/info.h
+@@ -103,6 +103,10 @@ struct Info : InfoPersistent {
+     std::span<const u32> user_data;
+     std::vector<u32> flattened_ud_buf;
+     PersistentSrtInfo srt_info;
++    // RB4 (native materials): for each flattened dword after the user data (flattened_ud_buf[16 +
++    // i]), the table it was read from: (root user SGPR << 16) | its dword in the table, ~0u when
++    // read through a nested pointer. Set by the flattening pass; not serialized.
++    std::vector<u32> flat_sources;
+ 
+     AttributeFlags loads{};
+     AttributeFlags stores{};
+diff --git a/src/shader_recompiler/ir/passes/flatten_extended_userdata_pass.cpp b/src/shader_recompiler/ir/passes/flatten_extended_userdata_pass.cpp
+index 6176aff4..901f1e4c 100644
+--- a/src/shader_recompiler/ir/passes/flatten_extended_userdata_pass.cpp
++++ b/src/shader_recompiler/ir/passes/flatten_extended_userdata_pass.cpp
+@@ -190,6 +190,9 @@ struct PassInfo {
+     // Bumped during codegen to assign offsets to readconsts
+     u16 dst_off_dw;
+ 
++    // RB4: where each flattened dword comes from (Info::flat_sources).
++    std::vector<u32>* flat_sources = nullptr;
++
+     PtrUserList* GetUsesAsPointer(IR::Inst* inst) {
+         auto it = pointer_uses.find(inst);
+         if (it != pointer_uses.end()) {
+@@ -609,7 +612,7 @@ static inline void PopPtr(Xbyak::CodeGenerator& c) {
+ }
+ 
+ static void VisitPointer(const IR::Value& off_dw, IR::Inst* subtree, PassInfo& pass_info,
+-                         Xbyak::CodeGenerator& c) {
++                         Xbyak::CodeGenerator& c, s32 root_sgpr = -1) {
+     if (subtree->GetOpcode() == IR::Opcode::ReadConst && subtree->Flags<u16>() == 0 ||
+         subtree->GetOpcode() == IR::Opcode::ReadConstBuffer &&
+             subtree->Flags<IR::BufferInstInfo>().flatbuf_off_dw == 0) {
+@@ -644,6 +647,11 @@ static void VisitPointer(const IR::Value& off_dw, IR::Inst* subtree, PassInfo& p
+             c.mov(r10d, dword[rdi + r10]);
+         }
+         c.mov(ptr[rsi + (pass_info.dst_off_dw << 2)], r10d);
++        if (pass_info.flat_sources) {
++            pass_info.flat_sources->push_back(root_sgpr >= 0 && src_off_dw.IsImmediate()
++                                                  ? (u32(root_sgpr) << 16) | src_off_dw.U32()
++                                                  : ~0u);
++        }
+ 
+         SetFlatbufOffset(use, pass_info.dst_off_dw);
+         pass_info.dst_off_dw++;
+@@ -674,6 +682,8 @@ static void VisitPointer(const IR::Value& off_dw, IR::Inst* subtree, PassInfo& p
+ static void GenerateSrtProgram(Info& info, PassInfo& pass_info) {
+     Xbyak::CodeGenerator& c = g_srt_codegen;
+ 
++    info.flat_sources.clear();
++    pass_info.flat_sources = &info.flat_sources;
+     if (pass_info.srt_roots.empty()) {
+         return;
+     }
+@@ -685,7 +695,8 @@ static void GenerateSrtProgram(Info& info, PassInfo& pass_info) {
+     ASSERT(pass_info.dst_off_dw == info.srt_info.flattened_bufsize_dw);
+ 
+     for (const auto& [sgpr_base, root] : pass_info.srt_roots) {
+-        VisitPointer(IR::Value(static_cast<u32>(sgpr_base)), root, pass_info, c);
++        VisitPointer(IR::Value(static_cast<u32>(sgpr_base)), root, pass_info, c,
++                     static_cast<s32>(sgpr_base));
+     }
+ 
+     c.ret();
+diff --git a/src/video_core/renderer_vulkan/vk_pipeline_cache.cpp b/src/video_core/renderer_vulkan/vk_pipeline_cache.cpp
+index 1c45b486..7d99f2f5 100644
+--- a/src/video_core/renderer_vulkan/vk_pipeline_cache.cpp
++++ b/src/video_core/renderer_vulkan/vk_pipeline_cache.cpp
+@@ -8,6 +8,7 @@
+ #include "common/path_util.h"
+ #include "core/debug_state.h"
+ #include "core/emulator_settings.h"
++#include "rb4/native_materials.h"
+ #include "shader_recompiler/backend/spirv/emit_spirv.h"
+ #include "shader_recompiler/info.h"
+ #include "shader_recompiler/recompiler.h"
+@@ -630,6 +631,7 @@ vk::ShaderModule PipelineCache::CompileModule(Shader::Info& info, Shader::Runtim
+              perm_idx != 0 ? "(permutation)" : "");
+     DumpShader(code, info.pgm_hash, info.hw_stage, perm_idx, "bin");
+ 
++    const auto start = binding; // the native materials' bindings follow the translation's
+     const auto ir_program = Shader::TranslateProgram(code, pools, info, runtime_info, profile);
+     auto spv = Shader::Backend::SPIRV::EmitSPIRV(profile, runtime_info, ir_program, binding);
+     DumpShader(spv, info.pgm_hash, info.hw_stage, perm_idx, "spv");
+@@ -641,6 +643,8 @@ vk::ShaderModule PipelineCache::CompileModule(Shader::Info& info, Shader::Runtim
+     if (is_patched) {
+         LOG_INFO(Loader, "Loaded patch for {} shader {:#x}", info.hw_stage, info.pgm_hash);
+         module = CompileSPV(*patch, instance.GetDevice());
++    } else if (const auto native = Rb4::NativeMaterials::Build(info, runtime_info, start)) {
++        module = CompileSPV(*native, instance.GetDevice());
+     } else {
+         module = CompileSPV(spv, instance.GetDevice());
+     }
+diff --git a/src/video_core/renderer_vulkan/vk_pipeline_serialization.cpp b/src/video_core/renderer_vulkan/vk_pipeline_serialization.cpp
+index 52e72a74..56fa4bdd 100644
+--- a/src/video_core/renderer_vulkan/vk_pipeline_serialization.cpp
++++ b/src/video_core/renderer_vulkan/vk_pipeline_serialization.cpp
+@@ -3,6 +3,7 @@
+ 
+ #include "common/serdes.h"
+ #include "core/emulator_settings.h"
++#include "rb4/native_materials.h"
+ #include "shader_recompiler/frontend/fetch_shader.h"
+ #include "shader_recompiler/info.h"
+ #include "video_core/cache_storage.h"
+@@ -281,6 +282,10 @@ bool PipelineCache::LoadPipelineStage(Serialization::Archive& ar, size_t stage)
+     if (!LoadShaderMeta(ar, program->info, spec, perm_idx)) {
+         return false;
+     }
++    // A native material's program is built at runtime (rb4/native_materials.h), not preloaded.
++    if (Rb4::NativeMaterials::Has(program->info.pgm_hash)) {
++        return false;
++    }
+ 
+     std::vector<u32> spv{};
+     Storage::DataBase::Instance().Load(
+diff --git a/src/video_core/renderer_vulkan/vk_rasterizer.cpp b/src/video_core/renderer_vulkan/vk_rasterizer.cpp
+index 6ca4ec1c..0b621cd5 100644
+--- a/src/video_core/renderer_vulkan/vk_rasterizer.cpp
++++ b/src/video_core/renderer_vulkan/vk_rasterizer.cpp
+@@ -1,10 +1,13 @@
+ // SPDX-FileCopyrightText: Copyright 2024-2026 shadPS4 Emulator Project
+ // SPDX-License-Identifier: GPL-2.0-or-later
+ 
++#include <atomic>
++
+ #include "common/debug.h"
+ #include "core/debug_state.h"
+ #include "core/emulator_settings.h"
+ #include "core/memory.h"
++#include "rb4/native_materials.h"
+ #include "shader_recompiler/resource.h"
+ #include "shader_recompiler/runtime_info.h"
+ #include "video_core/amdgpu/liverpool.h"
+@@ -897,6 +900,16 @@ void Rasterizer::BindBuffers(const Shader::Info& stage, Shader::Backend::Binding
+                     LOG_WARNING(Render_Vulkan, "Buffer binding in shader {:#x} isn't dword aligned",
+                                 stage.pgm_hash);
+                 }
++                if (adjust != 0 && Rb4::NativeMaterials::Has(stage.pgm_hash)) {
++                    // A native material reads its constants from the binding's start.
++                    static std::atomic<int> logged{0};
++                    if (logged.fetch_add(1) < 10) {
++                        LOG_WARNING(Render_Vulkan,
++                                    "native materials: {:#x} has a buffer {} bytes past its "
++                                    "binding's alignment",
++                                    stage.pgm_hash, adjust);
++                    }
++                }
+                 push_data.AddOffset(binding.buffer, adjust);
+                 buffer_infos.emplace_back(buffer->Handle(), offset_aligned, size + adjust);
+                 bound_buffers.emplace_back(buffer, offset, size, src_access);
+-- 
+2.43.0
+

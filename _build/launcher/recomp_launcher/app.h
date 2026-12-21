@@ -372,6 +372,7 @@ class App {
   struct AxisState {
     float position = 0.0f;
     bool assigned = false;
+    bool off = false;  // unbound ("off")
     int axis = -1;     // assigned: what it is on (kAxisNames)
     std::string axis_label;
     bool calibrating = false;

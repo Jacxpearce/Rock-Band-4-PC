@@ -1236,6 +1236,7 @@ struct Texts {
   const char* hint_calibrate;
   const char* calibrating;
   const char* hint_automatic;
+  const char* hint_unbind;
   // GXNova's DLC tab (Gustavo's 2026-12-11 design, WoR-DLC-*; page_dlc_board.cpp): its sections, the official DLC's
   // page and its panel. gx_dlc_other_note: %s the "Not for this game" note; gx_dlc_group_text: %d on, %d in all;
   // gx_dlc_copies_text: %d copies, %s their size.

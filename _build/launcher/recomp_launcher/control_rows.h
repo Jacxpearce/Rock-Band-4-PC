@@ -84,6 +84,7 @@ struct ControlRow {
   std::string max_label;
   std::function<void()> calibrate;  // starts it, or cancels it while it runs
   std::function<void()> uncalibrate;
+  std::function<void()> unbind;  // a tilt: off, nothing tilts (X while automatic)
 
   // kLevel: the level in dB (-60 to 0).
   float db = -100.0f;

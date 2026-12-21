@@ -120,8 +120,27 @@ The variant bit only changes pixel programs that call `TransformBT709ToTargetCol
 - the lighting, fog, scattering and G-buffer packing math;
 - a check of the matrix convention against a frame dump.
 
-## M3: one material in the game
+## M3: one material in the game (2026-12-21, first build, not yet tested)
 
-1. At setup, compile the materials and keep `materials.json` with the SPIR-V.
-2. In the runtime's pipeline cache, a program whose `pgm_hash` is in the map uses our SPIR-V for its material, mode, skinning and stage instead of translating its GCN code. It binds by API slot, reading each descriptor from the user SGPRs the map gives.
-3. Start with one material (the guitar pick) behind a switch in `rb4_options.toml`, and diff a frame dump against the translated path.
+The pieces are in place to draw one material with its own shaders. The test material is the highway's gems, `track/guitar/gem_unlit`: unlit (none of the lighting shortcuts matter), seen on every guitar song, and its vertex program `0x6de98ded` and pixel program `0xf96ad059` belong to no other material.
+
+**Building it** (`shaders/tools/build_native_map.py`). For the chosen materials, the tool takes the programs the game was seen to draw (in its shader cache), compiles each from the material's generated HLSL, and writes `map.txt` with each program's PS4 resource slots and vertex inputs.
+- Each program is compiled with its own vertex inputs (`RB4_VS_INPUTS`, a mask of Forge's semantics in `include/VsInput.hlsl`). A pipeline must give every input its shader declares, and the PS4 program fetches only what its source uses.
+- Clip distances become a plain varying (`RB4_NO_CLIP_DISTANCE`). They clip whether or not a draw enables them, so the runtime keeps the translation of a draw that does.
+- A vertex program and its pixel programs are only built together, since the two share their own interface. Each pair's interface is checked by varying name.
+- A vertex program drawn alone (depth only) is left out unless `--depth` is given. One is often shared by many materials, whose later passes would then meet another program's depth.
+
+**Running it** (`src/rb4/native_materials.cpp`, patch 0128). With `user\native_materials\` next to RB4.exe, a translated program whose hash is in `map.txt` is drawn with ours. Ours is bound as the translated program is:
+- **Resources.** Each HLSL register is found where the PS4 header says it comes from: its own user SGPR, or its entry in a table whose pointer is in one (`resource_table`: 8 dwords an entry, `sampler_table` and `const_buffer_table`: 4). The shader recompiler's flattening pass now records where each flattened dword came from (`Info::flat_sources`). The register then takes the binding of the translated program's buffer, image or sampler read from that dword.
+- **Constant buffers** become storage buffers, which the pipeline binds.
+- **Vertex inputs.** Each input (location = Forge's semantic) takes the location of the fetch shader attribute that fills the same VGPR, and its number class (float, signed, unsigned) must match.
+- **Not swapped.** A program keeps its translation, logged once in `rb4recomp.log` (`native materials: ...`), when a resource or input has no match, when the draw enables clip distances, uses clip_disable or dual source blending, or when a render target is converted or swizzled on export or isn't float.
+- **Pipeline cache.** Its preload skips these programs, so they are built at run time.
+- **Buffer alignment.** The native programs read their constants from the start of the binding. A buffer bound past the device's alignment is logged (`... bytes past its binding's alignment`); on a 16-byte alignment that should not happen.
+
+Removing the folder turns it off. This first build is made by hand from the player's own archives. M4 moves the compile to first-time setup.
+
+**What to look for** in a guitar song:
+- Gems look the same: M3 works.
+- Gems missing, black or misplaced: check `rb4recomp.log` for `native materials`. "native" lines with wrong gems point at the headers (the camera matrices, `shortcut:` items). "kept" lines name what did not fit.
+- Gems flicker against the highway: their depth pass still uses the translated vertex program. Rebuild with `--depth`.
