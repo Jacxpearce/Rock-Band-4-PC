@@ -228,7 +228,9 @@ void App::TopBar(const ImRect& window) {
     x = avatar.Min.x - Px(14.0f);
   }
   constexpr Type kText{Font::kUiSemiBold, 17};
+#ifndef GAME_PS4_TITLE_ID  // PS4: no Support button
   x = SupportButton(x, cy) - Px(14.0f);
+#endif
   {
     const Device device = ConnectedDevice();
     const char* names[] = {t_.device_keyboard, t_.device_guitar, t_.device_drums, t_.device_gamepad};

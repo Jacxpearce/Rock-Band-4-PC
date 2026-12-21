@@ -1264,7 +1264,7 @@ index 013357c..044d3f7 100644
    // the launcher opens (a pack updated is off before Play) and after each change; a pack added on a thread (the file
    // dialog, or a zip or a folder dropped on the window), one with patches prepared on another as it is switched on.
 diff --git a/board_shell.cpp b/board_shell.cpp
-index 60e6486..6f739ce 100644
+index 60e6486..2df027f 100644
 --- a/board_shell.cpp
 +++ b/board_shell.cpp
 @@ -105,13 +105,18 @@ void App::TopBar(const ImRect& window) {
@@ -1370,6 +1370,16 @@ index 60e6486..6f739ce 100644
    }
    DrawKey(PadButton::kRB, x + Px(12.0f), cy, KeyStyle::kBumper);
  
+@@ -181,7 +228,9 @@ void App::TopBar(const ImRect& window) {
+     x = avatar.Min.x - Px(14.0f);
+   }
+   constexpr Type kText{Font::kUiSemiBold, 17};
++#ifndef GAME_PS4_TITLE_ID  // PS4: no Support button
+   x = SupportButton(x, cy) - Px(14.0f);
++#endif
+   {
+     const Device device = ConnectedDevice();
+     const char* names[] = {t_.device_keyboard, t_.device_guitar, t_.device_drums, t_.device_gamepad};
 diff --git a/character_mods.cpp b/character_mods.cpp
 new file mode 100644
 index 0000000..f50dc7d
@@ -11249,7 +11259,7 @@ index 021f02d..4922068 100644
      DrawLabel(kMeta, ImVec2(left, y), ink::kQuiet, version);
      const float x = left + MeasureText(kMeta, version).x + Px(14.0f);
 diff --git a/page_install.cpp b/page_install.cpp
-index aba8d39..1d6a33a 100644
+index aba8d39..6b2f081 100644
 --- a/page_install.cpp
 +++ b/page_install.cpp
 @@ -78,8 +78,14 @@ void App::ChooseIso(const std::string& path) {
@@ -11268,7 +11278,19 @@ index aba8d39..1d6a33a 100644
    // The dialog answers on a thread of its own, maybe after this App is gone: the callback holds the result
    // through a shared pointer of its own, and PollInstall takes the path on the UI thread.
    auto* holder = new std::shared_ptr<DialogResult>(dialog_);
-@@ -373,7 +379,8 @@ void App::InstallScreen(ImVec2 size) {
+@@ -141,7 +147,11 @@ void App::InstallBar(const ImRect& window) {
+     DrawLabel(kName, ImVec2(left + Px(60.0f), cy - h * 0.5f), col::kText, game::kArtTitle, Px(15.0f * 1.15f));
+     DrawLabel(kWord, ImVec2(left + Px(60.0f), cy - h * 0.5f + Px(15.0f * 1.15f)), ink::kWarmNote, "LAUNCHER", Px(11.0f * 1.15f));
+   }
++#ifdef GAME_PS4_TITLE_ID  // PS4: no Support button
++  const float support_left = window.Max.x - Px(72.0f);
++#else
+   const float support_left = SupportButton(window.Max.x - Px(72.0f), cy);
++#endif
+ 
+   // The steps, between the name and Support: done (a check), the current one (light, the accent under it), to come.
+   const char* names[] = {t_.step_welcome, t_.step_iso, t_.step_install, t_.step_done};
+@@ -373,7 +383,8 @@ void App::InstallScreen(ImVec2 size) {
          DrawLabel(kFile, ImVec2(tx, ty), col::kText, Ellipsize(kFile, checking ? iso_pending_ : Utf8(iso_->path.filename()), tw));
          const std::string sub = checking ? std::string(t_.checking_iso)
                                           : std::string(t_.iso_valid) + " \xC2\xB7 " + Format(t_.iso_detail, game::kName, game::kRegion) +
@@ -11278,7 +11300,7 @@ index aba8d39..1d6a33a 100644
          DrawLabel(kSub, ImVec2(tx, ty + LineHeight(kFile) + Px(4.0f)), checking ? ink::kWarm : Hex(0xA5E8C4), Ellipsize(kSub, sub, tw));
          y = card.Max.y;
        } else if (invalid) {
-@@ -387,7 +394,8 @@ void App::InstallScreen(ImVec2 size) {
+@@ -387,7 +398,8 @@ void App::InstallScreen(ImVec2 size) {
              error_text = Format(t_.wrong_version_text, game::kName, game::kRegion);
              char crc[16];
              std::snprintf(crc, sizeof(crc), "%08X", iso_->crc);
@@ -11288,7 +11310,7 @@ index aba8d39..1d6a33a 100644
              break;
            }
            case IsoCheck::Result::kOtherGame: {
-@@ -399,6 +407,16 @@ void App::InstallScreen(ImVec2 size) {
+@@ -399,6 +411,16 @@ void App::InstallScreen(ImVec2 size) {
            case IsoCheck::Result::kNoExecutable:
              detected = t_.detected_no_xex;
              break;
@@ -13965,7 +13987,7 @@ index 013eec8..88ddbc5 100644
    Size EffectiveScale() const;
    // After the monitor changed: its window sizes, and a size it does not offer becomes 1280x720.
 diff --git a/shell.cpp b/shell.cpp
-index 9bea38c..cfdd980 100644
+index 9bea38c..30a0399 100644
 --- a/shell.cpp
 +++ b/shell.cpp
 @@ -29,11 +29,31 @@ constexpr const char* kDonateUrl = "https://ko-fi.com/elguslml";
@@ -14029,7 +14051,23 @@ index 9bea38c..cfdd980 100644
    Navigate(kTabs[i] == Page::kDisplay ? settings_last_ : kTabs[i], true);
  }
  
-@@ -305,8 +327,8 @@ void App::Header(const ImRect& rect) {
+@@ -288,6 +310,7 @@ void App::Header(const ImRect& rect) {
+   } else {
+     avatar_x = right + Px(14.0f);
+   }
++#ifndef GAME_PS4_TITLE_ID  // PS4: no Donate button
+   ButtonSpec donate{ButtonKind::kDonate, Type{Font::kSemiBold, 14}, 36, 14, 18, Icon::kHeart, 18, 1.8f, false};
+   float donate_width = ButtonWidth(donate, t_.donate);
+   if (Button("##donate", ImVec2(avatar_x - Px(14.0f) - donate_width, rect.GetCenter().y - Px(18.0f)), donate,
+@@ -295,6 +318,7 @@ void App::Header(const ImRect& rect) {
+     Donate();
+   }
+   header_items_.push_back(ImGui::GetItemID());
++#endif
+ 
+   float nav_left = left + Px(230.0f) + Px(24.0f);
+   float nav_right = right - Px(230.0f) - Px(24.0f);
+@@ -305,8 +329,8 @@ void App::Header(const ImRect& rect) {
  
    // The tabs, in the window's middle (not left of the brand's block), between LB and RB; the profile's pages have no
    // bumpers (LB and RB change their sections there).
@@ -14040,7 +14078,7 @@ index 9bea38c..cfdd980 100644
    static_assert(std::size(labels) == std::size(kTabs));
    constexpr Type kTab{Font::kDisplayMedium, 18, 0.02f};
    constexpr float kPill = 22.0f;
-@@ -568,6 +590,7 @@ std::vector<App::Hint> App::PageHints() const {
+@@ -568,6 +592,7 @@ std::vector<App::Hint> App::PageHints() const {
      case Page::kModsStage:
      case Page::kModsSound:
      case Page::kModsTools:
@@ -14048,7 +14086,7 @@ index 9bea38c..cfdd980 100644
      case Page::kDisplay:
      case Page::kGraphics:
      case Page::kEffects:
-@@ -646,12 +669,31 @@ std::vector<App::Hint> App::PageHints() const {
+@@ -646,12 +671,31 @@ std::vector<App::Hint> App::PageHints() const {
          }
        }
        if (AnyRowEditing()) return {{HintKey::kArrows, t_.hint_change}, {HintKey::kA, t_.hint_done}};
@@ -14085,7 +14123,7 @@ index 9bea38c..cfdd980 100644
      case Page::kDlc: {
        // The folder mode's page has "More info" (Y); the extracting mode's, its installed rows only.
        constexpr bool folder = game::kDlcMode == game::DlcMode::kFolder;
-@@ -663,9 +705,17 @@ std::vector<App::Hint> App::PageHints() const {
+@@ -663,9 +707,17 @@ std::vector<App::Hint> App::PageHints() const {
                      {HintKey::kX, dlc_focus_all_on_ ? t_.dlc_hint_all_off : t_.dlc_hint_all_on},
                      {HintKey::kY, t_.more_info}, {HintKey::kB, t_.hint_back}};
            case 2:

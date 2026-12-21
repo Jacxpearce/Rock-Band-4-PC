@@ -1,0 +1,85 @@
+From a358eb8163e5cebadb8c883ef781a77fd1403062 Mon Sep 17 00:00:00 2001
+From: RB4Recomp <rb4@local>
+Date: Sun, 20 Dec 2026 21:09:53 -0500
+Subject: [PATCH] rb4native: the bot by the track's type (the song's track
+ index is songs.dta's order)
+
+---
+ src/rb4native/host/runtime.cpp | 43 +++++++++++++++++++++-------------
+ 1 file changed, 27 insertions(+), 16 deletions(-)
+
+diff --git a/src/rb4native/host/runtime.cpp b/src/rb4native/host/runtime.cpp
+index c7a25a20..5a2d9882 100644
+--- a/src/rb4native/host/runtime.cpp
++++ b/src/rb4native/host/runtime.cpp
+@@ -247,24 +247,35 @@ bool PatchCode(u64 at, std::initializer_list<unsigned char> expected, std::initi
+ // The launcher's Settings > Developer Settings > Bot: the beatmatcher's own autoplay (the gem
+ // players': guitar, bass, drums and keys; not the vocals). Its flag (+0xE4, read by its hit logic at
+ // 0x122F2F0, 0x122F3DA, 0x1230F20 and 0x1231361, which hits each gem on time, its error +0xE8 left at
+-// 0) is decided by its part (+0xC8, the constructor's second argument: the band's slot of the part,
+-// 0 guitar, 1 bass, 2 drums, as the game's log of it shows; not the PS4 user) and the launcher's
+-// Bot part (rb4_bot_part: "all", "guitar", "bass" or "drums"): in the constructor (0x122E203,
+-// "movb $0, 0xe4(%r13)", made a call to BotDecide) and in its setter (0x122FE60, made a jump to
+-// BotSetAutoplay). A saved state put back (rollback's) copies the flag as it was saved.
+-u32 g_bot_players = 0;  // bit n: part n's notes are played by the game
++// 0) is decided by its track's type and the launcher's Bot part (rb4_bot_part: "all", "guitar",
++// "bass" or "drums"): in the constructor (0x122E203, "movb $0, 0xe4(%r13)", made a call to
++// BotDecide) and in its setter (0x122FE60, made a jump to BotSetAutoplay). A saved state put back
++// (rollback's) copies the flag as it was saved.
++u32 g_bot_types = 0;  // bit n: the notes of tracks of type n are played by the game
++
++// The type of the beatmatcher's track (+0xC8, the song's track index: songs.dta's order, not the
++// part) in its song data (+0x98): a vector at +0x138 of 0x38-byte entries, the type at +0x2C, as
++// 0x1221370 reads it. 0 drum, 1 guitar, 2 bass, 3 vocals; -1 when out of range.
++s32 BotTrackType(const u8* self) {
++    const u8* song = *reinterpret_cast<const u8* const*>(self + 0x98);
++    const s32 track = *reinterpret_cast<const s32*>(self + 0xC8);
++    if (!song || track < 0) return -1;
++    const u8* const* tracks = *reinterpret_cast<const u8* const* const*>(song + 0x138);
++    if (!tracks || !tracks[0] || size_t(track) >= size_t(tracks[1] - tracks[0]) / 0x38) return -1;
++    return *reinterpret_cast<const s32*>(tracks[0] + size_t(track) * 0x38 + 0x2C);
++}
+ 
+ SYSV void BotDecide(u8* self) {
+-    const s32 player = *reinterpret_cast<const s32*>(self + 0xC8);
+-    const bool known = player >= 0 && player < 32;
+-    const bool on = known && ((g_bot_players >> player) & 1) != 0;
++    const s32 type = BotTrackType(self);
++    const bool known = type >= 0 && type < 32;
++    const bool on = known && ((g_bot_types >> type) & 1) != 0;
+     self[0xE4] = on ? 1 : 0;
+-    // Each part logged once.
++    // Each type logged once.
+     static std::atomic<u32> logged{0};
+-    if (known && !(logged.fetch_or(1u << player) & (1u << player))) {
+-        static constexpr const char* kParts[] = {"guitar", "bass", "drums"};
+-        Log("bot: part %d (%s): %s", player, player < 3 ? kParts[player] : "another",
+-            on ? "the game plays its notes" : "played by the player");
++    if (known && !(logged.fetch_or(1u << type) & (1u << type))) {
++        static constexpr const char* kTypes[] = {"drums", "guitar", "bass", "vocals"};
++        Log("bot: track %d, type %d (%s): %s", *reinterpret_cast<const s32*>(self + 0xC8), type,
++            type < 4 ? kTypes[type] : "another", on ? "the game plays its notes" : "played by the player");
+     }
+ }
+ 
+@@ -272,7 +283,7 @@ SYSV void BotSetAutoplay(u8* self, bool) { BotDecide(self); }
+ 
+ void PatchBot() {
+     const std::string who = Option("rb4_bot_part");
+-    g_bot_players = who == "guitar" ? 1u : who == "bass" ? 2u : who == "drums" ? 4u : ~0u;
++    g_bot_types = who == "guitar" ? 2u : who == "bass" ? 4u : who == "drums" ? 1u : ~0u;
+     constexpr u64 kConstructor = 0x122E203;
+     constexpr u64 kSetter = 0x122FE60;  // 16 bytes to the next function: its "ret" and nops
+     auto* ctor = reinterpret_cast<unsigned char*>(g_image.base + kConstructor);
+@@ -312,7 +323,7 @@ void PatchBot() {
+     setter[0] = 0x48, setter[1] = 0xB8;
+     std::memcpy(setter + 2, &set, 8);
+     setter[10] = 0xFF, setter[11] = 0xE0;
+-    Log("bot: on for %s (the game's autoplay)", g_bot_players == ~0u ? "every part" : who.c_str());
++    Log("bot: on for %s (the game's autoplay)", g_bot_types == ~0u ? "every part" : who.c_str());
+ }
+ 
+ // The launcher's Settings > General > Star sound, off: the game mode's play_star_sfx (+0x31 of the
+-- 
+2.43.0
+

@@ -310,6 +310,7 @@ void App::Header(const ImRect& rect) {
   } else {
     avatar_x = right + Px(14.0f);
   }
+#ifndef GAME_PS4_TITLE_ID  // PS4: no Donate button
   ButtonSpec donate{ButtonKind::kDonate, Type{Font::kSemiBold, 14}, 36, 14, 18, Icon::kHeart, 18, 1.8f, false};
   float donate_width = ButtonWidth(donate, t_.donate);
   if (Button("##donate", ImVec2(avatar_x - Px(14.0f) - donate_width, rect.GetCenter().y - Px(18.0f)), donate,
@@ -317,6 +318,7 @@ void App::Header(const ImRect& rect) {
     Donate();
   }
   header_items_.push_back(ImGui::GetItemID());
+#endif
 
   float nav_left = left + Px(230.0f) + Px(24.0f);
   float nav_right = right - Px(230.0f) - Px(24.0f);

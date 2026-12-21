@@ -147,7 +147,11 @@ void App::InstallBar(const ImRect& window) {
     DrawLabel(kName, ImVec2(left + Px(60.0f), cy - h * 0.5f), col::kText, game::kArtTitle, Px(15.0f * 1.15f));
     DrawLabel(kWord, ImVec2(left + Px(60.0f), cy - h * 0.5f + Px(15.0f * 1.15f)), ink::kWarmNote, "LAUNCHER", Px(11.0f * 1.15f));
   }
+#ifdef GAME_PS4_TITLE_ID  // PS4: no Support button
+  const float support_left = window.Max.x - Px(72.0f);
+#else
   const float support_left = SupportButton(window.Max.x - Px(72.0f), cy);
+#endif
 
   // The steps, between the name and Support: done (a check), the current one (light, the accent under it), to come.
   const char* names[] = {t_.step_welcome, t_.step_iso, t_.step_install, t_.step_done};
