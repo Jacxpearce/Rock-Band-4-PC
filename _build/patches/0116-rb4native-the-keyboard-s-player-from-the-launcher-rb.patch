@@ -1,4 +1,4 @@
-From 6beff17af8702e324a35065f05451335356ccd20 Mon Sep 17 00:00:00 2001
+From 1f21ad2fe94424df5eafdbb9de57ab5c9c78ebaf Mon Sep 17 00:00:00 2001
 From: RB4Recomp <rb4@local>
 Date: Sun, 20 Dec 2026 14:01:58 -0500
 Subject: [PATCH] rb4native: the keyboard's player from the launcher
@@ -6,12 +6,14 @@ Subject: [PATCH] rb4native: the keyboard's player from the launcher
 
 The keyboard plays as player 1 by default, or as the player the launcher's Controls > Keyboard >
 Player gives it (1 to 4), so a second player can use the keyboard while player 1 has a controller.
+That player's PS4 user is logged in at scePadInit (the game opens only logged-in users' pads), and
+the keyboard plays drums too when that player's instrument is drums (ApplyKeyboardDrums).
 ---
- src/rb4native/host/lib_pad.cpp | 32 ++++++++++++++++++++++----------
- 1 file changed, 22 insertions(+), 10 deletions(-)
+ src/rb4native/host/lib_pad.cpp | 77 +++++++++++++++++++++++++++++-----
+ 1 file changed, 67 insertions(+), 10 deletions(-)
 
 diff --git a/src/rb4native/host/lib_pad.cpp b/src/rb4native/host/lib_pad.cpp
-index 88c41e26..56e75160 100644
+index 88c41e26..668a66e3 100644
 --- a/src/rb4native/host/lib_pad.cpp
 +++ b/src/rb4native/host/lib_pad.cpp
 @@ -5,8 +5,9 @@
@@ -26,7 +28,15 @@ index 88c41e26..56e75160 100644
  
  #include <algorithm>
  #include <array>
-@@ -324,7 +325,7 @@ std::vector<KeyBinding> LauncherBindings() {
+@@ -28,6 +29,7 @@
+ 
+ #include "core/emulator_settings.h"
+ #include "core/libraries/pad/pad.h"
++#include "core/user_settings.h"
+ #include "imports.h"
+ #include "input/instrument_report.h"
+ #include "input/instruments.h"
+@@ -324,7 +326,7 @@ std::vector<KeyBinding> LauncherBindings() {
  const std::vector<KeyBinding>& KeyBindings() {
      static const std::vector<KeyBinding> bindings = [] {
          if (auto launcher = LauncherBindings(); !launcher.empty()) {
@@ -35,7 +45,7 @@ index 88c41e26..56e75160 100644
                  launcher.size());
              return launcher;
          }
-@@ -363,7 +364,7 @@ const std::vector<KeyBinding>& KeyBindings() {
+@@ -363,7 +365,7 @@ const std::vector<KeyBinding>& KeyBindings() {
                  out.push_back({key, 0, a->second.first, a->second.second});
              }
          }
@@ -44,7 +54,39 @@ index 88c41e26..56e75160 100644
              out.size());
          return out;
      }();
-@@ -504,6 +505,17 @@ void ApplyAutoStrum(int player, OrbisPadData& data) {
+@@ -439,6 +441,31 @@ void ApplyKeyboardGuitar(OrbisPadData& data) {
+                                         (k & (0x10 | 0x20 | 0x40 | 0x80 | 0x8 | 0x100000)));
+ }
+ 
++// The keyboard as its player's drums: the keys of the launcher's keyboard page as a controller
++// playing drums has them (input/instruments.cpp): Circle red, Triangle yellow, Square blue, Cross
++// green, and with R1's key held the yellow, blue and green cymbals; L1's key the kick (L3's the
++// second). Added to what a kit or controller already reports (EncodeDrums only adds), with the
++// menus' d-pad, Options and the touchpad.
++void ApplyKeyboardDrums(OrbisPadData& data) {
++    OrbisPadData keyboard{};
++    keyboard.leftStick = keyboard.rightStick = {128, 128};
++    ApplyKeyboard(keyboard);
++    const u32 k = static_cast<u32>(keyboard.buttons);
++    namespace Report = Input::InstrumentReport;
++    constexpr u8 kHit = 200;  // a firm hit (1 the softest, 255 the hardest)
++    const bool cymbal = (k & 0x800) != 0;
++    Report::DrumState drums;
++    if (k & 0x2000) drums.velocities[Report::Red] = kHit;
++    if (k & 0x1000) drums.velocities[cymbal ? Report::YellowCymbal : Report::Yellow] = kHit;
++    if (k & 0x8000) drums.velocities[cymbal ? Report::BlueCymbal : Report::Blue] = kHit;
++    if (k & 0x4000) drums.velocities[cymbal ? Report::GreenCymbal : Report::Green] = kHit;
++    drums.kick1 = (k & 0x400) != 0;
++    drums.kick2 = (k & 0x2) != 0;
++    Report::EncodeDrums(drums, data);
++    data.buttons = static_cast<Buttons>(static_cast<u32>(data.buttons) |
++                                        (k & (0x10 | 0x20 | 0x40 | 0x80 | 0x8 | 0x100000)));
++}
++
+ // Auto strum (rb4_player<N>_auto_strum = "on", the launcher's Controls > Players): in a song, a
+ // fret pressed strums by itself, so a guitar is played with the frets alone. Each newly pressed
+ // fret gives a strum down of 30 ms; another fret pressed during one ends it and strums again 20 ms
+@@ -504,6 +531,33 @@ void ApplyAutoStrum(int player, OrbisPadData& data) {
  
  // ---- The report
  
@@ -59,10 +101,26 @@ index 88c41e26..56e75160 100644
 +    return player;
 +}
 +
++// The keyboard's player logged in (its PS4 user), as a controller's is when it connects
++// (input/controller.cpp): the game opens only logged-in users' pads, and says to connect a
++// controller to the others. Player 1 is logged in at the start without a controller already.
++void LoginKeyboardPlayer() {
++    const int player = KeyboardPlayer();
++    auto* user = UserManagement.GetUserByPlayerIndex(player);
++    if (!user) {
++        Log("input: the keyboard's player %d has no user: it cannot join", player);
++        return;
++    }
++    if (!user->logged_in) {
++        UserManagement.LoginUser(user, player);
++        Log("input: player %d logged in for the keyboard (user %d)", player, user->user_id);
++    }
++}
++
  u8 Stick(int value) {
      return u8(std::clamp((value + 32768) >> 8, 0, 255));
  }
-@@ -549,16 +561,16 @@ void ReadController(int player, OrbisPadData& data) {
+@@ -549,16 +603,18 @@ void ReadController(int player, OrbisPadData& data) {
          data.connected = true;
          data.connectedCount = 1;
      }
@@ -76,6 +134,8 @@ index 88c41e26..56e75160 100644
 +    if (player == KeyboardPlayer()) {
 +        if (Input::Instruments::GetDeviceClass(player) == OrbisPadDeviceClass::Guitar) {
              ApplyKeyboardGuitar(data);
++        } else if (Input::Instruments::GetDeviceClass(player) == OrbisPadDeviceClass::Drum) {
++            ApplyKeyboardDrums(data);
          } else {
              ApplyKeyboard(data);
          }
@@ -84,13 +144,21 @@ index 88c41e26..56e75160 100644
          data.connectedCount = 1;
      }
      if (Input::Instruments::GetDeviceClass(player) == OrbisPadDeviceClass::Guitar) {
-@@ -567,7 +579,7 @@ void ReadController(int player, OrbisPadData& data) {
+@@ -567,7 +623,7 @@ void ReadController(int player, OrbisPadData& data) {
  }
  
  bool Connected(int player) {
 -    return player == 1 || g_players[size_t(player - 1)].gamepad ||
 +    return player == KeyboardPlayer() || g_players[size_t(player - 1)].gamepad ||
             Input::Instruments::HasInstrumentDevice(player);
+ }
+ 
+@@ -586,6 +642,7 @@ SYSV s32 scePadInit() {
+     std::lock_guard lock(g_mutex);
+     g_initialized = true;
+     ScanControllers();
++    LoginKeyboardPlayer();
+     return 0;
  }
  
 -- 
