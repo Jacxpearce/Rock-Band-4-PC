@@ -54,7 +54,7 @@ game, add-ons, saves and settings. Turn on beta versions there to get pre-releas
   main menu's 16:9 dark fade is gone.
 - **Frame rate** from 60 to 240 FPS. Song timing follows the audio, so higher rates only look smoother.
 - **AMD FSR 1**, **sharpening**, **brightness**, **texture filtering** and **anisotropic filtering** up to 16×.
-- Compiled shaders are saved between runs, so each new shader stutters only once, ever.
+- Compiled shaders are saved between runs, so new shader stutters occur once.
 
 **It plays your way**
 
@@ -94,7 +94,7 @@ game, add-ons, saves and settings. Turn on beta versions there to get pre-releas
 
 **Qol Features on PC**
 
-- **Trophies:** unlock in game with a pop-up, and show on the launcher's Trophies tab.
+- **Trophies:** unlock in game, and show on the launcher's Trophies tab.
 - **Discord status:** your profile shows *Playing Rock Band 4* with the song and artist.
 - **Your name in the game:** the launcher's profile name is player 1's.
 - **Quit from the main menu:** hold B (Circle) for 3 seconds for a "Quit the game?" prompt.
@@ -143,7 +143,7 @@ from that session. They're all in `logs\` next to the game: `RB4Native.log` (the
   fork (GPL-2.0-or-later): the renderer and PS4 libraries
 - The [Bloodborne PC port](https://github.com/Supermedo/bloodborne_pc) (GPL-2.0-or-later): several graphics fixes
 - The players who sent builds and logs, including ultrawide support and the quad permute fix (shreddingvegeta)
-- [RecompLauncher](https://github.com/ElGuslml/RecompLauncher) by Gustavo Garcia (MIT)
+- [GXNova Launcher](https://github.com/ElGuslml/RecompLauncher) by Gustavo Garcia (MIT)
 - [LibForge](https://github.com/maxton/LibForge) and its [fork](https://github.com/Jacxpearce/LibForge) (LGPL 2.1):
   ForgeTool, for song conversion
 - [Onyx](https://github.com/mtolly/onyx) by mtolly (GPL v3): Clone Hero songs into Rock Band 3 packages
