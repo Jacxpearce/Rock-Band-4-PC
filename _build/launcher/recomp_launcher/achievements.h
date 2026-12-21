@@ -55,6 +55,8 @@ struct Achievements {
 // Reads the list and the unlocks for the language (an XLanguage). nullopt when the game has not written the list.
 // Slow (files, icons): for a thread.
 std::optional<Achievements> LoadAchievements(const std::filesystem::path& exe_dir, uint32_t language);
+// Once: an old version's data (%APPDATA%\RB4Recomp) into user\ next to the game, when there is no user\ yet.
+void MoveOldUserFolder(const std::filesystem::path& exe_dir);
 // The same from a list's folder (<TITLEID>.info.toml and its icons) and an unlocks file: another game's, as the
 // profiles' store keeps them (profile_store.h).
 std::optional<Achievements> LoadAchievementsFrom(const std::filesystem::path& folder, uint32_t title_id,

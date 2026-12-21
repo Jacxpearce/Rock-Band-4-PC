@@ -25,7 +25,7 @@ From `tools/eboot_imports.tsv` (720 imports; 97 from libSceGnmDriver, 9 from lib
 - Frames are submitted with `sceGnmSubmitAndFlipCommandBuffers(ForWorkload)` and `sceGnmSubmitCommandBuffers(ForWorkload)`.
 - Render state (render targets, blend, depth, viewports, resource descriptors) is written by the game's own statically linked Gnm/Gnmx code as raw register packets. That code is inside `RB4Game.dll` and is not an import.
 
-So there is no high-level API boundary to intercept. Every draw arrives as register state plus a GCN shader. A native renderer therefore has to recognise what the game is drawing (by shader and pass) and draw that itself. It cannot just swap one API for another.
+At the driver level there is no high-level API boundary: every draw arrives as register state plus a GCN shader. Above it, though, the engine has its own renderer (Forge's `Rnd` classes, one per built-in shader), and the player's files carry the generated HLSL source of all 484 material shaders. See `notes/forge_renderer.md` (2026-12-21): it changes how the materials are replaced.
 
 ## The frame
 
@@ -80,7 +80,7 @@ This is the same pattern the HD remaster community uses on other consoles. It al
 
 **Phase 4: lighting and composite** (pass 004, dispatch 014).
 
-**Phase 5: geometry passes** (pre-pass, G-buffer, transparents, highway). These have the most shaders. Each material shader gets a native equivalent, built from what the translated shader does, and checked by diffing.
+**Phase 5: geometry passes** (pre-pass, G-buffer, transparents, highway). These use the material shaders. Instead of a native equivalent per shader, each material's own generated HLSL (in the player's archives) is compiled at setup with DXC against our own versions of Forge's 20 shader headers; see `notes/forge_renderer.md`, steps M1 to M3 (M1, every material compiling against our headers, is done: `shaders/`). Each is checked by diffing.
 
 **Phase 6: drop translation for known passes.** Unknown shaders still go through translation, so mods and DLC keep working.
 

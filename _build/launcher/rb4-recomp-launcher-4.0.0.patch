@@ -34,7 +34,7 @@ index 57658eb..369fc4a 100644
  endfunction()
  
 diff --git a/achievements.cpp b/achievements.cpp
-index 005c4bc..43c4210 100644
+index 005c4bc..1bf0000 100644
 --- a/achievements.cpp
 +++ b/achievements.cpp
 @@ -2,18 +2,26 @@
@@ -92,7 +92,7 @@ index 005c4bc..43c4210 100644
  
  // A TOML file, or nullopt when it is missing or cannot be parsed (being written).
  std::optional<toml::table> ReadToml(const std::filesystem::path& path) {
-@@ -84,10 +106,336 @@ std::filesystem::path FromUtf8(std::string_view path) {
+@@ -84,10 +106,375 @@ std::filesystem::path FromUtf8(std::string_view path) {
  
  }  // namespace
  
@@ -292,6 +292,45 @@ index 005c4bc..43c4210 100644
 +
 +}  // namespace
 +
++// Once, at the launcher's start: %APPDATA%\RB4Recomp, where 0.1.4 to 0.1.8 kept the player's data (saves, trophies),
++// into user\ next to the game, which the game and the launcher then read (PortUserFolder). Only with no user\ yet: one
++// there is newer, and stays. On the same drive a rename; else a copy into user.moving\, renamed user\ once whole, and
++// the old folder renamed RB4Recomp.old (kept: nothing is deleted).
++void MoveOldUserFolder(const std::filesystem::path& exe_dir) {
++#ifdef _WIN32
++  std::error_code ec;
++  const std::filesystem::path portable = exe_dir / L"user";
++  if (std::filesystem::exists(portable, ec)) return;
++  PWSTR appdata = nullptr;
++  std::filesystem::path roaming;
++  if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_RoamingAppData, KF_FLAG_DEFAULT, nullptr, &appdata))) {
++    roaming = std::filesystem::path(appdata) / L"RB4Recomp";
++  }
++  CoTaskMemFree(appdata);
++  if (roaming.empty() || !std::filesystem::is_directory(roaming / L"home", ec)) return;
++  std::filesystem::rename(roaming, portable, ec);
++  if (!ec) {
++    Log("saves: moved from %%APPDATA%%\\RB4Recomp to user\\");
++    return;
++  }
++  const std::filesystem::path partial = exe_dir / L"user.moving";
++  std::filesystem::remove_all(partial, ec);  // a copy an earlier start left unfinished
++  ec.clear();
++  std::filesystem::copy(roaming, partial, std::filesystem::copy_options::recursive, ec);
++  if (!ec) std::filesystem::rename(partial, portable, ec);
++  if (ec) {
++    Log("saves: not moved from %%APPDATA%%\\RB4Recomp (%s); still read there", ec.message().c_str());
++    return;
++  }
++  std::filesystem::path old = roaming;
++  old += L".old";
++  std::filesystem::rename(roaming, old, ec);
++  Log("saves: copied from %%APPDATA%%\\RB4Recomp to user\\; the old folder %s", ec ? "stays (unused)" : "is RB4Recomp.old");
++#else
++  (void)exe_dir;
++#endif
++}
++
 +namespace {
 +
 +// A TOML basic string's contents.
@@ -429,7 +468,7 @@ index 005c4bc..43c4210 100644
    wchar_t name[16];
    std::swprintf(name, std::size(name), L"%08X.info.toml", game::kTitleId);
    std::error_code ec;
-@@ -99,8 +447,9 @@ std::filesystem::path AchievementsFolder(const std::filesystem::path& exe_dir) {
+@@ -99,8 +486,9 @@ std::filesystem::path AchievementsFolder(const std::filesystem::path& exe_dir) {
    if (std::filesystem::exists(portable / name, ec)) {
      return portable;
    }
@@ -440,7 +479,7 @@ index 005c4bc..43c4210 100644
    if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Documents, KF_FLAG_DEFAULT, nullptr, &documents))) {
      std::filesystem::path other = std::filesystem::path(documents) / game::kDocumentsFolder / L"achievements";
      if (std::filesystem::exists(other / name, ec)) {
-@@ -108,10 +457,21 @@ std::filesystem::path AchievementsFolder(const std::filesystem::path& exe_dir) {
+@@ -108,10 +496,21 @@ std::filesystem::path AchievementsFolder(const std::filesystem::path& exe_dir) {
      }
    }
    CoTaskMemFree(documents);
@@ -462,7 +501,7 @@ index 005c4bc..43c4210 100644
    // The unlocks: the profile's the game runs with (profile_store.h), else the installation's.
    std::filesystem::path folder = AchievementsFolder(exe_dir);
    wchar_t title[16];
-@@ -161,9 +521,13 @@ std::optional<Achievements> LoadAchievementsFrom(const std::filesystem::path& fo
+@@ -161,9 +560,13 @@ std::optional<Achievements> LoadAchievementsFrom(const std::filesystem::path& fo
    toml::table unlocks = ReadToml(unlocks_file).value_or(toml::table{});  // none yet
    const toml::table* unlocked = unlocks["unlocked"].as_table();
  
@@ -476,7 +515,7 @@ index 005c4bc..43c4210 100644
  
    Achievements result;
    for (const toml::node& node : *list) {
-@@ -175,6 +539,8 @@ std::optional<Achievements> LoadAchievementsFrom(const std::filesystem::path& fo
+@@ -175,6 +578,8 @@ std::optional<Achievements> LoadAchievementsFrom(const std::filesystem::path& fo
      a.id = uint32_t((*entry)["id"].value_or<int64_t>(0));
      a.gamerscore = uint32_t((*entry)["gamerscore"].value_or<int64_t>(0));
      a.flags = uint32_t((*entry)["flags"].value_or<int64_t>(0));
@@ -485,7 +524,7 @@ index 005c4bc..43c4210 100644
      a.label = text(*entry, "label");
      a.description = text(*entry, "description");
      a.unachieved_description = text(*entry, "unachieved_description");
-@@ -191,7 +557,11 @@ std::optional<Achievements> LoadAchievementsFrom(const std::filesystem::path& fo
+@@ -191,7 +596,11 @@ std::optional<Achievements> LoadAchievementsFrom(const std::filesystem::path& fo
        // Only inside the achievements folder.
        std::filesystem::path relative = path.lexically_normal().lexically_relative(folder.lexically_normal());
        if (!relative.empty() && *relative.begin() != L"..") {
@@ -497,7 +536,7 @@ index 005c4bc..43c4210 100644
        }
      }
      result.total_gamerscore += a.gamerscore;
-@@ -201,18 +571,34 @@ std::optional<Achievements> LoadAchievementsFrom(const std::filesystem::path& fo
+@@ -201,18 +610,34 @@ std::optional<Achievements> LoadAchievementsFrom(const std::filesystem::path& fo
      }
      result.items.push_back(std::move(a));
    }
@@ -533,7 +572,7 @@ index 005c4bc..43c4210 100644
      icon.png = PackageTitleThumbnail(game_files / L"nxeart");
    }
    if (icon.png.empty()) {
-@@ -230,6 +616,11 @@ std::optional<GameIcon> FindGameIcon(const std::filesystem::path& exe_dir) {
+@@ -230,6 +655,11 @@ std::optional<GameIcon> FindGameIcon(const std::filesystem::path& exe_dir) {
  }
  
  bool WriteAchievementList(const std::filesystem::path& exe_dir) {
@@ -546,7 +585,7 @@ index 005c4bc..43c4210 100644
    std::wstring command_line = GameCommandLine(game) + L" --achievements_cache_only=true";
    STARTUPINFOW startup = {sizeof(startup)};
 diff --git a/achievements.h b/achievements.h
-index ee9a639..b320b22 100644
+index ee9a639..11ce4cd 100644
 --- a/achievements.h
 +++ b/achievements.h
 @@ -19,6 +19,10 @@
@@ -569,7 +608,13 @@ index ee9a639..b320b22 100644
    // The icon as RGBA pixels (straight alpha); empty if it has none.
    std::vector<uint8_t> icon;
    int icon_width = 0;
-@@ -53,9 +59,16 @@ std::optional<Achievements> LoadAchievements(const std::filesystem::path& exe_di
+@@ -49,13 +55,22 @@ struct Achievements {
+ // Reads the list and the unlocks for the language (an XLanguage). nullopt when the game has not written the list.
+ // Slow (files, icons): for a thread.
+ std::optional<Achievements> LoadAchievements(const std::filesystem::path& exe_dir, uint32_t language);
++// Once: an old version's data (%APPDATA%\RB4Recomp) into user\ next to the game, when there is no user\ yet.
++void MoveOldUserFolder(const std::filesystem::path& exe_dir);
+ // The same from a list's folder (<TITLEID>.info.toml and its icons) and an unlocks file: another game's, as the
  // profiles' store keeps them (profile_store.h).
  std::optional<Achievements> LoadAchievementsFrom(const std::filesystem::path& folder, uint32_t title_id,
                                                   const std::filesystem::path& unlocks_file, uint32_t language);
@@ -588,7 +633,7 @@ index ee9a639..b320b22 100644
  bool WriteAchievementList(const std::filesystem::path& exe_dir);
  
 diff --git a/app.cpp b/app.cpp
-index 5d2949a..caf1a49 100644
+index 5d2949a..aa412ab 100644
 --- a/app.cpp
 +++ b/app.cpp
 @@ -5,13 +5,18 @@
@@ -674,7 +719,17 @@ index 5d2949a..caf1a49 100644
    // Without the first run (RecompLauncher set the game up: its Easy Setup and the --prepare step), a game without its
    // files says so on Home instead (setup_missing_).
    if (installing_ && !ModuleOn(gxnova::Module::kDiscInstall)) {
-@@ -226,7 +251,7 @@ bool App::Busy() const {
+@@ -84,6 +109,9 @@ App::App(Settings settings, uint32_t language)
+     if (setup_missing_) start_error_ = t_.gx_setup_missing;
+   }
+   Log("mode: %s; modules off: %s", gxnova::ModeName(gxnova::CurrentMode()), ModulesOffText().c_str());
++#ifdef GAME_PS4_TITLE_ID
++  MoveOldUserFolder(exe_dir_);  // 0.1.4 to 0.1.8's saves and trophies (%APPDATA%\RB4Recomp) into user\, once
++#endif
+   // Started by RecompLauncher in a folder played standalone before: its data offered first (data_import.h), before the
+   // profiles are read (RecompLauncher's store starts empty: a first profile would be asked for over the offer).
+   if (ModuleOn(gxnova::Module::kDataMove)) {
+@@ -226,7 +254,7 @@ bool App::Busy() const {
    // focus_page_ waits for the page, which the first run's screens do not draw.
    return listen_bind_ >= 0 || pad_listen_ >= 0 || song_listen_ >= 0 || whammy_cal_.step != WhammyCalibration::kOff ||
           FocusRequested() ||
@@ -683,7 +738,7 @@ index 5d2949a..caf1a49 100644
           (focus_page_ && !installing_ && profile_dialog_ == ProfileDialog::kNone) || controls_focus_mapping_ ||
           std::chrono::steady_clock::now() < notice_until_ || achievements_loading_.valid() ||
           std::chrono::steady_clock::now() < settings_moving_until_ ||
-@@ -236,6 +261,7 @@ bool App::Busy() const {
+@@ -236,6 +264,7 @@ bool App::Busy() const {
           dlc_install_.Get().state == DlcInstall::State::kRunning || mic_meter_.stream || preparing_ ||
           mod_packs_scan_.valid() || mod_pack_adding_.valid() ||
           mod_pack_preparation_.Get().state == ModPackPreparation::State::kRunning ||
@@ -691,7 +746,7 @@ index 5d2949a..caf1a49 100644
           !module_->BusyWith().empty() ||
           launcher::GameInputStatus() == launcher::GameInputState::kInstalling ||
           (installing_ && (iso_check_.valid() || extraction_.Get().state == Extraction::State::kRunning)) ||
-@@ -271,6 +297,7 @@ std::string App::BusyReasons() const {
+@@ -271,6 +300,7 @@ std::string App::BusyReasons() const {
    add(mod_packs_scan_.valid() || mod_pack_adding_.valid() ||
            mod_pack_preparation_.Get().state == ModPackPreparation::State::kRunning,
        "the mod packs");
@@ -699,7 +754,7 @@ index 5d2949a..caf1a49 100644
    for (const char* name : module_->BusyWith()) add(true, name);
    add(mic_meter_.stream != nullptr, "the microphone's meter");
    add(preparing_, "compiling shaders");
-@@ -323,11 +350,18 @@ void App::PollAchievements() {
+@@ -323,11 +353,18 @@ void App::PollAchievements() {
      achievement_icons_.assign(achievements_->items.size(), ImTextureID_Invalid);
      // The list for the other launchers, maybe just written by the game: copied on a thread (with its icons it took the
      // window 1.7 s after the data move, the launcher's first frame left on screen at its first size).
@@ -718,7 +773,7 @@ index 5d2949a..caf1a49 100644
    }
  }
  
-@@ -351,9 +385,75 @@ void App::ReleaseAchievementIcons() {
+@@ -351,9 +388,75 @@ void App::ReleaseAchievementIcons() {
    }
  }
  
@@ -794,7 +849,7 @@ index 5d2949a..caf1a49 100644
    ui::gfx::DestroyTexture(game_icon_);
    game_icon_ = ImTextureID_Invalid;
    module_->ReleaseTextures();
-@@ -429,9 +529,23 @@ void App::PollUpdates() {
+@@ -429,9 +532,23 @@ void App::PollUpdates() {
      }
    }
    // Installed: main.cpp starts the new launcher.
@@ -819,7 +874,7 @@ index 5d2949a..caf1a49 100644
  }
  
  std::string App::UpdatedFromArgument() const {
-@@ -498,12 +612,14 @@ const char* PageName(Page page) {
+@@ -498,12 +615,14 @@ const char* PageName(Page page) {
        "Settings: Graphics", "Settings: Effects", "Settings: Audio", "Settings: Game", "Settings: Online",
        "Settings: Updates", "Settings: Saves",
        "Profiles",       "Profile",       "Profile: a game",   "Profile: edit",
@@ -835,7 +890,7 @@ index 5d2949a..caf1a49 100644
    WaitLogged(achievements_loading_, "the achievements' reading");
    WaitLogged(data_import_task_, "the data move");
    WaitLogged(achievement_list_copy_, "the achievements' list for the other launchers");
-@@ -517,6 +633,18 @@ void App::WaitForTasks() {
+@@ -517,6 +636,18 @@ void App::WaitForTasks() {
    WaitLogged(mod_packs_scan_, "the Mods folder's reading");
    WaitLogged(mod_pack_adding_, "a mod pack's addition");
    module_->WaitForTasks();
@@ -854,7 +909,7 @@ index 5d2949a..caf1a49 100644
    // A preparation stops between its reads and writes, its file left unwritten.
    if (mod_pack_preparation_.Get().state == ModPackPreparation::State::kRunning) {
      Log("closing: a mod pack's preparation cancelled");
-@@ -547,8 +675,32 @@ void App::Navigate(Page page, bool focus) {
+@@ -547,8 +678,32 @@ void App::Navigate(Page page, bool focus) {
    }
  }
  
@@ -888,7 +943,7 @@ index 5d2949a..caf1a49 100644
    switch (type) {
      case SDL_GAMEPAD_TYPE_PS3:
        glyph_style_ = ui::GlyphStyle::kPlayStation;
-@@ -600,6 +752,7 @@ void App::BoardPage(ImVec2 size) {
+@@ -600,6 +755,7 @@ void App::BoardPage(ImVec2 size) {
        if (IsSettingsPage(page_)) SettingsBoard(window);
        if (IsModsPage(page_)) SettingsBoard(window);
        if (page_ == Page::kControls) ControlsBoard(window);
@@ -896,7 +951,7 @@ index 5d2949a..caf1a49 100644
        if (IsDlcPage(page_)) DlcBoard(window);
        break;
    }
-@@ -644,7 +797,7 @@ void App::FrameContents(ImVec2 size) {
+@@ -644,7 +800,7 @@ void App::FrameContents(ImVec2 size) {
      int count = 0;
      SDL_JoystickID* pads = Gamepads(&count);
      if (pads && count > 0) {
@@ -905,7 +960,7 @@ index 5d2949a..caf1a49 100644
        glyphs_chosen_ = false;  // a connected controller's until an input says which
      } else {
        glyph_style_ = ui::GlyphStyle::kKeyboard;
-@@ -661,12 +814,16 @@ void App::FrameContents(ImVec2 size) {
+@@ -661,12 +817,16 @@ void App::FrameContents(ImVec2 size) {
    } else {
      ui::SetGlyphStyle(glyph_style_, view_label_);
    }
@@ -922,7 +977,7 @@ index 5d2949a..caf1a49 100644
    module_->Poll();
    ImGuiViewport* viewport = ImGui::GetMainViewport();
    ImGui::SetNextWindowPos(viewport->Pos);
-@@ -723,6 +880,7 @@ void App::FrameContents(ImVec2 size) {
+@@ -723,6 +883,7 @@ void App::FrameContents(ImVec2 size) {
    // Another page (the Settings tab's categories count as one): it fades in.
    if (int key = IsSettingsPage(page_)  ? int(Page::kDisplay)
                  : IsModsPage(page_)    ? int(Page::kModsImport)
@@ -930,7 +985,7 @@ index 5d2949a..caf1a49 100644
                  : IsCustomPage(page_)  ? int(Page::kCustomCharacters)
                  : IsDlcPage(page_) && page_ != Page::kDlcImportGame && page_ != Page::kDlcCustomCharacters &&
                                         page_ != Page::kDlcCustomSongs ? int(Page::kDlc)
-@@ -791,6 +949,7 @@ void App::FrameContents(ImVec2 size) {
+@@ -791,6 +952,7 @@ void App::FrameContents(ImVec2 size) {
        break;
      case Page::kCustomCharacters:
      case Page::kCustomSongs:
@@ -938,7 +993,7 @@ index 5d2949a..caf1a49 100644
        SettingsPage(main);
        break;
      case Page::kDisplay:
-@@ -803,6 +962,12 @@ void App::FrameContents(ImVec2 size) {
+@@ -803,6 +965,12 @@ void App::FrameContents(ImVec2 size) {
      case Page::kSaves:
        BoardPage(size);
        break;
@@ -951,7 +1006,7 @@ index 5d2949a..caf1a49 100644
      case Page::kCount:
        break;
    }
-@@ -927,6 +1092,17 @@ void App::FrameContents(ImVec2 size) {
+@@ -927,6 +1095,17 @@ void App::FrameContents(ImVec2 size) {
      profile_notice_ = t_.mod_packs_play_waits;
      profile_notice_error_ = false;
    }
@@ -969,7 +1024,7 @@ index 5d2949a..caf1a49 100644
    if (game_running_) {
      StartingOverlay(size);
    }
-@@ -959,7 +1135,7 @@ bool App::OnEvent(const SDL_Event& event) {
+@@ -959,7 +1138,7 @@ bool App::OnEvent(const SDL_Event& event) {
        }
        if ((event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN || crossed) && NavigatesWith(which)) {
          gamepad_used_ = true;
@@ -978,7 +1033,7 @@ index 5d2949a..caf1a49 100644
        }
        break;
      }
-@@ -985,11 +1161,51 @@ bool App::OnEvent(const SDL_Event& event) {
+@@ -985,11 +1164,51 @@ bool App::OnEvent(const SDL_Event& event) {
        // A folder dropped on the DLC page: the DLC folder (kFolder), or searched for packages to install (kInstall).
        if (!installing_ && page_ == Page::kDlc && event.drop.data) {
          if constexpr (game::kDlcMode == game::DlcMode::kFolder) {

@@ -302,6 +302,45 @@ std::optional<Achievements> LoadTrophies(const std::filesystem::path& exe_dir) {
 
 }  // namespace
 
+// Once, at the launcher's start: %APPDATA%\RB4Recomp, where 0.1.4 to 0.1.8 kept the player's data (saves, trophies),
+// into user\ next to the game, which the game and the launcher then read (PortUserFolder). Only with no user\ yet: one
+// there is newer, and stays. On the same drive a rename; else a copy into user.moving\, renamed user\ once whole, and
+// the old folder renamed RB4Recomp.old (kept: nothing is deleted).
+void MoveOldUserFolder(const std::filesystem::path& exe_dir) {
+#ifdef _WIN32
+  std::error_code ec;
+  const std::filesystem::path portable = exe_dir / L"user";
+  if (std::filesystem::exists(portable, ec)) return;
+  PWSTR appdata = nullptr;
+  std::filesystem::path roaming;
+  if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_RoamingAppData, KF_FLAG_DEFAULT, nullptr, &appdata))) {
+    roaming = std::filesystem::path(appdata) / L"RB4Recomp";
+  }
+  CoTaskMemFree(appdata);
+  if (roaming.empty() || !std::filesystem::is_directory(roaming / L"home", ec)) return;
+  std::filesystem::rename(roaming, portable, ec);
+  if (!ec) {
+    Log("saves: moved from %%APPDATA%%\\RB4Recomp to user\\");
+    return;
+  }
+  const std::filesystem::path partial = exe_dir / L"user.moving";
+  std::filesystem::remove_all(partial, ec);  // a copy an earlier start left unfinished
+  ec.clear();
+  std::filesystem::copy(roaming, partial, std::filesystem::copy_options::recursive, ec);
+  if (!ec) std::filesystem::rename(partial, portable, ec);
+  if (ec) {
+    Log("saves: not moved from %%APPDATA%%\\RB4Recomp (%s); still read there", ec.message().c_str());
+    return;
+  }
+  std::filesystem::path old = roaming;
+  old += L".old";
+  std::filesystem::rename(roaming, old, ec);
+  Log("saves: copied from %%APPDATA%%\\RB4Recomp to user\\; the old folder %s", ec ? "stays (unused)" : "is RB4Recomp.old");
+#else
+  (void)exe_dir;
+#endif
+}
+
 namespace {
 
 // A TOML basic string's contents.

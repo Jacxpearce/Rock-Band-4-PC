@@ -1,0 +1,27 @@
+From b282e26473b0ad12ea8393d9bcdfd5bd5a4fc02d Mon Sep 17 00:00:00 2001
+From: RB4Recomp <rb4@local>
+Date: Mon, 21 Dec 2026 04:34:58 -0500
+Subject: [PATCH] externals: glslang with HLSL input (the native renderer's
+ material shaders)
+
+---
+ externals/CMakeLists.txt | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/externals/CMakeLists.txt b/externals/CMakeLists.txt
+index 4459757b..03b1095a 100644
+--- a/externals/CMakeLists.txt
++++ b/externals/CMakeLists.txt
+@@ -108,7 +108,8 @@ if (NOT TARGET glslang::glslang)
+     set(ENABLE_GLSLANG_BINARIES ON CACHE BOOL "" FORCE)
+     set(ENABLE_SPVREMAPPER OFF CACHE BOOL "")
+     set(ENABLE_CTEST OFF CACHE BOOL "")
+-    set(ENABLE_HLSL OFF CACHE BOOL "")
++    # HLSL in: the native renderer compiles the game's material shaders (NativeRenderer/shaders).
++    set(ENABLE_HLSL ON CACHE BOOL "" FORCE)
+     set(BUILD_EXTERNAL OFF CACHE BOOL "")
+     set(ENABLE_OPT OFF CACHE BOOL "")
+     add_subdirectory(glslang)
+-- 
+2.43.0
+

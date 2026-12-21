@@ -12,7 +12,7 @@
   <a href="https://discord.gg/GzQ2yq6QhM"><img src="https://img.shields.io/badge/Discord-Join%20the%20server-5865F2?logo=discord&logoColor=white" alt="Discord: join the server" title="Join the Discord server"></a>
 </p>
 
-**Latest version: 0.8.4**
+**Latest version: 0.8.5**
 
 > [!IMPORTANT]
 > **The game is not included.** This project and its releases contain no game code, data, art or keys. You need your
@@ -129,13 +129,14 @@ from that session. They're all in `logs\` next to the game: `RB4Native.log` (the
 
 - Online play is off: the game runs as if PlayStation Network were unavailable.
 - The first songs after an update can stutter while shaders compile again.
-- Instruments have mostly been tested with a CRKD guitar; drums and other guitars may need remapping.
+- Drum kits haven't been tested yet; guitars work.
 - Custom characters' hair doesn't swing.
 - Character mods that use Guitar Hero's own skeleton (no `.ske.xen` in the mod) can't be added.
 - Moving between some song previews in the song list can crash the game (seen from *Beetlebum* to *Lithium*): the
   game sometimes keeps the previous song's channel list for the next preview.
-- Installs from 0.1.4 to 0.1.8 keep saves and trophies in `%APPDATA%\RB4Recomp` instead of `user\`. The game and
-  launcher both still find them there.
+- Installs from 0.1.4 to 0.1.8 kept saves and trophies in `%APPDATA%\RB4Recomp`. The launcher moves them into
+  `user\` the first time it opens (when there's no `user\` yet); a copy across drives leaves the old folder as
+  `RB4Recomp.old`.
 
 ##Thanks
 

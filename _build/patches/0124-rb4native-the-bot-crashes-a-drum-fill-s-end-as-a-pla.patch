@@ -1,0 +1,101 @@
+From 81bb1278225492e8d547911e0811f7825ccf59ff Mon Sep 17 00:00:00 2001
+From: RB4Recomp <rb4@local>
+Date: Mon, 21 Dec 2026 03:57:16 -0500
+Subject: [PATCH] rb4native: the bot crashes a drum fill's end as a player does
+ (Overdrive deploys)
+
+---
+ src/rb4native/host/runtime.cpp | 48 ++++++++++++++++++++++++++++++++--
+ 1 file changed, 46 insertions(+), 2 deletions(-)
+
+diff --git a/src/rb4native/host/runtime.cpp b/src/rb4native/host/runtime.cpp
+index 8a01b557..cf3d9f5e 100644
+--- a/src/rb4native/host/runtime.cpp
++++ b/src/rb4native/host/runtime.cpp
+@@ -293,22 +293,59 @@ SYSV void BotFillSwing(u8* self, s32 tick) {
+     for (s32 slot = 0; slot < slots; ++slot) swing(self, tick, slot);
+ }
+ 
++// The bot's hit of a gem (Poll's autoplay at 0x122F52E: Hit, 0x1230EF0). A drum gem on the green pad
++// (slot 4) that ends a fill (0x1231540: a ready fill ends at its tick, in the window) is hit as a
++// player's crash is (0x1231D54: Swing(tick, 4, gem, crash) at the drum's 0x100, then 0xF0 with the
++// fill's end): the fill's crash, which deploys Overdrive. A plain hit never does.
++SYSV void BotHit(u8* self, u8* node, u32 lanes, u32 flags, float ms) {
++    using Hit = SYSV void (*)(u8*, u8*, u32, u32, float);
++    const u64 vtable = *reinterpret_cast<const u64*>(self);
++    if (vtable == g_image.base + 0x19A7698 + 0x10 && (lanes & 0x10)) {
++        using FillEnd = SYSV bool (*)(u8*, s32, s32*, float);
++        using InFill = SYSV bool (*)(u8*, s32, s32);
++        using Swing = SYSV void (*)(u8*, s32, s32, u8*, s32);
++        using Deploy = SYSV void (*)(u8*, s32);
++        const u8* gem = *reinterpret_cast<const u8* const*>(node + 0x18);
++        const s32 tick = *reinterpret_cast<const s32*>(gem + 4);
++        s32 fill[3] = {s32(0x80000001), s32(0x80000001), 0};  // its start and end ticks, a flag
++        u8* sink = *reinterpret_cast<u8* const*>(self + 0x30);
++        const bool end = reinterpret_cast<FillEnd>(g_image.base + 0x1231540)(self, tick, fill, ms);
++        const bool in_fill =
++            end && (*reinterpret_cast<const InFill*>(*reinterpret_cast<const u64*>(sink) + 0x70))(sink, tick, 1);
++        static std::atomic<int> logged{0};
++        if (end && logged.fetch_add(1) < 20) {
++            Log("bot: a fill's crash at tick %d (fill %d-%d)%s", tick, fill[0], fill[1],
++                in_fill ? ": still in the fill, a plain hit" : "");
++        }
++        if (end && !in_fill) {
++            (*reinterpret_cast<const Swing*>(vtable + 0x100))(self, tick, 4, node, 1);
++            (*reinterpret_cast<const Deploy*>(vtable + 0xF0))(self, fill[1]);
++            return;
++        }
++    }
++    reinterpret_cast<Hit>(g_image.base + 0x1230EF0)(self, node, lanes, flags, ms);
++}
++
+ void PatchBot() {
+     const std::string who = Option("rb4_bot_part");
+     g_bot_types = who == "guitar" ? 2u : who == "bass" ? 4u : who == "drums" ? 1u : ~0u;
+     constexpr u64 kConstructor = 0x122E203;
+     constexpr u64 kSetter = 0x122FE60;  // 16 bytes to the next function: its "ret" and nops
+     constexpr u64 kFillSwing = 0x122F328;  // "mov rax, [r13]; xor edx, edx; ...; call [rax+0x108]"
++    constexpr u64 kHit = 0x122F52E;  // Poll's autoplay hit: "call 0x1230ef0"
+     auto* ctor = reinterpret_cast<unsigned char*>(g_image.base + kConstructor);
+     auto* setter = reinterpret_cast<unsigned char*>(g_image.base + kSetter);
+     auto* fill = reinterpret_cast<unsigned char*>(g_image.base + kFillSwing);
++    auto* hit = reinterpret_cast<unsigned char*>(g_image.base + kHit);
+     const unsigned char ctor_expected[] = {0x41, 0xC6, 0x85, 0xE4, 0x00, 0x00, 0x00, 0x00};
+     const unsigned char setter_expected[] = {0x40, 0x88, 0xB7, 0xE4, 0x00, 0x00, 0x00, 0xC3};
+     const unsigned char fill_expected[] = {0x49, 0x8B, 0x45, 0x00, 0x31, 0xD2, 0x4C, 0x89, 0xEF,
+                                            0x44, 0x89, 0xF6, 0xFF, 0x90, 0x08, 0x01, 0x00, 0x00};
++    const unsigned char hit_expected[] = {0xE8, 0xBD, 0x19, 0x00, 0x00};
+     if (std::memcmp(ctor, ctor_expected, sizeof(ctor_expected)) != 0 ||
+         std::memcmp(setter, setter_expected, sizeof(setter_expected)) != 0 ||
+-        std::memcmp(fill, fill_expected, sizeof(fill_expected)) != 0) {
++        std::memcmp(fill, fill_expected, sizeof(fill_expected)) != 0 ||
++        std::memcmp(hit, hit_expected, sizeof(hit_expected)) != 0) {
+         Log("bot: not where version 2.21 has it; left as it is");
+         return;
+     }
+@@ -330,7 +367,12 @@ void PatchBot() {
+                                      0x41, 0x5B, 0x41, 0x5A, 0x41, 0x59, 0x41, 0x58, 0x5F, 0x5E, 0x5A, 0x59, 0x58,
+                                      0xC3};
+     std::memcpy(stub + n, restore, sizeof(restore)), n += sizeof(restore);
+-    FlushInstructionCache(GetCurrentProcess(), stub, n);
++    // The autoplay hit's stub at +48: "mov rax, BotHit; jmp rax", its arguments as Poll passed them.
++    const u64 bot_hit = reinterpret_cast<u64>(&BotHit);
++    stub[48] = 0x48, stub[49] = 0xB8;
++    std::memcpy(stub + 50, &bot_hit, 8);
++    stub[58] = 0xFF, stub[59] = 0xE0;
++    FlushInstructionCache(GetCurrentProcess(), stub, 64);
+     const s32 rel = s32(s64(reinterpret_cast<u64>(stub)) - s64(reinterpret_cast<u64>(ctor) + 5));
+     ctor[0] = 0xE8;  // call stub, then 3 nops
+     std::memcpy(ctor + 1, &rel, 4);
+@@ -347,6 +389,8 @@ void PatchBot() {
+     std::memcpy(fill, fill_code, sizeof(fill_code));
+     std::memcpy(fill + 8, &fill_swing, 8);
+     fill[16] = 0xFF, fill[17] = 0xD0;
++    const s32 hit_rel = s32(s64(reinterpret_cast<u64>(stub + 48)) - s64(reinterpret_cast<u64>(hit) + 5));
++    std::memcpy(hit + 1, &hit_rel, 4);  // call the stub
+     Log("bot: on for %s (the game's autoplay)", g_bot_types == ~0u ? "every part" : who.c_str());
+ }
+ 
+-- 
+2.43.0
+
