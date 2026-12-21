@@ -1,0 +1,298 @@
+From 47c2b06c76027c4f0b037439f6abef4a5375f5b2 Mon Sep 17 00:00:00 2001
+From: RB4Recomp <rb4@local>
+Date: Sun, 20 Dec 2026 20:16:46 -0500
+Subject: [PATCH] rb4native: the launcher's controllers matched across drivers;
+ the keyboard off; keyboard drums hit once
+
+A controller the launcher names (its serial number, else its GUID) is found even when this process
+sees it through another driver (another GUID, maybe a serial number): by its serial, its GUID, or a
+GUID of the same bus, vendor and product (Rb4::Remap::IsController), for the players' controllers,
+their layouts and their calibrations. The launcher's Controls > Keyboard off (mnk_mode = false):
+the keyboard plays for no one. Keyboard drums: a key pressed is one 40 ms hit, as a kit reports it,
+and the d-pad, Options and Back navigate when nothing is hit.
+---
+ src/input/controller.cpp       | 14 ++------
+ src/rb4/controller_remap.cpp   | 47 +++++++++++++++++++++++----
+ src/rb4/controller_remap.h     |  6 ++++
+ src/rb4native/host/lib_pad.cpp | 58 ++++++++++++++++++++++++++--------
+ 4 files changed, 94 insertions(+), 31 deletions(-)
+
+diff --git a/src/input/controller.cpp b/src/input/controller.cpp
+index 8dd91902..29ab2801 100644
+--- a/src/input/controller.cpp
++++ b/src/input/controller.cpp
+@@ -17,6 +17,7 @@
+ #include "core/user_settings.h"
+ #include "input/controller.h"
+ #include "input/instruments.h"
++#include "rb4/controller_remap.h"
+ 
+ namespace Input {
+ 
+@@ -320,21 +321,12 @@ void GameControllers::TryOpenSDLControllers() {
+ 
+         const char* path = SDL_GetGamepadPath(pad);
+         // A player's controller is named by its path, or (Rock Band 4's launcher) by its serial
+-        // number, else its GUID, as RB4Native.exe's pad library matches it.
+-        std::string key;
+-        if (const char* serial = SDL_GetGamepadSerial(pad); serial && *serial) {
+-            key = serial;
+-        } else {
+-            char guid[33] = {};
+-            SDL_GUIDToString(SDL_GetJoystickGUID(SDL_GetGamepadJoystick(pad)), guid,
+-                             int(sizeof(guid)));
+-            key = guid;
+-        }
++        // number, else its GUID, as RB4's pad library matches it (Rb4::Remap::IsController).
+         std::optional<int> assigned_slot;
+         for (int i = 0; i < 4; i++) {
+             const std::string assigned = assigned_controller(i);
+             if (!assigned_slot && !slot_taken[i] && !assigned.empty() &&
+-                ((path && assigned == path) || assigned == key)) {
++                ((path && assigned == path) || Rb4::Remap::IsController(pad, assigned))) {
+                 assigned_slot = i;
+             }
+         }
+diff --git a/src/rb4/controller_remap.cpp b/src/rb4/controller_remap.cpp
+index 5d397393..4f07fdf8 100644
+--- a/src/rb4/controller_remap.cpp
++++ b/src/rb4/controller_remap.cpp
+@@ -164,10 +164,12 @@ void ApplyEntries(std::string_view entries, Sources& sources) {
+     });
+ }
+ 
++bool SameController(SDL_Gamepad* gamepad, std::string_view key);
++
+ // The standard layout, then gamepad_remap's "*" sections, then its sections of `type`, then the
+ // controller's own section of gamepad_device_remap.
+ Sources DeviceSources(std::string_view text, std::string_view device_text, std::string_view type,
+-                      std::string_view key) {
++                      SDL_Gamepad* gamepad) {
+     Sources sources = kDefaultSources;
+     for (int pass = 0; pass < 2; ++pass) {
+         ForEachPiece(text, ';', [&](std::string_view section) {
+@@ -181,7 +183,7 @@ Sources DeviceSources(std::string_view text, std::string_view device_text, std::
+     }
+     ForEachPiece(device_text, ';', [&](std::string_view section) {
+         const size_t colon = section.rfind(':');
+-        if (colon != std::string_view::npos && EqualsCI(Trim(section.substr(0, colon)), key)) {
++        if (colon != std::string_view::npos && SameController(gamepad, Trim(section.substr(0, colon)))) {
+             ApplyEntries(section.substr(colon + 1), sources);
+         }
+     });
+@@ -200,11 +202,11 @@ struct Calibration {
+     int full = 0;
+ };
+ 
+-Calibration CalibrationOf(std::string_view text, std::string_view key) {
++Calibration CalibrationOf(std::string_view text, SDL_Gamepad* gamepad) {
+     Calibration found;
+     ForEachPiece(text, ',', [&](std::string_view entry) {
+         const size_t equals = entry.rfind('=');
+-        if (equals == std::string_view::npos || !EqualsCI(Trim(entry.substr(0, equals)), key)) {
++        if (equals == std::string_view::npos || !SameController(gamepad, Trim(entry.substr(0, equals)))) {
+             return;
+         }
+         const std::string value(Trim(entry.substr(equals + 1)));
+@@ -241,6 +243,12 @@ std::mutex g_mutex;
+ std::string g_remap, g_device_remap, g_whammy, g_tilt;
+ std::unordered_map<SDL_JoystickID, Device> g_devices;
+ 
++std::string GuidOf(SDL_Gamepad* gamepad) {
++    char guid[33] = {};
++    SDL_GUIDToString(SDL_GetJoystickGUID(SDL_GetGamepadJoystick(gamepad)), guid, int(sizeof(guid)));
++    return guid;
++}
++
+ std::string KeyOf(SDL_Gamepad* gamepad) {
+     if (const char* serial = SDL_GetGamepadSerial(gamepad); serial && *serial) {
+         return serial;
+@@ -250,6 +258,27 @@ std::string KeyOf(SDL_Gamepad* gamepad) {
+     return guid;
+ }
+ 
++// Remap::IsController.
++bool SameController(SDL_Gamepad* gamepad, std::string_view key) {
++    if (key.empty()) {
++        return false;
++    }
++    if (const char* serial = SDL_GetGamepadSerial(gamepad); serial && *serial && EqualsCI(key, serial)) {
++        return true;
++    }
++    const std::string guid = GuidOf(gamepad);
++    if (EqualsCI(key, guid)) {
++        return true;
++    }
++    // A GUID's hex: the bus (0-3), a CRC of the name (4-7), the vendor (8-11), the product (16-19),
++    // the version, then the driver's letter: the same bus, vendor and product is the same model.
++    if (key.size() != 32 || guid.size() != 32 || guid.substr(8, 4) == "0000") {
++        return false;
++    }
++    return EqualsCI(key.substr(0, 4), guid.substr(0, 4)) && EqualsCI(key.substr(8, 4), guid.substr(8, 4)) &&
++           EqualsCI(key.substr(16, 4), guid.substr(16, 4));
++}
++
+ Device& DeviceOf(SDL_Gamepad* gamepad) {
+     const SDL_JoystickID id = SDL_GetGamepadID(gamepad);
+     auto it = g_devices.find(id);
+@@ -259,10 +288,10 @@ Device& DeviceOf(SDL_Gamepad* gamepad) {
+     Device device;
+     const std::string key = KeyOf(gamepad);
+     const char* type = SDL_GetGamepadStringForType(SDL_GetGamepadType(gamepad));
+-    device.sources = DeviceSources(g_remap, g_device_remap, type ? type : "standard", key);
++    device.sources = DeviceSources(g_remap, g_device_remap, type ? type : "standard", gamepad);
+     device.custom = device.sources != kDefaultSources;
+-    device.whammy = CalibrationOf(g_whammy, key);
+-    device.tilt = CalibrationOf(g_tilt, key);
++    device.whammy = CalibrationOf(g_whammy, gamepad);
++    device.tilt = CalibrationOf(g_tilt, gamepad);
+     if (device.custom || device.whammy.axis >= 0 || device.tilt.axis >= 0) {
+         LOG_INFO(Input, "rb4: controller {} ({}) uses the launcher's layout{}{}", key,
+                  type ? type : "standard", device.whammy.axis >= 0 ? ", whammy calibrated" : "",
+@@ -347,6 +376,10 @@ void SetOptions(std::string remap, std::string device_remap, std::string whammy,
+     g_devices.clear();
+ }
+ 
++bool IsController(SDL_Gamepad* gamepad, std::string_view key) {
++    return gamepad && SameController(gamepad, key);
++}
++
+ bool Button(SDL_Gamepad* gamepad, SDL_GamepadButton target) {
+     std::scoped_lock lock{g_mutex};
+     const int control = ControlOfButton(target);
+diff --git a/src/rb4/controller_remap.h b/src/rb4/controller_remap.h
+index eb1bb5b4..9ebd483f 100644
+--- a/src/rb4/controller_remap.h
++++ b/src/rb4/controller_remap.h
+@@ -5,6 +5,7 @@
+ 
+ #include <optional>
+ #include <string>
++#include <string_view>
+ #include <vector>
+ 
+ #include <SDL3/SDL_events.h>
+@@ -29,6 +30,11 @@ void SetOptions(std::string remap, std::string device_remap, std::string whammy,
+ 
+ // The control `target` (the standard Xbox-style button) as the controller's layout presses it.
+ bool Button(SDL_Gamepad* gamepad, SDL_GamepadButton target);
++// Whether `key`, the launcher's name of a controller (its serial number, else its GUID), names
++// `gamepad`: its serial number, its GUID, or a GUID of the same bus, vendor and product. Another
++// driver gives the same controller another GUID and maybe a serial number (XInput in the launcher,
++// HIDAPI or Raw Input here).
++bool IsController(SDL_Gamepad* gamepad, std::string_view key);
+ // A trigger (`target` LEFT_TRIGGER or RIGHT_TRIGGER) as the layout presses it; other axes as they are.
+ int Axis(SDL_Gamepad* gamepad, SDL_GamepadAxis target);
+ 
+diff --git a/src/rb4native/host/lib_pad.cpp b/src/rb4native/host/lib_pad.cpp
+index 668a66e3..c517975f 100644
+--- a/src/rb4native/host/lib_pad.cpp
++++ b/src/rb4native/host/lib_pad.cpp
+@@ -159,7 +159,7 @@ void ScanControllers() {
+         for (int i = 1; i <= 4; ++i) {
+             const std::string assigned = AssignedController(i);
+             if (assigned.empty() || g_players[size_t(i - 1)].gamepad) continue;
+-            if (assigned == path || assigned == key) {
++            if (assigned == path || Rb4::Remap::IsController(pad, assigned)) {
+                 slot = i;
+                 break;
+             }
+@@ -180,7 +180,7 @@ void ScanControllers() {
+         const auto& c = kPlayerColours[size_t(slot - 1)];
+         SDL_SetGamepadLED(pad, c[0], c[1], c[2]);
+         const char* name = SDL_GetGamepadName(pad);
+-        Log("input: player %d: %s", slot, name ? name : "a controller");
++        Log("input: player %d: %s (%s)", slot, name ? name : "a controller", key.c_str());
+     }
+ }
+ 
+@@ -444,8 +444,10 @@ void ApplyKeyboardGuitar(OrbisPadData& data) {
+ // The keyboard as its player's drums: the keys of the launcher's keyboard page as a controller
+ // playing drums has them (input/instruments.cpp): Circle red, Triangle yellow, Square blue, Cross
+ // green, and with R1's key held the yellow, blue and green cymbals; L1's key the kick (L3's the
+-// second). Added to what a kit or controller already reports (EncodeDrums only adds), with the
+-// menus' d-pad, Options and the touchpad.
++// second). A key pressed is one hit, as a kit reports it (input/midi_drums.cpp): the pad's velocity
++// and button for 40 ms, not for as long as the key is held. Added to what a kit or controller already
++// reports (EncodeDrums only adds); the menus' d-pad, Options and Back (the kit's select) when nothing
++// is hit, as a controller playing drums has them.
+ void ApplyKeyboardDrums(OrbisPadData& data) {
+     OrbisPadData keyboard{};
+     keyboard.leftStick = keyboard.rightStick = {128, 128};
+@@ -453,17 +455,41 @@ void ApplyKeyboardDrums(OrbisPadData& data) {
+     const u32 k = static_cast<u32>(keyboard.buttons);
+     namespace Report = Input::InstrumentReport;
+     constexpr u8 kHit = 200;  // a firm hit (1 the softest, 255 the hardest)
++    constexpr auto kPulse = std::chrono::milliseconds(40);
++    // Each pad's key: down last time, and until when its hit is reported.
++    struct Pad {
++        u32 bit;
++        bool down = false;
++        std::chrono::steady_clock::time_point until{};
++    };
++    static std::array<Pad, 6> pads{{{0x2000}, {0x1000}, {0x8000}, {0x4000}, {0x400}, {0x2}}};
++    static std::mutex mutex;
++    std::scoped_lock lock{mutex};
++    const auto now = std::chrono::steady_clock::now();
++    std::array<bool, 6> hit{};
++    for (size_t i = 0; i < pads.size(); ++i) {
++        const bool down = (k & pads[i].bit) != 0;
++        if (down && !pads[i].down) pads[i].until = now + kPulse;
++        pads[i].down = down;
++        hit[i] = now < pads[i].until;
++    }
+     const bool cymbal = (k & 0x800) != 0;
+     Report::DrumState drums;
+-    if (k & 0x2000) drums.velocities[Report::Red] = kHit;
+-    if (k & 0x1000) drums.velocities[cymbal ? Report::YellowCymbal : Report::Yellow] = kHit;
+-    if (k & 0x8000) drums.velocities[cymbal ? Report::BlueCymbal : Report::Blue] = kHit;
+-    if (k & 0x4000) drums.velocities[cymbal ? Report::GreenCymbal : Report::Green] = kHit;
+-    drums.kick1 = (k & 0x400) != 0;
+-    drums.kick2 = (k & 0x2) != 0;
++    if (hit[0]) drums.velocities[Report::Red] = kHit;
++    if (hit[1]) drums.velocities[cymbal ? Report::YellowCymbal : Report::Yellow] = kHit;
++    if (hit[2]) drums.velocities[cymbal ? Report::BlueCymbal : Report::Blue] = kHit;
++    if (hit[3]) drums.velocities[cymbal ? Report::GreenCymbal : Report::Green] = kHit;
++    drums.kick1 = hit[4];
++    drums.kick2 = hit[5];
+     Report::EncodeDrums(drums, data);
+-    data.buttons = static_cast<Buttons>(static_cast<u32>(data.buttons) |
+-                                        (k & (0x10 | 0x20 | 0x40 | 0x80 | 0x8 | 0x100000)));
++    if (!hit[0] && !hit[1] && !hit[2] && !hit[3]) {
++        Report::Navigation nav;
++        static constexpr std::array<u8, 16> kHats = {8, 0, 2, 1, 4, 8, 3, 8, 6, 7, 8, 8, 5, 8, 8, 8};
++        nav.hat = kHats[(k & 0x10 ? 1 : 0) | (k & 0x20 ? 2 : 0) | (k & 0x40 ? 4 : 0) | (k & 0x80 ? 8 : 0)];
++        nav.start = (k & 0x8) != 0;
++        nav.select = (k & 0x100000) != 0;
++        Report::EncodeNavigation(nav, data);
++    }
+ }
+ 
+ // Auto strum (rb4_player<N>_auto_strum = "on", the launcher's Controls > Players): in a song, a
+@@ -531,9 +557,14 @@ void ApplyAutoStrum(int player, OrbisPadData& data) {
+ 
+ // ---- The report
+ 
+-// The keyboard's player (rb4_keyboard_player, 1 to 4; 1 without it), read once.
++// The keyboard's player (rb4_keyboard_player, 1 to 4; 1 without it), read once; 0 when the
++// launcher's Controls > Keyboard is off (mnk_mode = false): the keyboard plays for no one.
+ int KeyboardPlayer() {
+     static const int player = [] {
++        if (Option("mnk_mode") == "false") {
++            Log("input: the keyboard is off (the launcher's Controls > Keyboard)");
++            return 0;
++        }
+         const std::string value = Option("rb4_keyboard_player");
+         const int p = value.size() == 1 && value[0] >= '1' && value[0] <= '4' ? value[0] - '0' : 1;
+         Log("input: the keyboard is player %d's", p);
+@@ -547,6 +578,7 @@ int KeyboardPlayer() {
+ // controller to the others. Player 1 is logged in at the start without a controller already.
+ void LoginKeyboardPlayer() {
+     const int player = KeyboardPlayer();
++    if (player == 0) return;
+     auto* user = UserManagement.GetUserByPlayerIndex(player);
+     if (!user) {
+         Log("input: the keyboard's player %d has no user: it cannot join", player);
+-- 
+2.43.0
+
