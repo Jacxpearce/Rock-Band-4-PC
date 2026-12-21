@@ -4,10 +4,12 @@
 #include "Common.hlsl"
 #include "MaterialParams.hlsl"
 
-cbuffer Debug : register(b6)
+cbuffer Debug : register(b7)
 {
-   float4 gDebugModes;
-   float4 gDebugColor;
+   float2 gDebugModes : packoffset(c0);
+   float4 gDebugColor : packoffset(c1);
+   float2 gBatchInfo : packoffset(c2);
+   float gPreviewNodeIndex : packoffset(c3.x);
 };
 
 struct DebugVertexParams

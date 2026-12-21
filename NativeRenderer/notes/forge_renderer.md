@@ -70,5 +70,58 @@ So the GCN translation for materials goes away without hand-writing 484 shaders,
 ## Steps
 
 - **M1. Compile check: done (2026-12-21).** `NativeRenderer/shaders`: our 20 headers in `include/`, and the tools to take the sources out of the player's archives and compile them with glslang. All 484 materials compile in every shading mode they support (6,694 vertex and pixel programs; the debug-only modes are left out). One change is made to a source before compiling: its local `TiledLightingBuffers` (a struct of buffers, which SPIR-V cannot hold) is dropped, and the lighting reads the material's own buffer globals. The headers' layouts and lighting are still provisional (`shortcut:` in the code) until M2 and M3.
-- **M2. Map shaders to materials.** Parse `.sgraph_ps4ps4` for its compiled shaders and resource tables (questions 1 and 2).
-- **M3. One material.** Fill in the headers one material needs (the guitar pick, say) and swap its shaders at run time behind a switch in `rb4_options.toml`, with a dump diff against the translated path.
+- **M2. Map shaders to materials: done (2026-12-21).** See below.
+
+## M2: the game's compiled shaders, mapped (2026-12-21)
+
+`shaders/tools/inspect_materials.py` reads every compiled material (`*.sgraph_ps4ps4`) and writes a JSON map of its PS4 programs. On the player's archives: 484 materials, 30,676 permutations, 4,330 distinct programs.
+
+**The container.** Each permutation is a full PS4 shader file ("Shdr" header, GCN code, "OrbShdr" footer, reflection), after a small record:
+
+- a key, `(mode << 4) | (render target slices << 1) | variant`, shared by a permutation's vertex and pixel programs;
+- a skinning flag (vertex programs come static and skinned, each listed twice);
+- the stage (0 vertex, 1 pixel, 3 geometry);
+- the program's hash: the `shader_hash` of its footer, which is the runtime's `pgm_hash`.
+
+Forge's shading mode numbers, worked out from each material's source order with no conflict across all 484: 0 Standard, 1 StandardFog, 2 StandardVScat, 3 DepthOnly, 4 SolidColor, 5 DeferredNormalsAndZFill, 6 DeferredUnlit, 7 DeferredUnlitAndZFill, 8 DeferredLit, 9 DeferredLitAndZFill, 10 DeferredLitEmissive, 11 DeferredLitEmissiveAndZFill, 12 DeferredDecalTransparent, 13 FwdLitOpaque, 14 SceneMask, 15 ImpostorMaps, 16 FastCheap, 17 Wireframe, 18 DebugMisc. A material without alpha cut has no depth-only pixel program.
+
+The variant bit only changes pixel programs that call `TransformBT709ToTargetColorspace` (the output colour space). Six render target slices (the geometry program path) are for cube maps and shadow cascades.
+
+**What the game used.** The runtime's shader cache on the player's PC holds 284 program hashes. 283 of them are in these files: 232 material programs, the rest built-in shaders. All are variant 0 with one render target slice, so only those permutations are needed.
+
+**Where resources come from.** The PS4 header's input usage slots give each resource's API slot and its user SGPRs. For example, a vertex program has the fetch shader at s0–1, the vertex buffer table at s2–3, Camera (b2) at s4–7 and ClipPlanes (b3) at s8–11. A pixel program has t0 at s0–7 and s0 at s8–11. These add up to the user SGPR count in the program's RSRC2 register. The vertex inputs give each attribute's semantic and VGPR.
+
+**The reflection** gives every constant buffer's slot, size and members (offset, size, array count), every texture, buffer and sampler with its API slot, and the inputs and outputs:
+
+| Slot | Buffer | Bytes | Members |
+|---|---|---|---|
+| b0 | Scene | 360 | gTime, gSmoothnessDecay, gSGraphTransInfos[4] (3x4), gSceneGlobalFloats[1], gSceneGlobalColors[4], gTiledLightingParams, gFogParams, gVolumetricParams0/1 |
+| b1 | RenderTarget | 8 | gTargetDimensions |
+| b2 | Camera | 1056 | gCameraNearFarParams, gCameraMiscParams, gCameraViewExtents[4], gCameraRTSlicedData[60] |
+| b3 | ClipPlanes | 64 | gClipPlanes[4] |
+| b4 | Skeleton | 12288 | gSkeletonBoneXfms[256] (3x4) |
+| b5 | MiscDrawState | 32 | gEnvironIndex, gSolidColor |
+| b6 | OcclusionQuery | 8 | gOcclusionQueryCoverageParams |
+| b7 | Debug | 52 | gDebugModes, gDebugColor, gBatchInfo, gPreviewNodeIndex |
+| b8 | Material | per material | from its source |
+
+- **Camera slices.** Each holds 10 float4 rows. The GCN code of the vertex programs reads them in this order: view-projection (4), the camera's transform (3), its inverse (3). Matrices are stored by rows with the translation in `.w`, so the transforms are column-vector style.
+- **Vertex attributes.** 0 position, 1 normal, 2 tangent, 3 bitangent, 4 color, 5 uv01, 6 bone weights, 7 bone indices. Per instance: 8–10 the world transform, 11–13 its inverse transpose, 14 billboard type, 15–16 extra data. Every object's transform comes as instance data, not a constant.
+- **Light records.** Point 208 bytes, spot 352, directional 112, probe 96, id range 32, each with all its fields.
+
+**Checks.**
+- Every texture, buffer and sampler's PS4 API slot equals the `register()` slot in the material's source: 44,286 of 44,286. So the runtime can bind our SPIR-V from the game's own descriptors by slot.
+- The headers now use the real slots and layouts. glslang's reflection of our SPIR-V gives the same offsets (Camera 1056 bytes with the slices at 96, bone stride 48).
+- All 484 materials compile in every mode, static and skinned: 10,041 programs.
+
+**Left for M3** (marked `shortcut:` in the headers):
+- billboarding;
+- which of `gCameraViewExtents[4]` holds the extents;
+- the lighting, fog, scattering and G-buffer packing math;
+- a check of the matrix convention against a frame dump.
+
+## M3: one material in the game
+
+1. At setup, compile the materials and keep `materials.json` with the SPIR-V.
+2. In the runtime's pipeline cache, a program whose `pgm_hash` is in the map uses our SPIR-V for its material, mode, skinning and stage instead of translating its GCN code. It binds by API slot, reading each descriptor from the user SGPRs the map gives.
+3. Start with one material (the guitar pick) behind a switch in `rb4_options.toml`, and diff a frame dump against the translated path.

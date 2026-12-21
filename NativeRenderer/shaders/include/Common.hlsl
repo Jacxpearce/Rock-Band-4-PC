@@ -97,30 +97,35 @@
 static const float kPi = 3.14159265f;
 static const float kTwoPi = 6.28318531f;
 
-// Scene-wide constants. shortcut: register slots and layout provisional until M2 reads them from the
-// compiled shaders' resource tables.
+// The engine's constant buffers, with the slots and offsets of the game's compiled shaders (inspect_materials.py
+// reads them from their reflection). Matrices are stored by rows, each a float4 (translation in .w).
 cbuffer Scene : register(b0)
 {
-   float4 gTime;
-   float4 gFogParams;
-   float4 gVolumetricParams0;
-   float4 gVolumetricParams1;
-   float4 gTiledLightingParams;
-   float gSmoothnessDecay;
-   float gEnvironIndex;
+   float4 gTime : packoffset(c0);
+   float gSmoothnessDecay : packoffset(c1.x);
+   row_major float3x4 gSGraphTransInfos[4] : packoffset(c2);
+   float4 gSceneGlobalFloats[1] : packoffset(c14);
+   float4 gSceneGlobalColors[4] : packoffset(c15);
+   float3 gTiledLightingParams : packoffset(c19);
+   float3 gFogParams : packoffset(c20);
+   float3 gVolumetricParams0 : packoffset(c21);
+   float2 gVolumetricParams1 : packoffset(c22);
 };
 
-cbuffer RenderTarget : register(b4)
+cbuffer RenderTarget : register(b1)
 {
-   float4 gTargetDimensions;
+   float2 gTargetDimensions : packoffset(c0);
 };
 
 cbuffer MiscDrawState : register(b5)
 {
-   float4 gSolidColor;
-   float4 gBatchInfo;
-   float4 gOcclusionQueryCoverageParams;
-   float3x4 gSGraphTransInfos[4];
+   float gEnvironIndex : packoffset(c0.x);
+   float4 gSolidColor : packoffset(c1);
+};
+
+cbuffer OcclusionQuery : register(b6)
+{
+   float2 gOcclusionQueryCoverageParams : packoffset(c0);
 };
 
 // Values.
@@ -173,7 +178,7 @@ bool NearlyEqual(float a, float b, float epsilon) { return abs(a - b) <= epsilon
 bool WithinRange(float v, float2 range) { return v >= range.x && v <= range.y; }
 float3 Reject(float3 v, float3 axis) { return v - axis * dot(v, axis); }
 
-// Transforms: float3x4 is a 3x4 affine transform (rotation, then translation in the last column).
+// Transforms: column vectors (translation in the rows' .w), as the game's matrices are stored.
 float4 Transform(float3 p, float4x4 m) { return mul(m, float4(p, 1.0f)); }
 float3 Transform(float3 p, float3x4 m) { return mul(m, float4(p, 1.0f)); }
 float3 Transform(float3 v, float3x3 m) { return mul(m, v); }

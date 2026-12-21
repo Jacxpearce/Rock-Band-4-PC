@@ -2,7 +2,10 @@
 """Copies the game's generated material shaders (*.sgraph_ps4ps4.hlsl) out of the player's archives, for
 compile_materials.py. Nothing extracted is part of RB4Recomp: it stays on the player's PC.
 
-  extract_materials.py <the game's assets folder, with main_ps4.hdr> <out folder>"""
+  extract_materials.py <the game's assets folder, with main_ps4.hdr> <out folder> [suffixes, comma-separated]
+
+By default the generated sources (.sgraph_ps4ps4.hlsl); M2's tools also take the compiled materials
+(.sgraph_ps4ps4) and the built-in shaders (.hlsl_ps4ps4)."""
 import os, struct, sys
 
 def rnd(k):
@@ -29,6 +32,7 @@ class Reader:
 
 def main():
     assets, out = sys.argv[1], sys.argv[2]
+    suffixes = tuple(sys.argv[3].split(',')) if len(sys.argv) > 3 else ('.sgraph_ps4ps4.hlsl',)
     raw = open(os.path.join(assets, 'main_ps4.hdr'), 'rb').read()
     hdr = decrypt(raw)
     if struct.unpack('<i', hdr[:4])[0] == -11: hdr = decrypt(raw, 0xFF)
@@ -39,7 +43,7 @@ def main():
     arks = [(os.path.basename(n), s) for n, s in zip(names, sizes)]
     wanted = {}
     for offset, path, _, size in entries:  # a later entry (the update's) replaces an earlier one
-        if path.endswith('.sgraph_ps4ps4.hlsl'): wanted[path] = (offset, size)
+        if path.endswith(suffixes): wanted[path] = (offset, size)
     for path, (offset, size) in wanted.items():
         for name, ark_size in arks:
             if offset < ark_size: break
@@ -50,7 +54,7 @@ def main():
         target = os.path.join(out, path)
         os.makedirs(os.path.dirname(target), exist_ok=True)
         open(target, 'wb').write(data)
-    print(f'{len(wanted)} material shaders in {out}')
+    print(f'{len(wanted)} files in {out}')
 
 if __name__ == '__main__':
     main()

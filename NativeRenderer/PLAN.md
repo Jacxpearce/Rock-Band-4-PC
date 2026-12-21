@@ -80,7 +80,7 @@ This is the same pattern the HD remaster community uses on other consoles. It al
 
 **Phase 4: lighting and composite** (pass 004, dispatch 014).
 
-**Phase 5: geometry passes** (pre-pass, G-buffer, transparents, highway). These use the material shaders. Instead of a native equivalent per shader, each material's own generated HLSL (in the player's archives) is compiled at setup with DXC against our own versions of Forge's 20 shader headers; see `notes/forge_renderer.md`, steps M1 to M3 (M1, every material compiling against our headers, is done: `shaders/`). Each is checked by diffing.
+**Phase 5: geometry passes** (pre-pass, G-buffer, transparents, highway). These use the material shaders. Instead of a native equivalent per shader, each material's own generated HLSL (in the player's archives) is compiled at setup with DXC against our own versions of Forge's 20 shader headers; see `notes/forge_renderer.md`, steps M1 to M3 (M1, every material compiling against our headers, and M2, the game's compiled shaders mapped to materials, modes and resource slots, are done: `shaders/`). Each is checked by diffing.
 
 **Phase 6: drop translation for known passes.** Unknown shaders still go through translation, so mods and DLC keep working.
 

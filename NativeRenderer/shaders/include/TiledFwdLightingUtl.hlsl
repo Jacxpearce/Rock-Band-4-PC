@@ -8,46 +8,121 @@
 #include "MaterialParams.hlsl"
 #include "LightingModelStandard.hlsl"
 
+// The light records (the structured buffers' elements), as the compiled shaders' reflection lays them out.
 struct Uint2As32
 {
-   uint value;
+   uint data;
 };
 
 struct CSLightIdRange
 {
-   uint first;
-   uint count;
+   uint numLights[4];
+   uint numProbes;
+   uint startIndex;
+   float2 _pad1;
+};
+
+struct CSPlane
+{
+   float a;
+   float b;
+   float c;
+   float d;
+};
+
+struct CSSphere
+{
+   float3 center;
+   float radius;
 };
 
 struct CSLightPoint
 {
-   float4 camspacePosRadius;
-   float4 color;
+   float3 color;
+   int isVolumetric;
+   float3 falloffParams;
+   int illumType;
+   float2 lightWrapParams;
+   int cookieIndex;
+   int shadowMapIndex;
+   float3 posCamSpace;
+   uint environBits;
+   row_major float3x4 camToLightXfm;
+   row_major float3x4 worldToLightXfm;
+   CSPlane clipPlaneCamSpace;
+   float bulbRadius;
+   float _pad1;
+   float _pad2;
+   float _pad3;
+   CSSphere worldSphere;
 };
 
 struct CSLightSpot
 {
-   float4 camspacePosRadius;
-   float4 camspaceDirCosAngle;
-   float4 color;
+   float3 color;
+   int isVolumetric;
+   float3 angleFalloffParams;
+   int illumType;
+   float3 posCamSpace;
+   uint environBits;
+   float2 lightWrapParams;
+   float2 sphereDepthRange;
+   float4 distanceFalloffParams;
+   row_major float3x4 camToLightXfm;
+   row_major float3x4 worldToLightXfm;
+   CSPlane clipPlaneCamSpace;
+   float4 cookieParams;
+   int cookieIndex;
+   int shadowDepthMapIndex;
+   int shadowMapIndex;
+   int shadowCastContext;
+   float4 shadowParams;
+   float4 shadowNearFarParams;
+   float bulbRadius;
+   float _pad1;
+   float _pad2;
+   float _pad3;
+   CSSphere worldSphere;
+   float3 worldConeAxis;
+   float _pad4;
+   float3 worldConeTopCenter;
+   float worldConeTopRadius;
+   float3 worldConeBotCenter;
+   float worldConeBotRadius;
+   CSSphere worldRoundedConeSphere;
 };
 
 struct CSLightDirectional
 {
-   float4 camspaceDir;
-   float4 color;
+   float3 color;
+   int isVolumetric;
+   float3 directionCamSpace;
+   int illumType;
+   float2 lightWrapParams;
+   uint environBits;
+   float _pad1;
+   float2 cookieScale;
+   int cookieIndex;
+   float _pad2;
+   row_major float3x4 camToLightXfm;
 };
 
 struct CSLightProbe
 {
-   float4 camspacePosRadius;
-   float4 params;
+   uint indexA;
+   uint indexB;
+   float blendAmount;
+   float _pad1;
+   float3 falloffParams;
+   float _pad2;
+   row_major float3x4 camToLightXfm;
+   CSSphere worldSphere;
 };
 
 struct TiledFwdLightingParams
 {
    float2 screenUV;
-   float4 targetDimensions;
+   float2 targetDimensions;
    uint tileSize;
    uint numTileDepthSlices;
    uint2 tileCounts;
@@ -84,7 +159,7 @@ float3 CalcTiledFwdLightingFromBuffers(TiledFwdLightingParams p, MaterialParams 
    for (uint i = 0; i < p.numDirectionalLights; ++i)
    {
       CSLightDirectional light = directionalLights[i];
-      radiance += CalcStandardLighting(m, n, v, -light.camspaceDir.xyz) * light.color.rgb;
+      radiance += CalcStandardLighting(m, n, v, -light.directionCamSpace) * light.color;
    }
    float ao = ambientOcclusion.SampleLevel(ambientOcclusionSampler, p.screenUV, 0.0f).r;
    radiance += m.color * ao * 0.03f + m.emissive;

@@ -4,7 +4,7 @@
 #define RB4_OCCLUSION_QUERY_UTL_HLSL
 #include "Common.hlsl"
 
-float CalcOcclusionQueryCoverage(float4 params, StructuredBuffer<uint> coverage)
+float CalcOcclusionQueryCoverage(float2 params, StructuredBuffer<uint> coverage)
 {
    return saturate((float)coverage[(uint)params.x] / max(params.y, 1.0f));
 }

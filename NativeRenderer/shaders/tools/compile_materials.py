@@ -28,10 +28,11 @@ def prepare(text):
                   '', text, flags=re.M)
 
 def compile_one(glslang, src, mode, stage, out):
-    entry, kind = ('vshader', 'vert') if stage == 'vs' else ('pshader', 'frag')
-    program = 1 if stage == 'vs' else 2
+    entry, kind = ('pshader', 'frag') if stage == 'ps' else ('vshader', 'vert')
+    program = 2 if stage == 'ps' else 1
     cmd = [glslang, '-D', '-V', '-S', kind, '-e', entry, '--target-env', 'vulkan1.1', '--hlsl-dx-position-w',
-           f'-DHX_PROGRAM_TYPE={program}', f'-DHX_SHADING_MODE={MODES[mode]}', '-I' + SHADERS, '-o', out, src]
+           f'-DHX_PROGRAM_TYPE={program}', f'-DHX_SHADING_MODE={MODES[mode]}',
+           f'-DRB4_VS_SKINNED={1 if stage == "vs_skinned" else 0}', '-I' + SHADERS, '-o', out, src]
     r = subprocess.run(cmd, capture_output=True, text=True)
     if r.returncode == 0: return True, ''
     text = (r.stdout + r.stderr).strip()
@@ -58,7 +59,7 @@ def main():
     jobs = []
     for f in files:
         for mode in supported_modes(open(f, encoding='latin1').read()):
-            for stage in ('vs', 'ps'):
+            for stage in ('vs', 'vs_skinned', 'ps'):  # the game compiles static and skinned vertex programs
                 name = os.path.relpath(f, o.sources).replace(os.sep, '__')
                 spv = os.path.join(o.out, f'{name}.{mode[16:].lower()}.{stage}.spv') if o.keep else os.devnull
                 jobs.append((f, mode, stage, spv))

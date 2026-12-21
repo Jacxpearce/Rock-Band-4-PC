@@ -9,7 +9,10 @@ RB4Recomp's own shader code for the native renderer. Nothing here comes from the
 - `tools/extract_materials.py`: copies the generated material shaders (`*.sgraph_ps4ps4.hlsl`) out of the
   player's own archives. They stay on the player's PC.
 - `tools/compile_materials.py`: compiles each material to SPIR-V with glslang, against `include/`, in every
-  shading mode the material supports (vertex and pixel programs), and reports what fails.
+  shading mode the material supports (static and skinned vertex programs, pixel programs), and reports what fails.
+- `tools/inspect_materials.py`: reads the game's compiled materials (`*.sgraph_ps4ps4`) and writes, for every PS4
+  program, its hash (the runtime's), material, shading mode, skinning and stage, where its resources come from (user
+  SGPRs) and its reflection (constant buffers and their layouts, textures, samplers, inputs, outputs), as JSON.
 
 ## Checking that every material compiles
 
@@ -20,4 +23,11 @@ python NativeRenderer\shaders\tools\extract_materials.py "<RB4PC>\assets" _resea
 python NativeRenderer\shaders\tools\compile_materials.py _build\build\externals\glslang\StandAlone\glslang.exe _research\renderer\materials _research\renderer\spirv
 ```
 
-Result on 2026-12-21: 484 materials, 6,694 programs, all compiled.
+To map the game's programs (take the compiled materials out too, with `.sgraph_ps4ps4,.sgraph_ps4ps4.hlsl` as
+extract_materials.py's third argument):
+
+```
+python NativeRenderer\shaders\tools\inspect_materials.py _research\renderer\materials _research\renderer\materials.json
+```
+
+Result on 2026-12-21: 484 materials, 10,041 programs, all compiled; 4,330 distinct PS4 programs mapped.
