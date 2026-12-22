@@ -9,6 +9,10 @@
 #include <windows.h>
 #include <mmsystem.h>
 #pragma comment(lib, "winmm.lib")
+#else
+#include <alsa/asoundlib.h>  // its types; libasound.so.2 itself is opened when the rows first show
+#include <dlfcn.h>
+#include <poll.h>
 #endif
 
 #include <algorithm>
@@ -133,16 +137,182 @@ void Run() {
     s.wake.wait_for(lock, std::chrono::seconds(1), [&] { return s.listen != listen || s.device != device; });
   }
 }
+#else
+// Linux: ALSA's sequencer, as the game's RtMidi reads the kit there. Its inputs are named as RtMidi names them
+// ("client:port"), without the numbers it adds, which change when a kit is plugged in again: the game opens those
+// whose name contains the device chosen here. libasound.so.2 is opened at run time, so the launcher starts without it.
+struct Alsa {
+#define RB4_ALSA(name) decltype(&::name) name = nullptr;
+#define RB4_ALSA_FUNCTIONS(X)                                                                                         \
+  X(snd_seq_open) X(snd_seq_close) X(snd_seq_set_client_name) X(snd_seq_client_id) X(snd_seq_create_simple_port)     \
+  X(snd_seq_connect_from) X(snd_seq_disconnect_from) X(snd_seq_nonblock) X(snd_seq_event_input)                    \
+  X(snd_seq_poll_descriptors_count) X(snd_seq_poll_descriptors) X(snd_seq_client_info_malloc)                       \
+  X(snd_seq_client_info_free) X(snd_seq_client_info_set_client) X(snd_seq_client_info_get_client)                  \
+  X(snd_seq_client_info_get_name) X(snd_seq_query_next_client) X(snd_seq_port_info_malloc) X(snd_seq_port_info_free) \
+  X(snd_seq_port_info_set_client) X(snd_seq_port_info_set_port) X(snd_seq_port_info_get_port)                       \
+  X(snd_seq_port_info_get_name) X(snd_seq_port_info_get_type) X(snd_seq_port_info_get_capability)                  \
+  X(snd_seq_query_next_port)
+  RB4_ALSA_FUNCTIONS(RB4_ALSA)
+#undef RB4_ALSA
+  bool loaded = false;
+
+  bool Load() {
+    void* library = dlopen("libasound.so.2", RTLD_NOW | RTLD_LOCAL);
+    if (!library) return false;
+    bool all = true;
+#define RB4_ALSA(name) all = all && (name = reinterpret_cast<decltype(name)>(dlsym(library, #name))) != nullptr;
+    RB4_ALSA_FUNCTIONS(RB4_ALSA)
+#undef RB4_ALSA
+    return loaded = all;
+  }
+};
+#undef RB4_ALSA_FUNCTIONS
+
+struct Source {
+  std::string name;
+  int client = 0;
+  int port = 0;
+};
+
+// The inputs RtMidi lists (MidiInAlsa's portInfo): readable, subscribable MIDI ports of the clients but the system's,
+// here also without the launcher's own.
+std::vector<Source> ReadSources(Alsa& alsa, snd_seq_t* seq) {
+  std::vector<Source> sources;
+  snd_seq_client_info_t* client = nullptr;
+  snd_seq_port_info_t* port = nullptr;
+  alsa.snd_seq_client_info_malloc(&client);
+  alsa.snd_seq_port_info_malloc(&port);
+  const int self = alsa.snd_seq_client_id(seq);
+  alsa.snd_seq_client_info_set_client(client, -1);
+  while (alsa.snd_seq_query_next_client(seq, client) >= 0) {
+    const int number = alsa.snd_seq_client_info_get_client(client);
+    if (number == 0 || number == self) continue;
+    alsa.snd_seq_port_info_set_client(port, number);
+    alsa.snd_seq_port_info_set_port(port, -1);
+    while (alsa.snd_seq_query_next_port(seq, port) >= 0) {
+      const unsigned type = alsa.snd_seq_port_info_get_type(port);
+      if ((type & (SND_SEQ_PORT_TYPE_MIDI_GENERIC | SND_SEQ_PORT_TYPE_SYNTH | SND_SEQ_PORT_TYPE_APPLICATION)) == 0) {
+        continue;
+      }
+      const unsigned caps = alsa.snd_seq_port_info_get_capability(port);
+      constexpr unsigned kWanted = SND_SEQ_PORT_CAP_READ | SND_SEQ_PORT_CAP_SUBS_READ;
+      if ((caps & kWanted) != kWanted || (caps & SND_SEQ_PORT_CAP_NO_EXPORT) != 0) continue;
+      sources.push_back({std::string(alsa.snd_seq_client_info_get_name(client)) + ":" +
+                             alsa.snd_seq_port_info_get_name(port),
+                         number, alsa.snd_seq_port_info_get_port(port)});
+    }
+  }
+  alsa.snd_seq_port_info_free(port);
+  alsa.snd_seq_client_info_free(client);
+  return sources;
+}
+
+void OnNote(int note, int velocity) {
+  if (velocity == 0) return;  // a note off
+  uint64_t was = g_hit.load();
+  while (!g_hit.compare_exchange_weak(was, (((was >> 16) + 1) << 16) | (uint64_t(note & 0x7F) << 8) |
+                                                uint64_t(velocity & 0x7F))) {
+  }
+}
+
+void Run() {
+  State& s = S();
+  Alsa alsa;
+  snd_seq_t* seq = nullptr;
+  int own_port = -1;
+  if (alsa.Load() && alsa.snd_seq_open(&seq, "default", SND_SEQ_OPEN_INPUT, 0) == 0) {
+    alsa.snd_seq_set_client_name(seq, "Rock Band 4 Launcher");
+    alsa.snd_seq_nonblock(seq, 1);
+    own_port = alsa.snd_seq_create_simple_port(seq, "MIDI drums test",
+                                               SND_SEQ_PORT_CAP_WRITE | SND_SEQ_PORT_CAP_SUBS_WRITE,
+                                               SND_SEQ_PORT_TYPE_MIDI_GENERIC | SND_SEQ_PORT_TYPE_APPLICATION);
+  }
+  if (!seq || own_port < 0) {
+    // No ALSA sequencer (no libasound.so.2, or no snd-seq module): no inputs, as a PC without a MIDI device.
+    std::scoped_lock lock{s.mutex};
+    s.read = true;
+    return;
+  }
+  std::vector<Source> sources;
+  std::vector<Source> connected;
+  std::string opened_device;
+  bool open = false;
+  bool blocked = false;
+  auto close = [&] {
+    for (const Source& source : connected) alsa.snd_seq_disconnect_from(seq, own_port, source.client, source.port);
+    connected.clear();
+    open = false;
+    blocked = false;
+  };
+  std::vector<pollfd> fds(size_t(std::max(1, alsa.snd_seq_poll_descriptors_count(seq, POLLIN))));
+  fds.resize(size_t(alsa.snd_seq_poll_descriptors(seq, fds.data(), unsigned(fds.size()), POLLIN)));
+  Clock::time_point last_read{};
+  bool was_listening = false;
+  std::string was_device;
+  for (;;) {
+    bool listen;
+    std::string device;
+    bool names;
+    {
+      std::scoped_lock lock{s.mutex};
+      listen = s.listen;
+      device = s.device;
+      names = listen || Clock::now() - s.asked < std::chrono::seconds(2);
+    }
+    // The names once a second while asked for, as on Windows, and at once when the rows come or their device changes.
+    const bool read_now = names && (Clock::now() - last_read >= std::chrono::seconds(1) || listen != was_listening ||
+                                    device != was_device);
+    was_listening = listen;
+    was_device = device;
+    std::vector<std::string> inputs;
+    if (read_now) {
+      last_read = Clock::now();
+      std::vector<Source> now = ReadSources(alsa, seq);
+      const bool changed = now.size() != sources.size() ||
+                           !std::equal(now.begin(), now.end(), sources.begin(), [](const Source& a, const Source& b) {
+                             return a.name == b.name && a.client == b.client && a.port == b.port;
+                           });
+      sources = std::move(now);
+      if (open && changed) close();
+      for (const Source& source : sources) inputs.push_back(source.name);
+    }
+    if (open && (!listen || device != opened_device || blocked)) close();
+    if (listen && !open && read_now) {
+      open = true;
+      opened_device = device;
+      for (const Source& source : sources) {
+        if (!device.empty() && source.name.find(device) == std::string::npos) continue;
+        if (alsa.snd_seq_connect_from(seq, own_port, source.client, source.port) < 0) {
+          blocked = true;  // tried again the next time round
+          continue;
+        }
+        connected.push_back(source);
+      }
+    }
+    if (read_now) {
+      std::scoped_lock lock{s.mutex};
+      s.inputs = std::move(inputs);
+      s.read = true;
+      s.blocked = blocked;
+    }
+    // The hits as they come, up to a tenth of a second at a time.
+    if (!fds.empty() && poll(fds.data(), nfds_t(fds.size()), 100) > 0) {
+      snd_seq_event_t* event = nullptr;
+      while (alsa.snd_seq_event_input(seq, &event) >= 0 && event) {
+        if (event->type == SND_SEQ_EVENT_NOTEON) OnNote(event->data.note.note, event->data.note.velocity);
+        event = nullptr;
+      }
+    } else if (fds.empty()) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+  }
+}
 #endif
 
 void Start(State& s) {
   if (s.started) return;
   s.started = true;
-#ifdef _WIN32
   std::thread(Run).detach();
-#else
-  s.read = true;
-#endif
 }
 
 }  // namespace
