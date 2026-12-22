@@ -7,8 +7,8 @@
 # Needs: git, cmake, ninja, clang/clang++, and the development packages of X11, Wayland, ALSA,
 # PulseAudio and udev (Ubuntu: libx11-dev libxrandr-dev libxcursor-dev libxi-dev libxext-dev
 # libwayland-dev libxkbcommon-dev libasound2-dev libpulse-dev libudev-dev).
-# Output: build-linux/RB4 and build-linux/"Rock Band 4 Launcher", with glyphs/ and fonts/ beside
-# them. Log: build-linux.log.
+# Output: build-linux/RB4 and build-linux/"Rock Band 4 Launcher", with fonts/ and native_shaders/
+# beside them. Log: build-linux.log.
 #
 # No part of Rock Band 4 is built into anything here.
 
@@ -65,9 +65,9 @@ run cmake --build "$root/launcher/launcher_build_linux" --parallel --target rb4_
 launcher="$root/launcher/launcher_build_linux/Rock Band 4 Launcher"
 [ -x "$launcher" ] || { say "the launcher was not produced (see build-linux.log)"; exit 1; }
 cp -f "$launcher" "$build/"
-# Its button glyphs (CC0) and fonts (SIL OFL), which RB4's quit prompt also uses, as build_all.ps1.
-mkdir -p "$build/glyphs" "$build/fonts"
-cp -rf "$root/launcher/glyphs/." "$build/glyphs/"
+# Its button glyphs and fonts are inside it; RB4's quit prompt reads the fonts (SIL OFL) from
+# fonts/ beside it, since Linux has no gxnova.dll to read them from.
+mkdir -p "$build/fonts"
 fonts="$root/launcher/recomp_launcher/fonts"
 cp -f "$fonts"/Oswald-SemiBold.ttf "$fonts"/SourceSans3-Regular.ttf "$fonts"/SourceSans3-SemiBold.ttf \
     "$fonts"/OFL-*.txt "$build/fonts/"

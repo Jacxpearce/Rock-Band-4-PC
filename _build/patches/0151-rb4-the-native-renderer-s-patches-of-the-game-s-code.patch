@@ -1,8 +1,8 @@
-From bae3c8534b3b6dff22a560c43a8a63945ce24083 Mon Sep 17 00:00:00 2001
+From 38cb9bba4175b18414043d1f5f32b082c3f01cb1 Mon Sep 17 00:00:00 2001
 From: RB4Recomp <rb4@local>
 Date: Tue, 22 Dec 2026 22:14:23 +0000
-Subject: [PATCH] rb4: the native renderer's patches of the game's code on
- Linux
+Subject: [PATCH 151/151] rb4: the native renderer's patches of the game's code
+ on Linux
 
 The game's code is read and execute on Linux too (runtime.cpp): its backend functions and the
 quality patches make it writable around the writes, as VirtualProtect does on Windows. The

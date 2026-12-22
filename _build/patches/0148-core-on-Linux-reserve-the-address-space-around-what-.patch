@@ -1,7 +1,7 @@
-From e19af6aa3a46b56974a555ef8caf7b867600f501 Mon Sep 17 00:00:00 2001
+From fdaace09b56bc3924a8089db9ad27f5739598c8a Mon Sep 17 00:00:00 2001
 From: RB4Recomp <rb4@local>
 Date: Tue, 22 Dec 2026 21:00:33 +0000
-Subject: [PATCH 147/149] core: on Linux, reserve the address space around what
+Subject: [PATCH 148/151] core: on Linux, reserve the address space around what
  is already mapped (the game image, the code near it)
 
 Linux reserved the whole range with one MAP_FIXED mapping, over RB4Native's game image and the code it places near it (mapped before the address space is made). Only the gaps are reserved now, and the mappings kept are left out of the usable regions, as on Windows where they were never reserved.
