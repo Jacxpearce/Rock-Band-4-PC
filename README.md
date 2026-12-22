@@ -39,11 +39,11 @@ game, add-ons, saves and settings. Turn on beta versions there to get pre-releas
 
 **What you need:**
 
-- Windows 10 or 11, 64-bit, linux via proton
+- Windows 10 or 11
 - A GTX 1660 Super / Radeon RX 5600 XT or better
 - An x86-64 CPU with at least 4 cores
 - About 24 GB of free space
-- 16 GB of RAM recommended, render resolutions above 1080p need more
+- 16 GB of RAM
 
 ## What you get
 
@@ -53,8 +53,8 @@ game, add-ons, saves and settings. Turn on beta versions there to get pre-releas
 - **Ultrawide and 16:10:** on 21:9 or 32:9 the game draws wider, on 16:10 taller. No stretching, no bars, and the
   main menu's 16:9 dark fade is gone.
 - **Frame rate** from 60 to 240 FPS. Song timing follows the audio, so higher rates only look smoother.
-- **AMD FSR 1**, **sharpening**, **brightness**, **texture filtering** and **anisotropic filtering** up to 16×.
-- Compiled shaders are saved between runs, so new shader stutters occur once.
+- **New Graphics settings!** Detail Level, Shadows, Ambient Occlusion, Fog and Light Beams, Bloom, Depth of Field, Anti-aliasing, Texture Sharpness, and HDR (Experimental)
+- Ray Tracing is coming!
 
 **It plays your way**
 
@@ -96,8 +96,8 @@ game, add-ons, saves and settings. Turn on beta versions there to get pre-releas
 
 **Qol Features on PC**
 
-- **Graphics settings:** (Settings → Graphics) shadows, ambient occlusion, fog and light beams, bloom, depth of field, antialiasing,
-  texture sharpness and HDR. RB4.exe's own renderer draws the game; the PS4's emulated graphics are there if you need them.
+- **Graphics settings:** (Settings → Graphics) shadows, ambient occlusion, fog and light beams, bloom, depth of field, anti-aliasing,
+  texture sharpness and HDR. RB4.exe's own renderer draws the game; the PS4's emulated graphics are still included as a fallback option.
 - **Trophies:** unlock in game, and show on the launcher's Trophies tab.
 - **Discord status:** your profile shows *Playing Rock Band 4* with the song and artist.
 - **Your name in the game:** the launcher's profile name is player 1's.
@@ -148,9 +148,8 @@ from that session. They're all in `logs\` next to the game: `RB4Native.log` (the
   fork (GPL-2.0-or-later): the renderer and PS4 libraries
 - The [Bloodborne PC port](https://github.com/Supermedo/bloodborne_pc) (GPL-2.0-or-later): several graphics fixes
 - The players who sent builds and logs, including ultrawide support and the quad permute fix (shreddingvegeta)
-- [GXNova Launcher](https://github.com/ElGuslml/RecompLauncher) by Gustavo Garcia (MIT)
-- [LibForge](https://github.com/maxton/LibForge) and its [fork](https://github.com/Jacxpearce/LibForge) (LGPL 2.1):
-  ForgeTool, for song conversion
+- [GXNova Launcher](https://github.com/ElGuslml/GXNovaLauncher)) by Gustavo Garcia (MIT)
+- [My LibForge Fork](https://github.com/Jacxpearce/LibForge) (LGPL 2.1): for song conversion
 - [Onyx](https://github.com/mtolly/onyx) by mtolly (GPL v3): Clone Hero songs into Rock Band 3 packages
 - [Xelu's Free Controller Prompts](https://thoseawesomeguys.com/prompts/) (CC0): button glyphs in the launcher
 - Dear ImGui, SDL, toml++ and stb; the Oswald and Source Sans 3 fonts (SIL Open Font License)
@@ -158,12 +157,6 @@ from that session. They're all in `logs\` next to the game: `RB4Native.log` (the
 - Harmonix, for Rock Band 4
 
 ##For developers
-
-**How it works.** The PS4 has an x86-64 CPU, so Rock Band 4's own code runs **directly on your CPU**, unchanged:
-there's no CPU emulation. `RB4.exe` loads the game's code and gives it what the PS4 would: threads, files,
-memory, saves, trophies, audio and controllers. Graphics, video and a few system libraries still come from shadPS4,
-which translates the PS4's GPU commands to Vulkan. Game files in `mods\` next to the game are read in place of the
-game's own (custom characters, the main menu fix).
 
 **Building.** You need Windows with **Visual Studio 2022 or later Build Tools** (C++, plus the **C++ Clang Compiler
 for Windows** component), CMake, Ninja and Git. Then run `_build\build_all.bat`. It:
@@ -189,8 +182,8 @@ when it has been built in `D:\LibForge-RE\LibForge` (its `build_forgetool.bat`),
 
 ##A note about AI
 
-This project was written with the help of Claude (Anthropic), working from the game's own behaviour, logs
-and players' reports. Every change is tested in game before release.
+This project was written with the help of Claude by Anthropic.
+
 [open an issue](https://github.com/Jacxpearce/Rock-Band-4-PC/issues).
 
 ##License
