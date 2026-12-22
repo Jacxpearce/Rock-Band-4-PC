@@ -1,0 +1,57 @@
+From 487a5d37d98fa52c6d66c7afb98eb29eb4b6443f Mon Sep 17 00:00:00 2001
+From: RB4Recomp <rb4@local>
+Date: Tue, 22 Dec 2026 21:21:13 +0000
+Subject: [PATCH 149/149] common: on Linux, the user folder beside the
+ executable, as on Windows
+
+user/ next to RB4, where the launcher reads the trophies and saves (not the working folder's); $XDG_DATA_HOME/RB4Recomp when it already has the player's data or the game's folder cannot be written.
+---
+ src/common/path_util.cpp | 29 ++++++++++++++++++++++++++++-
+ 1 file changed, 28 insertions(+), 1 deletion(-)
+
+diff --git a/src/common/path_util.cpp b/src/common/path_util.cpp
+index 5c07806a..21930925 100644
+--- a/src/common/path_util.cpp
++++ b/src/common/path_util.cpp
+@@ -111,10 +111,37 @@ static std::filesystem::path Rb4UserDir() {
+     }
+     return roaming;
+ }
++#elif defined(__linux__)
++// As on Windows: user/ beside the executable, where the launcher reads the trophies and saves;
++// $XDG_DATA_HOME/RB4Recomp (~/.local/share/RB4Recomp) when it already has the player's data, or
++// where the game's folder cannot be written.
++static std::filesystem::path Rb4UserDir() {
++    std::error_code ec;
++    const auto exe = std::filesystem::read_symlink("/proc/self/exe", ec);
++    const char* xdg_data_home = getenv("XDG_DATA_HOME");
++    const auto shared = xdg_data_home != nullptr && strlen(xdg_data_home) > 0
++                            ? std::filesystem::path(xdg_data_home) / "RB4Recomp"
++                            : std::filesystem::path(getenv("HOME")) / ".local" / "share" /
++                                  "RB4Recomp";
++    if (ec) {
++        return shared;
++    }
++    const auto portable = exe.parent_path() / PORTABLE_DIR;
++    if (std::filesystem::is_directory(portable, ec)) {
++        return portable;
++    }
++    if (std::filesystem::is_directory(shared / HOME_DIR, ec)) {
++        return shared;
++    }
++    if (std::filesystem::create_directory(portable, ec) && !ec) {
++        return portable;
++    }
++    return shared;
++}
+ #endif
+ 
+ static auto UserPaths = [] {
+-#ifdef _WIN32
++#if defined(_WIN32) || defined(__linux__)
+     auto user_dir = Rb4UserDir();
+     if (false) {
+ #else
+-- 
+2.53.0
+
