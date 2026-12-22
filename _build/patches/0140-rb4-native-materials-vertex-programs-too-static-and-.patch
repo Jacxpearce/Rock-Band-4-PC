@@ -1,0 +1,800 @@
+From bcc207eed232ebead469116ba4305c522bce4b1f Mon Sep 17 00:00:00 2001
+From: RB4Recomp <rb4@local>
+Date: Tue, 22 Dec 2026 01:13:07 -0500
+Subject: [PATCH 140/140] rb4: native materials: vertex programs too (static
+ and skinned, clip distances as the draw takes them, V# component order),
+ their positions exact between passes
+
+---
+ src/rb4/native_materials.cpp                  | 196 ++++++++++++------
+ src/rb4/native_materials.h                    |  28 ++-
+ src/rb4/native_materials_source.cpp           |  85 ++++++--
+ src/rb4/native_materials_source.h             |  26 ++-
+ src/shader_recompiler/specialization.h        |   2 +
+ .../renderer_vulkan/vk_pipeline_cache.cpp     |  24 ++-
+ .../renderer_vulkan/vk_pipeline_cache.h       |   1 +
+ .../vk_pipeline_serialization.cpp             |  12 +-
+ 8 files changed, 248 insertions(+), 126 deletions(-)
+
+diff --git a/src/rb4/native_materials.cpp b/src/rb4/native_materials.cpp
+index 319f7c32..543b07b1 100644
+--- a/src/rb4/native_materials.cpp
++++ b/src/rb4/native_materials.cpp
+@@ -21,6 +21,7 @@
+ #include "shader_recompiler/frontend/fetch_shader.h"
+ #include "shader_recompiler/info.h"
+ #include "shader_recompiler/runtime_info.h"
++#include "shader_recompiler/specialization.h"
+ #include "video_core/amdgpu/pixel_format.h"
+ 
+ namespace Rb4::NativeMaterials {
+@@ -38,8 +39,9 @@ struct Program {
+     std::string material;
+     std::vector<Slot> slots;
+     std::unordered_map<u32, u32> input_vgpr; // Forge's semantic (our input location) to its VGPR
+-    std::vector<u32> spv;
+-    std::vector<u32> spv_clip; // a pixel program reading the emulated clip distances (location 0)
++    // Its variants by CompileProgram's `clip`: a pixel program's plain one and the one reading the
++    // emulated clip distances (location 0); a vertex program's by where its clip distances go.
++    std::array<std::vector<u32>, 3> spv;
+     std::optional<SourceProgram> source; // compiled from the game's archives when first drawn
+ };
+ 
+@@ -52,7 +54,7 @@ std::filesystem::path g_game_folder; // RB4.exe's: assets\ and native_shaders\ (
+ std::string g_choice;
+ double g_compile_ms = 0.0; // time spent getting programs' SPIR-V (compiled or kept from a run before)
+ 
+-// The chosen materials' pixel programs, from the game's archives.
++// The chosen materials' programs, from the game's archives.
+ void Index() {
+     const std::vector<std::string> filters =
+         g_choice == "all" ? std::vector<std::string>{""} : std::vector<std::string>{"ps4/track/"};
+@@ -62,14 +64,17 @@ void Index() {
+         LOG_WARNING(Render_Vulkan, "native materials: off, {} is missing", headers.string());
+         return;
+     }
+-    for (auto& [hash, source] : IndexPixelPrograms(g_game_folder / "assets", filters)) {
++    for (auto& [hash, source] : IndexPrograms(g_game_folder / "assets", filters)) {
+         Program p;
+         p.material = source.material + " " + source.mode;
+         p.slots = source.slots;
++        p.vertex = source.vertex;
++        p.input_vgpr.insert(source.inputs.begin(), source.inputs.end());
+         p.source = std::move(source);
+         g_programs.emplace(hash, std::move(p));
+     }
+-    LOG_INFO(Render_Vulkan, "native materials: {} pixel programs of the {} materials, from the game's archives",
++    LOG_INFO(Render_Vulkan, "native materials: {} programs of the {} materials, from the "
++             "game's archives",
+              g_programs.size(), g_choice);
+ }
+ 
+@@ -104,13 +109,13 @@ void Load() {
+                 std::memcpy(words.data(), bytes.data(), bytes.size());
+                 return true;
+             };
+-            if (!read(file, p.spv)) {
++            if (!read(file, p.spv[0])) {
+                 LOG_ERROR(Render_Vulkan, "native materials: {} is missing or not SPIR-V", file);
+                 program = nullptr;
+                 continue;
+             }
+             if (!p.vertex && file.ends_with(".spv")) {
+-                read(file.substr(0, file.size() - 4) + ".clip.spv", p.spv_clip);
++                read(file.substr(0, file.size() - 4) + ".clip.spv", p.spv[1]);
+             }
+             program = &(g_programs[std::strtoull(hash.c_str(), nullptr, 16)] = std::move(p));
+         } else if (kind == "slot" && program) {
+@@ -148,7 +153,7 @@ void Note(u64 pgm_hash, const Program& p, fmt::format_string<Args...> format, Ar
+ namespace Op {
+ constexpr u32 TypeInt = 21, TypeFloat = 22, TypeVector = 23, TypeImage = 25, TypeSampler = 26,
+               TypeSampledImage = 27, TypeArray = 28, TypeRuntimeArray = 29, TypeStruct = 30,
+-              TypePointer = 32, Function = 54, FunctionCall = 57, Variable = 59,
++              TypePointer = 32, Constant = 43, ConstantComposite = 44, Function = 54, FunctionCall = 57, Variable = 59,
+               ImageTexelPointer = 60, Load = 61, Store = 62, CopyMemory = 63, AccessChain = 65,
+               InBoundsAccessChain = 66, ArrayLength = 68, Decorate = 71, VectorShuffle = 79;
+ }
+@@ -159,8 +164,6 @@ constexpr u32 Block = 2, BufferBlock = 3, BuiltIn = 11, Location = 30, Binding =
+ namespace Storage {
+ constexpr u32 UniformConstant = 0, Input = 1, Uniform = 2, Output = 3, StorageBuffer = 12;
+ }
+-constexpr u32 BuiltInClipDistance = 3;
+-
+ struct Module {
+     std::vector<u32>& w;
+     std::unordered_map<u32, size_t> types;      // result id: its instruction
+@@ -294,9 +297,10 @@ bool Has(u64 pgm_hash) {
+     return Find(pgm_hash) != nullptr;
+ }
+ 
+-std::optional<std::vector<u32>> Build(const Shader::Info& info,
+-                                      const Shader::RuntimeInfo& runtime_info,
+-                                      const Shader::Backend::Bindings& start) {
++std::optional<std::vector<u32>> Build(const Shader::StageSpecialization& spec,
++                                      bool clip_emulation) {
++    const Shader::Info& info = *spec.info;
++    const Shader::RuntimeInfo& runtime_info = spec.runtime_info;
+     Program* found = Find(info.pgm_hash);
+     if (!found) {
+         return std::nullopt;
+@@ -305,23 +309,41 @@ std::optional<std::vector<u32>> Build(const Shader::Info& info,
+     const u64 hash = info.pgm_hash;
+     const bool vertex = info.sw_stage == Shader::SwStage::Vertex;
+     if (vertex != p.vertex ||
+-        (info.sw_stage != Shader::SwStage::Vertex && info.sw_stage != Shader::SwStage::Fragment)) {
++        info.hw_stage != (vertex ? Shader::HwStage::Vertex : Shader::HwStage::Fragment)) {
+         Note(hash, p, "kept: the pipeline uses it as another stage");
+         return std::nullopt;
+     }
+ 
+-    const bool clip_input = !vertex && runtime_info.hw.fs.clip_distance_emulation;
++    u32 clip = !vertex && runtime_info.hw.fs.clip_distance_emulation;
++    if (vertex) {
++        const auto& vs = runtime_info.hw.vs;
++        if (vs.clip_disable || vs.emulate_depth_negative_one_to_one || vs.user_clip_plane_mask) {
++            Note(hash, p, "kept: clip_disable, depth -1..1 or user clip planes");
++            return std::nullopt;
++        }
++        // What the draw takes of the program's second position export: its clip plane distances or
++        // nothing.
++        using Shader::Output;
++        const Shader::OutputMap none{},
++            distances{Output::ClipDist0, Output::ClipDist1, Output::ClipDist2, Output::ClipDist3};
++        if ((vs.outputs[0] != none && vs.outputs[0] != distances) || vs.outputs[1] != none ||
++            vs.outputs[2] != none) {
++            Note(hash, p, "kept: the draw takes other position exports than four clip distances");
++            return std::nullopt;
++        }
++        clip = vs.outputs[0] == none ? 0 : clip_emulation ? 2 : 1;
++    }
+     if (p.source) {
+         std::scoped_lock lock{g_compile_mutex};
+-        auto& compiled = clip_input ? p.spv_clip : p.spv;
++        auto& compiled = p.spv[clip];
+         if (compiled.empty()) {
+             std::string error;
+             const auto start_time = std::chrono::steady_clock::now();
+             const auto cache = Common::FS::GetUserPath(Common::FS::PathType::CacheDir) /
+                                "native_materials" /
+-                               fmt::format("{:016x}{}.spv", hash, clip_input ? "_clip" : "");
+-            auto spv = CompilePixelProgram(*p.source, g_game_folder / "native_shaders", clip_input,
+-                                           error, cache);
++                               fmt::format("{:016x}_{}.spv", hash, clip);
++            auto spv = CompileProgram(*p.source, g_game_folder / "native_shaders", clip, error,
++                                      cache);
+             g_compile_ms += std::chrono::duration<double, std::milli>(
+                                 std::chrono::steady_clock::now() - start_time)
+                                 .count();
+@@ -332,43 +354,18 @@ std::optional<std::vector<u32>> Build(const Shader::Info& info,
+             compiled = std::move(*spv);
+         }
+     }
+-    if (clip_input && p.spv_clip.empty()) {
+-        Note(hash, p, "kept: the draw's clip distances are emulated and there is no .clip.spv");
++    if (p.spv[clip].empty()) {
++        Note(hash, p, "kept: no variant for the draw's clip distances");
+         return std::nullopt;
+     }
+-    std::vector<u32> spv = clip_input ? p.spv_clip : p.spv;
++    std::vector<u32> spv = p.spv[clip];
+     // What the PS4 compiler folded or dropped goes, so ours reads no more than the PS4 program does.
+     FoldZeros(spv, [&](u32 slot) { return FlatIndex(p, info, 't', slot).has_value(); });
+     EliminateDeadCode(spv);
+     Module m(spv);
+ 
+     // What the translation does that ours does not.
+-    if (vertex) {
+-        const auto& vs = runtime_info.hw.vs;
+-        if (vs.clip_disable || vs.emulate_depth_negative_one_to_one || vs.user_clip_plane_mask) {
+-            Note(hash, p, "kept: clip_disable, depth -1..1 or user clip planes");
+-            return std::nullopt;
+-        }
+-        // Clip distances: none. Where the draw has them, NVIDIA's emulation hands them to the pixel
+-        // program at location 0 (inject_clip_distance_attributes.cpp), which ours does not write.
+-        u32 draw_clip = 0;
+-        for (const auto& outputs : vs.outputs) {
+-            for (const auto output : outputs) {
+-                draw_clip += output >= Shader::Output::ClipDist0 &&
+-                             output <= Shader::Output::ClipDist7;
+-            }
+-        }
+-        bool ours_clip = false;
+-        for (const auto& [id, at] : m.variables) {
+-            const u32* builtin = m.Decoration(id, Deco::BuiltIn);
+-            ours_clip |= spv[at + 3] == Storage::Output && builtin && *builtin == BuiltInClipDistance;
+-        }
+-        if (draw_clip > 0 || ours_clip) {
+-            Note(hash, p, "kept: the draw has {} clip distances, ours {}", draw_clip,
+-                 ours_clip ? "4" : "none");
+-            return std::nullopt;
+-        }
+-    } else {
++    if (!vertex) {
+         const auto& fs = runtime_info.hw.fs;
+         if (fs.dual_source_blending) {
+             Note(hash, p, "kept: dual source blending");
+@@ -378,7 +375,7 @@ std::optional<std::vector<u32>> Build(const Shader::Info& info,
+         // RB4_LOCATION), past the emulated clip distances (location 0, counted in num_inputs). Each
+         // parameter the PS4 program reads must be one of ours; one of ours it does not read is one
+         // its source leaves unused (the PS4 compiler dropped it).
+-        const u32 base = clip_input ? 1 : 0;
++        const u32 base = clip;
+         std::unordered_set<u32> ours;
+         for (const auto& [id, at] : m.variables) {
+             if (const u32* location = m.Decoration(id, Deco::Location);
+@@ -396,7 +393,7 @@ std::optional<std::vector<u32>> Build(const Shader::Info& info,
+     }
+ 
+     // Bindings: the translated program's buffers, then its images, then its samplers.
+-    u32 next = start.unified;
++    u32 next = spec.start.unified;
+     std::vector<u32> buffer_binding, image_binding, sampler_binding;
+     for (size_t i = 0; i < info.buffers.size(); ++i) {
+         buffer_binding.push_back(next++);
+@@ -497,8 +494,8 @@ std::optional<std::vector<u32>> Build(const Shader::Info& info,
+     // Vertex inputs: our location is Forge's semantic; the translation's is the index of the fetch
+     // shader attribute that fills the same VGPR.
+     if (vertex) {
+-        Shader::Gcn::FetchShaderData fetch;
+-        const bool has_fetch = Shader::Gcn::ParseFetchShader(info, fetch);
++        const auto& attributes = spec.fetch_shader_data.attributes;
++        std::unordered_map<u32, AmdGpu::CompMapping> selects; // input: its components' sources
+         for (const auto& [id, at] : m.variables) {
+             u32* location = m.Decoration(id, Deco::Location);
+             if (!location || spv[at + 3] != Storage::Input || m.Has(id, Deco::BuiltIn)) {
+@@ -506,13 +503,13 @@ std::optional<std::vector<u32>> Build(const Shader::Info& info,
+             }
+             const u32 semantic = *location;
+             const auto vgpr = p.input_vgpr.find(semantic);
+-            if (vgpr == p.input_vgpr.end() || !has_fetch) {
++            if (vgpr == p.input_vgpr.end()) {
+                 Note(hash, p, "kept: input {} is not in the program's vertex inputs", semantic);
+                 return std::nullopt;
+             }
+             std::optional<u32> to;
+-            for (size_t k = 0; k < fetch.attributes.size() && !to; ++k) {
+-                if (fetch.attributes[k].dest_vgpr == vgpr->second) {
++            for (size_t k = 0; k < attributes.size() && k < spec.vs_attribs.size() && !to; ++k) {
++                if (attributes[k].dest_vgpr == vgpr->second) {
+                     to = u32(k);
+                 }
+             }
+@@ -522,28 +519,101 @@ std::optional<std::vector<u32>> Build(const Shader::Info& info,
+                 return std::nullopt;
+             }
+             // The attribute's number class must be the input's (float, signed, unsigned).
+-            const auto [storage, pointee] = m.Pointee(id);
+-            u32 scalar = pointee;
+-            if (const auto v = m.types.find(pointee);
++            const u32 type = m.Pointee(id).second;
++            u32 scalar = type, components = 1;
++            if (const auto v = m.types.find(type);
+                 v != m.types.end() && m.Op(v->second) == Op::TypeVector) {
+                 scalar = spv[v->second + 2];
++                components = spv[v->second + 3];
+             }
+             const auto s = m.types.find(scalar);
+             const bool is_float = s != m.types.end() && m.Op(s->second) == Op::TypeFloat;
+             const bool is_signed = s != m.types.end() && m.Op(s->second) == Op::TypeInt &&
+                                    spv[s->second + 3] != 0;
+-            const auto number_class =
+-                AmdGpu::GetNumberClass(fetch.attributes[*to].GetSharp(info).GetNumberFmt());
++            const auto& attribute = spec.vs_attribs[*to];
+             const auto ours = is_float    ? AmdGpu::NumberClass::Float
+                               : is_signed ? AmdGpu::NumberClass::Sint
+                                           : AmdGpu::NumberClass::Uint;
+-            if (number_class != ours) {
+-                Note(hash, p, "kept: input {} is {} in the vertex buffer, {} here", semantic,
+-                     u32(number_class), u32(ours));
++            if (attribute.num_class != ours ||
++                attribute.num_conversion != AmdGpu::NumberConversion::None) {
++                Note(hash, p, "kept: input {} is {} (conversion {}) in the vertex buffer, {} here",
++                     semantic, u32(attribute.num_class), u32(attribute.num_conversion), u32(ours));
++                return std::nullopt;
++            }
++            // The V#'s component order, which the translation applies after the read.
++            const auto& select = attribute.dst_select;
++            const std::array from{select.r, select.g, select.b, select.a};
++            bool in_order = true, possible = components > 1;
++            for (u32 c = 0; c < components; ++c) {
++                in_order &= u32(from[c]) == u32(AmdGpu::CompSwizzle::Red) + c;
++                possible &= u32(from[c]) < u32(AmdGpu::CompSwizzle::Red) + components;
++            }
++            if (!in_order && !possible) {
++                Note(hash, p, "kept: input {} takes components ours does not read", semantic);
+                 return std::nullopt;
+             }
++            if (!in_order) {
++                selects[id] = select;
++            }
+             *location = *to;
+         }
++        if (!selects.empty()) {
++            // Each read of such an input, shuffled with a vector of 0, 1, 0...
++            std::vector<u32> out(spv.begin(), spv.begin() + 5);
++            u32 bound = spv[3];
++            std::unordered_map<u32, u32> constants; // vector type: that vector
++            bool in_function = false;
++            for (size_t i = 5; i < spv.size();) {
++                const u32 op = spv[i] & 0xFFFF, n = spv[i] >> 16;
++                if (op == Op::Function && !in_function) {
++                    in_function = true;
++                    for (const auto& [id, select] : selects) {
++                        const u32 type = m.Pointee(id).second;
++                        if (constants.contains(type)) {
++                            continue;
++                        }
++                        const size_t v = m.types.at(type);
++                        const u32 scalar = spv[v + 2], components = spv[v + 3];
++                        const u32 one =
++                            m.Op(m.types.at(scalar)) == Op::TypeFloat ? 0x3F800000u : 1u;
++                        const u32 c0 = bound++, c1 = bound++, vector = bound++;
++                        out.insert(out.end(), {(4u << 16) | Op::Constant, scalar, c0, 0u,
++                                               (4u << 16) | Op::Constant, scalar, c1, one,
++                                               ((3 + components) << 16) | Op::ConstantComposite,
++                                               type, vector});
++                        for (u32 c = 0; c < components; ++c) {
++                            out.push_back(c == 1 ? c1 : c0);
++                        }
++                        constants[type] = vector;
++                    }
++                }
++                const auto select = in_function && n >= 4 ? selects.find(spv[i + 3])
++                                                          : selects.end();
++                if (select != selects.end() && op == Op::Load) {
++                    const u32 type = spv[i + 1], read = bound++;
++                    const u32 components = spv[m.types.at(type) + 3];
++                    const auto& s = select->second;
++                    const std::array from{s.r, s.g, s.b, s.a};
++                    out.insert(out.end(), spv.begin() + i, spv.begin() + i + n);
++                    out[out.size() - n + 2] = read;
++                    out.insert(out.end(), {((5 + components) << 16) | Op::VectorShuffle, type,
++                                           spv[i + 2], read, constants.at(type)});
++                    for (u32 c = 0; c < components; ++c) {
++                        const u32 x = u32(from[c]); // 0, 1, or 4 and up: the components
++                        out.push_back(x < 4 ? components + x : x - 4);
++                    }
++                } else if (select != selects.end() &&
++                           (op == Op::AccessChain || op == Op::InBoundsAccessChain)) {
++                    Note(hash, p, "kept: a reordered input is read by component");
++                    return std::nullopt;
++                } else {
++                    out.insert(out.end(), spv.begin() + i, spv.begin() + i + n);
++                }
++                i += n;
++            }
++            out[3] = bound;
++            spv = std::move(out);
++        }
+     } else {
+         // Render targets: the translation exports component swizzle.Map(i) to component i
+         // (frontend/translate/export.cpp); ours does too, by a shuffle before each store. One the
+diff --git a/src/rb4/native_materials.h b/src/rb4/native_materials.h
+index 19fa21b9..defc81b9 100644
+--- a/src/rb4/native_materials.h
++++ b/src/rb4/native_materials.h
+@@ -11,17 +11,13 @@
+ #include "common/types.h"
+ 
+ namespace Shader {
+-struct Info;
+-struct RuntimeInfo;
+-namespace Backend {
+-struct Bindings;
+-}
++struct StageSpecialization;
+ } // namespace Shader
+ 
+ // The native renderer's materials (NativeRenderer/notes/forge_renderer.md, M3 and M4): a material's
+ // own shaders, compiled from the game's generated HLSL against RB4Recomp's headers, drawn in place of
+ // its translated GCN programs. The launcher's choice (rb4_native_materials: "track", the default,
+-// "all" or "off") picks the materials; their pixel programs are read from the game's archives and
++// "all" or "off") picks the materials; their programs are read from the game's archives and
+ // compiled when first drawn (native_materials_source.h). A developer's user\native_materials\ (map.txt
+ // and SPIR-V from NativeRenderer/shaders/tools/build_native_map.py) is used instead when present.
+ //
+@@ -30,11 +26,11 @@ struct Bindings;
+ // entry, its constant buffers become the storage buffers the pipeline binds, and its vertex inputs
+ // (Forge's semantics) take the locations of the fetch shader's attributes that fill the same VGPRs.
+ // Its render targets get the translation's export swizzle. A program that does not fit (a resource or
+-// input with no match, a render target the translation converts, clip distances) keeps its
+-// translation, logged once. A native pixel program reads the translated vertex program's parameters
+-// and is used alone; a native vertex program only with a native pixel program
+-// (PipelineCache::UseNativeModules). The tool builds pixel programs only: a native vertex program's
+-// positions differ a little from the translated depth pass's.
++// input with no match, a render target the translation converts) keeps its translation, logged once.
++// Vertex and pixel programs pass each other the PS4's parameters, so either is used with the other's
++// translation (PipelineCache::UseNativeModules). A native vertex program's positions differ a little
++// from a translated one's: every material's vertex programs are native, its depth pass's too, or a
++// depth pass would hide parts of the colour pass.
+ namespace Rb4::NativeMaterials {
+ 
+ // The game's folder (RB4.exe's: assets\ and native_shaders\) and the launcher's choice of materials:
+@@ -45,10 +41,10 @@ void UseGameArchives(const std::filesystem::path& game_folder, std::string choic
+ // Whether `pgm_hash` has a native program (the pipeline cache's preload leaves it to be built).
+ bool Has(u64 pgm_hash);
+ 
+-// The native program for the program just translated (`info` from its translation, `start` the
+-// first binding it was given), or nothing.
+-std::optional<std::vector<u32>> Build(const Shader::Info& info,
+-                                      const Shader::RuntimeInfo& runtime_info,
+-                                      const Shader::Backend::Bindings& start);
++// The native program for the permutation `spec` of a translated program, or nothing. The game's
++// memory is not read: a permutation from the pipeline cache is built before the game runs.
++// `clip_emulation`: the driver's clip distances are passed as parameters (Shader::Profile).
++std::optional<std::vector<u32>> Build(const Shader::StageSpecialization& spec,
++                                      bool clip_emulation);
+ 
+ } // namespace Rb4::NativeMaterials
+diff --git a/src/rb4/native_materials_source.cpp b/src/rb4/native_materials_source.cpp
+index 2029118f..6bbfbf66 100644
+--- a/src/rb4/native_materials_source.cpp
++++ b/src/rb4/native_materials_source.cpp
+@@ -15,6 +15,8 @@
+ #include <unordered_map>
+ #include <unordered_set>
+ 
++#include <fmt/format.h>
++
+ #include <glslang/Public/ResourceLimits.h>
+ #include <glslang/Public/ShaderLang.h>
+ #include <glslang/SPIRV/GlslangToSpv.h>
+@@ -1017,8 +1019,8 @@ void EliminateDeadCode(std::vector<u32>& spv) {
+     spv = std::move(out);
+ }
+ 
+-std::unordered_map<u64, SourceProgram> IndexPixelPrograms(const fs::path& assets,
+-                                                          const std::vector<std::string>& filters) {
++std::unordered_map<u64, SourceProgram> IndexPrograms(const fs::path& assets,
++                                                     const std::vector<std::string>& filters) {
+     std::unordered_map<u64, SourceProgram> programs;
+     const auto files = ListArchive(assets, {".sgraph_ps4ps4", ".sgraph_ps4ps4.hlsl"});
+     for (const auto& [path, compiled] : files) {
+@@ -1057,8 +1059,9 @@ std::unordered_map<u64, SourceProgram> IndexPixelPrograms(const fs::path& assets
+         }
+         for (const auto& r : records) {
+             const size_t h = r.sb;
+-            if (r.stage != 1 || (r.key & 1) != 0 || ((r.key >> 1) & 7) != 1 || u8(d[h + 8]) != 2 ||
+-                programs.contains(r.hash)) {
++            // The stage (0 vertex, 1 pixel), and the PS4 shader file's type (1 vertex, 2 pixel).
++            if (r.stage > 1 || (r.key & 1) != 0 || ((r.key >> 1) & 7) != 1 ||
++                u8(d[h + 8]) != r.stage + 1 || programs.contains(r.hash)) {
+                 continue;
+             }
+             SourceProgram p;
+@@ -1067,9 +1070,18 @@ std::unordered_map<u64, SourceProgram> IndexPixelPrograms(const fs::path& assets
+             p.hlsl = source->second;
+             const u32 slots = At<u32>(d, h + 0x10) >> 24;
+             for (u32 i = 0; i < slots; ++i) {
+-                const size_t at = h + 0x4c + 4 * i;
++                const size_t at = h + (r.stage == 0 ? 0x38 : 0x4c) + 4 * i;
+                 p.slots.push_back({Usage(At<u8>(d, at)), At<u8>(d, at + 1), At<u8>(d, at + 2)});
+             }
++            if (r.stage == 0) {
++                p.vertex = true;
++                p.skinned = At<u32>(d, h - 0x34) != 0;
++                const u32 count = At<u8>(d, h + 0x34);
++                for (u32 i = 0; i < count; ++i) {
++                    const size_t at = h + 0x38 + 4 * slots + 4 * i;
++                    p.inputs.emplace_back(At<u8>(d, at), At<u8>(d, at + 1));
++                }
++            }
+             programs.emplace(r.hash, std::move(p));
+         }
+     }
+@@ -1077,7 +1089,7 @@ std::unordered_map<u64, SourceProgram> IndexPixelPrograms(const fs::path& assets
+ }
+ 
+ namespace {
+-// Bumped when what CompilePixelProgram makes of the same source changes (Prepare, glslang, its
++// Bumped when what CompileProgram makes of the same source changes (Prepare, glslang, its
+ // options), so results kept between runs are made again.
+ constexpr u32 kCacheVersion = 1;
+ 
+@@ -1088,6 +1100,30 @@ u64 Fnv(std::string_view text, u64 hash = 0xCBF29CE484222325) {
+     return hash;
+ }
+ 
++// A vertex program's arithmetic done as written, and its position the same in every program that
++// computes it the same way: a depth pass and the colour pass after it are two programs, whose
++// positions must be equal to the bit.
++void MakeExact(std::vector<u32>& spv) {
++    constexpr u32 kDecorate = 71, kInvariant = 18, kNoContraction = 42;
++    std::vector<u32> decorations;
++    size_t at = 0; // the first type: where the decorations end
++    for (size_t i = 5; i < spv.size() && (spv[i] >> 16) != 0; i += spv[i] >> 16) {
++        const u32 op = spv[i] & 0xFFFF;
++        if (at == 0 && op >= 19 && op <= 33) {
++            at = i;
++        }
++        if (op == kDecorate && spv[i + 2] == 11 && spv[i + 3] == 0) { // BuiltIn Position
++            decorations.insert(decorations.end(), {(3u << 16) | kDecorate, spv[i + 1], kInvariant});
++        }
++        // OpFAdd, OpFSub, OpFMul, OpFDiv, OpFRem, OpFMod, the vector and matrix products, OpDot
++        if (op == 129 || op == 131 || op == 133 || op == 136 || (op >= 140 && op <= 148)) {
++            decorations.insert(decorations.end(),
++                               {(3u << 16) | kDecorate, spv[i + 2], kNoContraction});
++        }
++    }
++    spv.insert(spv.begin() + std::ptrdiff_t(at), decorations.begin(), decorations.end());
++}
++
+ // Our headers' contents.
+ u64 HeadersKey(const fs::path& headers) {
+     static const u64 key = [&] {
+@@ -1140,9 +1176,9 @@ void SaveCached(const fs::path& file, u64 key, const std::vector<u32>& spv) {
+ }
+ } // namespace
+ 
+-std::optional<std::vector<u32>> CompilePixelProgram(const SourceProgram& program,
+-                                                    const fs::path& headers, bool clip_input,
+-                                                    std::string& error, const fs::path& cache) {
++std::optional<std::vector<u32>> CompileProgram(const SourceProgram& program,
++                                               const fs::path& headers, u32 clip,
++                                               std::string& error, const fs::path& cache) {
+     // The game's developer views, never drawn in play: their headers are not checked against the PS4's.
+     if (program.mode == "DEBUG_MISC" || program.mode == "WIREFRAME") {
+         error = "a developer view (" + program.mode + ")";
+@@ -1154,8 +1190,20 @@ std::optional<std::vector<u32>> CompilePixelProgram(const SourceProgram& program
+         return std::nullopt;
+     }
+     const std::string source = Read(program.hlsl);
+-    const u64 key = Fnv(source, Fnv(program.material + program.mode + (clip_input ? "1" : "0"),
+-                                    HeadersKey(headers)));
++    // The vertex inputs the PS4 program reads (VsInput.hlsl's RB4_VS_INPUTS).
++    u32 inputs = 0;
++    for (const auto& [semantic, vgpr] : program.inputs) {
++        inputs |= 1u << semantic;
++    }
++    const std::string preamble =
++        program.vertex ? fmt::format("#define HX_PROGRAM_TYPE 1\n#define HX_SHADING_MODE {}\n"
++                                     "#define RB4_VS_SKINNED {}\n#define RB4_VS_INPUTS {}\n"
++                                     "#define RB4_VS_CLIP_OUTPUT {}\n",
++                                     *mode, program.skinned ? 1 : 0, inputs, clip)
++                       : fmt::format("#define HX_PROGRAM_TYPE 2\n#define HX_SHADING_MODE {}\n"
++                                     "#define RB4_VS_SKINNED 0\n#define RB4_PS_CLIP_INPUT {}\n",
++                                     *mode, clip);
++    const u64 key = Fnv(source, Fnv(program.material + preamble, HeadersKey(headers)));
+     if (!cache.empty()) {
+         if (auto kept = LoadCached(cache, key); !kept.empty()) {
+             return kept;
+@@ -1169,20 +1217,18 @@ std::optional<std::vector<u32>> CompilePixelProgram(const SourceProgram& program
+     static std::once_flag init;
+     std::call_once(init, [] { glslang::InitializeProcess(); });
+ 
+-    const std::string preamble = "#define HX_PROGRAM_TYPE 2\n#define HX_SHADING_MODE " +
+-                                 std::to_string(*mode) + "\n#define RB4_VS_SKINNED 0\n" +
+-                                 "#define RB4_PS_CLIP_INPUT " + (clip_input ? "1" : "0") + "\n";
+     // Named as if it sat in the headers' folder, for its #include "include/...".
+     const std::string name = (headers / program.material).string();
+     const char* strings[] = {text.c_str()};
+     const char* names[] = {name.c_str()};
+-    glslang::TShader shader{EShLangFragment};
++    const EShLanguage stage = program.vertex ? EShLangVertex : EShLangFragment;
++    glslang::TShader shader{stage};
+     shader.setStringsWithLengthsAndNames(strings, nullptr, names, 1);
+     shader.setPreamble(preamble.c_str());
+     // The pipeline's entry point is "main" (vk_graphics_pipeline.cpp), not the source's function.
+     shader.setEntryPoint("main");
+-    shader.setSourceEntryPoint("pshader");
+-    shader.setEnvInput(glslang::EShSourceHlsl, EShLangFragment, glslang::EShClientVulkan, 100);
++    shader.setSourceEntryPoint(program.vertex ? "vshader" : "pshader");
++    shader.setEnvInput(glslang::EShSourceHlsl, stage, glslang::EShClientVulkan, 100);
+     shader.setEnvClient(glslang::EShClientVulkan, glslang::EShTargetVulkan_1_1);
+     shader.setEnvTarget(glslang::EShTargetSpv, glslang::EShTargetSpv_1_3);
+     shader.setDxPositionW(true);
+@@ -1201,7 +1247,7 @@ std::optional<std::vector<u32>> CompilePixelProgram(const SourceProgram& program
+     }
+     std::vector<u32> spv;
+     glslang::SpvOptions options;
+-    glslang::GlslangToSpv(*linked.getIntermediate(EShLangFragment), spv, &options);
++    glslang::GlslangToSpv(*linked.getIntermediate(stage), spv, &options);
+     if (OpaqueLocals(spv) != 0) {
+         error = "a texture or sampler in a local variable, which Vulkan does not allow";
+         return std::nullopt;
+@@ -1210,6 +1256,9 @@ std::optional<std::vector<u32>> CompilePixelProgram(const SourceProgram& program
+         error = "a buffer passed to a function, which needs variable pointers";
+         return std::nullopt;
+     }
++    if (program.vertex) {
++        MakeExact(spv);
++    }
+     if (!cache.empty()) {
+         SaveCached(cache, key, spv);
+     }
+diff --git a/src/rb4/native_materials_source.h b/src/rb4/native_materials_source.h
+index 44e2204c..4b63b8f6 100644
+--- a/src/rb4/native_materials_source.h
++++ b/src/rb4/native_materials_source.h
+@@ -12,7 +12,7 @@
+ 
+ #include "common/types.h"
+ 
+-// The native materials' pixel programs built on the player's PC (rb4/native_materials.h): read from
++// The native materials' programs built on the player's PC (rb4/native_materials.h): read from
+ // the game's own archives (assets\main_ps4.hdr and its .ark files) and compiled with glslang against
+ // RB4Recomp's headers (native_shaders\include beside RB4.exe). Nothing of the game is kept: each
+ // program is compiled the first time the game draws with it. NativeRenderer/shaders/tools has the
+@@ -34,27 +34,31 @@ struct ArchiveFile {
+     u32 size = 0;
+ };
+ 
+-// A material's pixel program, as its compiled material (.sgraph_ps4ps4) records it.
++// A material's vertex or pixel program, as its compiled material (.sgraph_ps4ps4) records it.
+ struct SourceProgram {
+     std::string material; // e.g. "ps4/track/guitar/gem_unlit.sgraph_ps4ps4"
+     std::string mode;     // its shading mode, e.g. "STANDARD"
+     std::vector<Slot> slots;
++    bool vertex = false;
++    bool skinned = false; // a vertex program's skinned permutation
++    std::vector<std::pair<u32, u32>> inputs; // a vertex program's: Forge's semantic, its VGPR
+     ArchiveFile hlsl; // the material's generated source (.sgraph_ps4ps4.hlsl)
+ };
+ 
+-// The pixel programs (variant 0, one render target slice: the ones the game draws) of the materials
++// The programs (variant 0, one render target slice: the ones the game draws) of the materials
+ // whose path contains one of `filters` ("" for all), by program hash.
+-std::unordered_map<u64, SourceProgram> IndexPixelPrograms(const std::filesystem::path& assets,
+-                                                          const std::vector<std::string>& filters);
++std::unordered_map<u64, SourceProgram> IndexPrograms(const std::filesystem::path& assets,
++                                                     const std::vector<std::string>& filters);
+ 
+-// The program's SPIR-V, compiled against `headers` (the folder holding include\): its plain variant,
+-// or (`clip_input`) the one reading the emulator's clip distances first. Empty, with `error`, when
++// The program's SPIR-V, compiled against `headers` (the folder holding include\): for a pixel
++// program, `clip` 1 is the variant reading the emulator's clip distances first; for a vertex program
++// it is where its clip distances go (Common.hlsl's RB4_VS_CLIP_OUTPUT). Empty, with `error`, when
+ // the source does not compile or keeps a texture or sampler in a local variable. `cache`: a file that
+ // keeps the result between runs, used while the source, our headers and the compiler are the same.
+-std::optional<std::vector<u32>> CompilePixelProgram(const SourceProgram& program,
+-                                                    const std::filesystem::path& headers,
+-                                                    bool clip_input, std::string& error,
+-                                                    const std::filesystem::path& cache = {});
++std::optional<std::vector<u32>> CompileProgram(const SourceProgram& program,
++                                               const std::filesystem::path& headers, u32 clip,
++                                               std::string& error,
++                                               const std::filesystem::path& cache = {});
+ 
+ // Removes the code whose results nothing uses (the Forge sources compute values a shading mode then
+ // drops, such as an alpha it overwrites), so a texture only that code samples is no longer read: the
+diff --git a/src/shader_recompiler/specialization.h b/src/shader_recompiler/specialization.h
+index 9d208bf1..eb40dc43 100644
+--- a/src/shader_recompiler/specialization.h
++++ b/src/shader_recompiler/specialization.h
+@@ -17,6 +17,7 @@ struct VsAttribSpecialization {
+     u32 divisor{};
+     AmdGpu::NumberClass num_class{};
+     AmdGpu::CompMapping dst_select{};
++    AmdGpu::NumberConversion num_conversion{};
+ 
+     bool operator==(const VsAttribSpecialization&) const = default;
+ };
+@@ -109,6 +110,7 @@ struct StageSpecialization {
+                              }
+                              spec.num_class = AmdGpu::GetNumberClass(sharp.GetNumberFmt());
+                              spec.dst_select = sharp.DstSelect();
++                             spec.num_conversion = sharp.GetNumberConversion();
+                          });
+         }
+         u32 binding{};
+diff --git a/src/video_core/renderer_vulkan/vk_pipeline_cache.cpp b/src/video_core/renderer_vulkan/vk_pipeline_cache.cpp
+index e4a6260f..4a48f16b 100644
+--- a/src/video_core/renderer_vulkan/vk_pipeline_cache.cpp
++++ b/src/video_core/renderer_vulkan/vk_pipeline_cache.cpp
+@@ -616,9 +616,18 @@ bool PipelineCache::RefreshGraphicsStages() {
+     return true;
+ }
+ 
++void PipelineCache::BuildNativeModule(vk::ShaderModule module,
++                                      const Shader::StageSpecialization& spec) {
++    // RB4: a native material's program is kept beside its translation; UseNativeModules picks it.
++    if (const auto native =
++            Rb4::NativeMaterials::Build(spec, profile.needs_clip_distance_emulation)) {
++        native_modules[module] = CompileSPV(*native, instance.GetDevice());
++    }
++}
++
+ void PipelineCache::UseNativeModules() {
+-    // RB4 (rb4/native_materials.h): a native pixel program reads the translated vertex program's
+-    // parameters, so it is used alone; a native vertex program only with a native pixel program.
++    // RB4 (rb4/native_materials.h): native programs and translated ones pass each other the PS4's
++    // parameters, so each is used where there is one. A pipeline with other stages stays translated.
+     constexpr auto vs = static_cast<u32>(SwStage::Vertex);
+     constexpr auto fs = static_cast<u32>(SwStage::Fragment);
+     if (native_modules.empty() || !infos[vs]) {
+@@ -631,8 +640,7 @@ void PipelineCache::UseNativeModules() {
+     }
+     const auto none = native_modules.end();
+     const auto native_fs = infos[fs] ? native_modules.find(modules[fs]) : none;
+-    const auto native_vs =
+-        native_fs != none || !infos[fs] ? native_modules.find(modules[vs]) : none;
++    const auto native_vs = native_modules.find(modules[vs]);
+     if (native_vs == none && native_fs == none) {
+         return;
+     }
+@@ -667,7 +675,6 @@ vk::ShaderModule PipelineCache::CompileModule(Shader::Info& info, Shader::Runtim
+              perm_idx != 0 ? "(permutation)" : "");
+     DumpShader(code, info.pgm_hash, info.hw_stage, perm_idx, "bin");
+ 
+-    const auto start = binding; // the native materials' bindings follow the translation's
+     const auto ir_program = Shader::TranslateProgram(code, pools, info, runtime_info, profile);
+     auto spv = Shader::Backend::SPIRV::EmitSPIRV(profile, runtime_info, ir_program, binding);
+     DumpShader(spv, info.pgm_hash, info.hw_stage, perm_idx, "spv");
+@@ -681,11 +688,6 @@ vk::ShaderModule PipelineCache::CompileModule(Shader::Info& info, Shader::Runtim
+         module = CompileSPV(*patch, instance.GetDevice());
+     } else {
+         module = CompileSPV(spv, instance.GetDevice());
+-        // A native material's program is kept beside the translation: RefreshGraphicsKey picks it
+-        // (UseNativeModules).
+-        if (const auto native = Rb4::NativeMaterials::Build(info, runtime_info, start)) {
+-            native_modules[module] = CompileSPV(*native, instance.GetDevice());
+-        }
+     }
+ 
+     RegisterShaderBinary(std::move(spv), info.pgm_hash, perm_idx);
+@@ -713,6 +715,7 @@ PipelineCache::Result PipelineCache::GetProgram(HwStage hw_stage, SwStage sw_sta
+         const auto perm_hash = HashCombine(params.hash, 0);
+ 
+         RegisterShaderMeta(program->info, spec.fetch_shader_data, spec, perm_hash, 0);
++        BuildNativeModule(module, spec);
+         program->AddPermut(module, std::move(spec));
+         if (auto& fetch = program->modules[0].spec.fetch_shader_data; !fetch.Empty()) {
+             fetch_shader = &fetch;
+@@ -738,6 +741,7 @@ PipelineCache::Result PipelineCache::GetProgram(HwStage hw_stage, SwStage sw_sta
+         module = CompileModule(new_info, runtime_info, params.code, perm_idx, binding);
+ 
+         RegisterShaderMeta(info, spec.fetch_shader_data, spec, perm_hash, perm_idx);
++        BuildNativeModule(module, spec);
+         program->AddPermut(module, std::move(spec));
+     } else {
+         info.AddBindings(binding);
+diff --git a/src/video_core/renderer_vulkan/vk_pipeline_cache.h b/src/video_core/renderer_vulkan/vk_pipeline_cache.h
+index 9a3fab79..a43d4e46 100644
+--- a/src/video_core/renderer_vulkan/vk_pipeline_cache.h
++++ b/src/video_core/renderer_vulkan/vk_pipeline_cache.h
+@@ -104,6 +104,7 @@ public:
+     }
+ 
+ private:
++    void BuildNativeModule(vk::ShaderModule module, const Shader::StageSpecialization& spec);
+     void UseNativeModules();
+     bool RefreshGraphicsKey();
+     bool RefreshGraphicsStages();
+diff --git a/src/video_core/renderer_vulkan/vk_pipeline_serialization.cpp b/src/video_core/renderer_vulkan/vk_pipeline_serialization.cpp
+index bd3a8699..79c4f3e6 100644
+--- a/src/video_core/renderer_vulkan/vk_pipeline_serialization.cpp
++++ b/src/video_core/renderer_vulkan/vk_pipeline_serialization.cpp
+@@ -296,18 +296,14 @@ bool PipelineCache::LoadPipelineStage(Serialization::Archive& ar, size_t stage)
+     // at the exact position rather than append
+ 
+     vk::ShaderModule module{};
+-    // As CompileModule does: a native material's program is kept beside the translation.
+-    const auto compile = [&](const Shader::Info& info) {
++    const auto compile = [&] {
+         module = CompileSPV(spv, instance.GetDevice());
+-        if (const auto native =
+-                Rb4::NativeMaterials::Build(info, spec.runtime_info, spec.start)) {
+-            native_modules[module] = CompileSPV(*native, instance.GetDevice());
+-        }
++        BuildNativeModule(module, spec); // as GetProgram does
+     };
+ 
+     auto [it_pgm, new_program] = program_cache.try_emplace(program->info.pgm_hash);
+     if (new_program) {
+-        compile(program->info);
++        compile();
+         it_pgm.value() = std::move(program);
+     } else {
+         const auto& it = std::ranges::find(it_pgm.value()->modules, spec, &Program::Module::spec);
+@@ -325,7 +321,7 @@ bool PipelineCache::LoadPipelineStage(Serialization::Archive& ar, size_t stage)
+             }
+             module = it->module;
+         } else {
+-            compile(program->info);
++            compile();
+         }
+     }
+     it_pgm.value()->InsertPermut(module, std::move(spec), perm_idx);
+-- 
+2.43.0
+

@@ -59,9 +59,20 @@
 #define RB4_PS_CLIP_INPUT 0
 #endif
 #define SEMANTIC(declaration, semantic) RB4_LOCATION_##semantic declaration : semantic
+// RB4_VS_CLIP_OUTPUT: where a vertex program's clip plane distances go: 1 the clip distances, 2 the emulator's location 0
+// (the parameters then start at 1, as RB4_PS_CLIP_INPUT reads them), 0 a location nothing reads (the draw has them off).
+#ifndef RB4_VS_CLIP_OUTPUT
+#define RB4_VS_CLIP_OUTPUT 1
+#endif
+#if RB4_VS_CLIP_OUTPUT == 1
 #define SEMANTIC_CLIP_DISTANCE(name) float4 name : SV_ClipDistance0
+#elif RB4_VS_CLIP_OUTPUT == 2
+#define SEMANTIC_CLIP_DISTANCE(name) [[vk::location(0)]] float4 name : TEXCOORD15
+#else
+#define SEMANTIC_CLIP_DISTANCE(name) [[vk::location(15)]] float4 name : TEXCOORD15
+#endif
 #define HX_NO_PERSPECTIVE_SEMANTIC(declaration, semantic) RB4_LOCATION_##semantic declaration : semantic
-#if RB4_PS_CLIP_INPUT
+#if RB4_PS_CLIP_INPUT || RB4_VS_CLIP_OUTPUT == 2
 #define RB4_LOCATION(n) [[vk::location(n + 1)]]
 #else
 #define RB4_LOCATION(n) [[vk::location(n)]]

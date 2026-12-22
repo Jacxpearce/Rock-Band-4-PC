@@ -5,7 +5,8 @@
 #   4. the launcher, compiled (also in launcher\launcher_build.log)
 #   5. the package, staged in build\package (not kept anywhere else)
 #   6. the release: ..\Releases\RB4PC-<version> and RB4PC-<version>.zip
-# Every build is a new version, one more than the last: 0.1.5 -> 0.1.6, 0.1.9 -> 0.2.0, 0.9.9 -> 1.0.0. It is written
+# Every build is a new version, one more than the last: 0.1.5 -> 0.1.6, 0.1.9 -> 0.2.0. After 0.9.9
+# comes 0.9.91, then 0.9.92 and on: never 1.0.0 by itself. It is written
 # to launcher\res\version.h and README.md's "Latest version" line before compiling, and put back if the build fails.
 # A summary goes to build_all.log. Double-click build_all.bat to run it, or run this file from PowerShell.
 #
@@ -87,8 +88,12 @@ $VersionWas = '{0}.{1}.{2}' -f $match.Groups[1].Value, $match.Groups[2].Value, $
 $major = [int]$match.Groups[1].Value
 $minor = [int]$match.Groups[2].Value
 $patch = [int]$match.Groups[3].Value + 1
-if ($patch -gt 9) { $patch = 0; $minor++ }
-if ($minor -gt 9) { $minor = 0; $major++ }
+if ($major -eq 0 -and $minor -eq 9) {
+    if ($patch -eq 10) { $patch = 91 }  # 0.9.9 -> 0.9.91, never 1.0.0 by itself
+} else {
+    if ($patch -gt 9) { $patch = 0; $minor++ }
+    if ($minor -gt 9) { $minor = 0; $major++ }
+}
 $version = "$major.$minor.$patch"
 $text = [regex]::Replace($current, '(#define\s+RECOMP_VERSION\s+)[^\r\n]*', "`${1}$major, $minor, $patch, 0")
 $text = [regex]::Replace($text, '(RECOMP_VERSION_STR\s+")[^"]*', "`${1}$version")

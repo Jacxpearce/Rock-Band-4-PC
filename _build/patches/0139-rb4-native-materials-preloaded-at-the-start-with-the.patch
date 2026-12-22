@@ -1,0 +1,312 @@
+From 0d1597a24c979965a1978af8877d023d52024634 Mon Sep 17 00:00:00 2001
+From: RB4Recomp <rb4@local>
+Date: Tue, 22 Dec 2026 01:05:18 -0500
+Subject: [PATCH 139/140] rb4: native materials: preloaded at the start with
+ the pipelines (the table sources kept in the cache), their compiled sources
+ kept between runs; an earlier version's cache is emptied
+
+---
+ src/rb4/native_materials.cpp                  | 14 +++-
+ src/rb4/native_materials_source.cpp           | 79 ++++++++++++++++++-
+ src/rb4/native_materials_source.h             |  6 +-
+ src/shader_recompiler/info.h                  |  2 +-
+ .../vk_pipeline_serialization.cpp             | 37 ++++++---
+ 5 files changed, 118 insertions(+), 20 deletions(-)
+
+diff --git a/src/rb4/native_materials.cpp b/src/rb4/native_materials.cpp
+index d3322f05..319f7c32 100644
+--- a/src/rb4/native_materials.cpp
++++ b/src/rb4/native_materials.cpp
+@@ -2,6 +2,7 @@
+ // SPDX-License-Identifier: GPL-2.0-or-later
+ 
+ #include <algorithm>
++#include <chrono>
+ #include <cstdlib>
+ #include <cstring>
+ #include <filesystem>
+@@ -49,6 +50,7 @@ std::unordered_set<u64> g_logged;
+ std::mutex g_compile_mutex;
+ std::filesystem::path g_game_folder; // RB4.exe's: assets\ and native_shaders\ (UseGameArchives)
+ std::string g_choice;
++double g_compile_ms = 0.0; // time spent getting programs' SPIR-V (compiled or kept from a run before)
+ 
+ // The chosen materials' pixel programs, from the game's archives.
+ void Index() {
+@@ -314,8 +316,15 @@ std::optional<std::vector<u32>> Build(const Shader::Info& info,
+         auto& compiled = clip_input ? p.spv_clip : p.spv;
+         if (compiled.empty()) {
+             std::string error;
++            const auto start_time = std::chrono::steady_clock::now();
++            const auto cache = Common::FS::GetUserPath(Common::FS::PathType::CacheDir) /
++                               "native_materials" /
++                               fmt::format("{:016x}{}.spv", hash, clip_input ? "_clip" : "");
+             auto spv = CompilePixelProgram(*p.source, g_game_folder / "native_shaders", clip_input,
+-                                           error);
++                                           error, cache);
++            g_compile_ms += std::chrono::duration<double, std::milli>(
++                                std::chrono::steady_clock::now() - start_time)
++                                .count();
+             if (!spv) {
+                 Note(hash, p, "kept: it does not compile: {}", error.substr(0, error.find('\n')));
+                 return std::nullopt;
+@@ -603,7 +612,8 @@ std::optional<std::vector<u32>> Build(const Shader::Info& info,
+         }
+     }
+ 
+-    Note(hash, p, "native ({} resources rebound)", rebound);
++    Note(hash, p, "native ({} resources rebound; {:.0f} ms getting all programs so far)", rebound,
++         g_compile_ms);
+     return spv;
+ }
+ 
+diff --git a/src/rb4/native_materials_source.cpp b/src/rb4/native_materials_source.cpp
+index d61e29c0..2029118f 100644
+--- a/src/rb4/native_materials_source.cpp
++++ b/src/rb4/native_materials_source.cpp
+@@ -1076,9 +1076,73 @@ std::unordered_map<u64, SourceProgram> IndexPixelPrograms(const fs::path& assets
+     return programs;
+ }
+ 
++namespace {
++// Bumped when what CompilePixelProgram makes of the same source changes (Prepare, glslang, its
++// options), so results kept between runs are made again.
++constexpr u32 kCacheVersion = 1;
++
++u64 Fnv(std::string_view text, u64 hash = 0xCBF29CE484222325) {
++    for (const char c : text) {
++        hash = (hash ^ static_cast<u8>(c)) * 0x100000001B3;
++    }
++    return hash;
++}
++
++// Our headers' contents.
++u64 HeadersKey(const fs::path& headers) {
++    static const u64 key = [&] {
++        std::vector<fs::path> files;
++        std::error_code ec;
++        for (const auto& entry : fs::directory_iterator{headers / "include", ec}) {
++            files.push_back(entry.path());
++        }
++        std::ranges::sort(files);
++        u64 hash = Fnv(std::to_string(kCacheVersion));
++        for (const auto& file : files) {
++            hash = Fnv(ReadFile(file), Fnv(file.filename().string(), hash));
++        }
++        return hash;
++    }();
++    return key;
++}
++
++// A cache file: the key's two words, then the SPIR-V.
++std::vector<u32> LoadCached(const fs::path& file, u64 key) {
++    std::ifstream in(file, std::ios::binary);
++    if (!in) {
++        return {};
++    }
++    const std::string bytes{std::istreambuf_iterator<char>(in), {}};
++    u64 kept = 0;
++    if (bytes.size() < 28 || bytes.size() % 4 != 0) {
++        return {};
++    }
++    std::memcpy(&kept, bytes.data(), sizeof(kept));
++    std::vector<u32> spv((bytes.size() - sizeof(kept)) / 4);
++    std::memcpy(spv.data(), bytes.data() + sizeof(kept), spv.size() * 4);
++    return kept == key && spv[0] == 0x07230203 ? spv : std::vector<u32>{};
++}
++
++void SaveCached(const fs::path& file, u64 key, const std::vector<u32>& spv) {
++    std::error_code ec;
++    fs::create_directories(file.parent_path(), ec);
++    // Written whole beside it first: a game closed meanwhile leaves no half file under the name.
++    const fs::path part = file.string() + ".part";
++    {
++        std::ofstream out(part, std::ios::binary);
++        out.write(reinterpret_cast<const char*>(&key), sizeof(key));
++        out.write(reinterpret_cast<const char*>(spv.data()), std::streamsize(spv.size() * 4));
++        if (!out) {
++            return;
++        }
++    }
++    fs::rename(part, file, ec);
++}
++} // namespace
++
+ std::optional<std::vector<u32>> CompilePixelProgram(const SourceProgram& program,
+                                                     const fs::path& headers, bool clip_input,
+-                                                    std::string& error) {
++                                                    std::string& error, const fs::path& cache) {
+     // The game's developer views, never drawn in play: their headers are not checked against the PS4's.
+     if (program.mode == "DEBUG_MISC" || program.mode == "WIREFRAME") {
+         error = "a developer view (" + program.mode + ")";
+@@ -1089,7 +1153,15 @@ std::optional<std::vector<u32>> CompilePixelProgram(const SourceProgram& program
+         error = "shading mode " + program.mode + " is not in Common.hlsl";
+         return std::nullopt;
+     }
+-    const std::string text = Prepare(Read(program.hlsl));
++    const std::string source = Read(program.hlsl);
++    const u64 key = Fnv(source, Fnv(program.material + program.mode + (clip_input ? "1" : "0"),
++                                    HeadersKey(headers)));
++    if (!cache.empty()) {
++        if (auto kept = LoadCached(cache, key); !kept.empty()) {
++            return kept;
++        }
++    }
++    const std::string text = Prepare(source);
+     if (text.empty()) {
+         error = "its source could not be read from the archives";
+         return std::nullopt;
+@@ -1138,6 +1210,9 @@ std::optional<std::vector<u32>> CompilePixelProgram(const SourceProgram& program
+         error = "a buffer passed to a function, which needs variable pointers";
+         return std::nullopt;
+     }
++    if (!cache.empty()) {
++        SaveCached(cache, key, spv);
++    }
+     return spv;
+ }
+ 
+diff --git a/src/rb4/native_materials_source.h b/src/rb4/native_materials_source.h
+index 13459a90..44e2204c 100644
+--- a/src/rb4/native_materials_source.h
++++ b/src/rb4/native_materials_source.h
+@@ -49,10 +49,12 @@ std::unordered_map<u64, SourceProgram> IndexPixelPrograms(const std::filesystem:
+ 
+ // The program's SPIR-V, compiled against `headers` (the folder holding include\): its plain variant,
+ // or (`clip_input`) the one reading the emulator's clip distances first. Empty, with `error`, when
+-// the source does not compile or keeps a texture or sampler in a local variable.
++// the source does not compile or keeps a texture or sampler in a local variable. `cache`: a file that
++// keeps the result between runs, used while the source, our headers and the compiler are the same.
+ std::optional<std::vector<u32>> CompilePixelProgram(const SourceProgram& program,
+                                                     const std::filesystem::path& headers,
+-                                                    bool clip_input, std::string& error);
++                                                    bool clip_input, std::string& error,
++                                                    const std::filesystem::path& cache = {});
+ 
+ // Removes the code whose results nothing uses (the Forge sources compute values a shading mode then
+ // drops, such as an alpha it overwrites), so a texture only that code samples is no longer read: the
+diff --git a/src/shader_recompiler/info.h b/src/shader_recompiler/info.h
+index 6298f199..159b6496 100644
+--- a/src/shader_recompiler/info.h
++++ b/src/shader_recompiler/info.h
+@@ -105,7 +105,7 @@ struct Info : InfoPersistent {
+     PersistentSrtInfo srt_info;
+     // RB4 (native materials): for each flattened dword after the user data (flattened_ud_buf[16 +
+     // i]), the table it was read from: (root user SGPR << 16) | its dword in the table, ~0u when
+-    // read through a nested pointer. Set by the flattening pass; not serialized.
++    // read through a nested pointer. Set by the flattening pass.
+     std::vector<u32> flat_sources;
+ 
+     AttributeFlags loads{};
+diff --git a/src/video_core/renderer_vulkan/vk_pipeline_serialization.cpp b/src/video_core/renderer_vulkan/vk_pipeline_serialization.cpp
+index 56fa4bdd..bd3a8699 100644
+--- a/src/video_core/renderer_vulkan/vk_pipeline_serialization.cpp
++++ b/src/video_core/renderer_vulkan/vk_pipeline_serialization.cpp
+@@ -14,8 +14,8 @@
+ namespace Serialization {
+ /* You should increment versions below once corresponding serialization scheme is changed. */
+ static constexpr u32 ShaderBinaryVersion = 13u;
+-static constexpr u32 ShaderMetaVersion = 6u;
+-static constexpr u32 PipelineKeyVersion = 3u;
++static constexpr u32 ShaderMetaVersion = 7u; // 7: RB4's Info::flat_sources
++static constexpr u32 PipelineKeyVersion = 4u;
+ 
+ // The binary version is part of each SPIR-V blob's name, so a build with other shader rules
+ // never loads, or overwrites, the binaries of another build.
+@@ -254,6 +254,8 @@ bool PipelineCache::LoadGraphicsPipeline(Serialization::Archive& ar) {
+         }
+     }
+ 
++    UseNativeModules();
++
+     const auto [it, is_new] = graphics_pipelines.try_emplace(graphics_key);
+     if (!is_new) {
+         return false;
+@@ -282,11 +284,6 @@ bool PipelineCache::LoadPipelineStage(Serialization::Archive& ar, size_t stage)
+     if (!LoadShaderMeta(ar, program->info, spec, perm_idx)) {
+         return false;
+     }
+-    // A native material's program is built at runtime (rb4/native_materials.h), not preloaded.
+-    if (Rb4::NativeMaterials::Has(program->info.pgm_hash)) {
+-        return false;
+-    }
+-
+     std::vector<u32> spv{};
+     Storage::DataBase::Instance().Load(
+         Storage::BlobType::ShaderBinary,
+@@ -299,10 +296,18 @@ bool PipelineCache::LoadPipelineStage(Serialization::Archive& ar, size_t stage)
+     // at the exact position rather than append
+ 
+     vk::ShaderModule module{};
++    // As CompileModule does: a native material's program is kept beside the translation.
++    const auto compile = [&](const Shader::Info& info) {
++        module = CompileSPV(spv, instance.GetDevice());
++        if (const auto native =
++                Rb4::NativeMaterials::Build(info, spec.runtime_info, spec.start)) {
++            native_modules[module] = CompileSPV(*native, instance.GetDevice());
++        }
++    };
+ 
+     auto [it_pgm, new_program] = program_cache.try_emplace(program->info.pgm_hash);
+     if (new_program) {
+-        module = CompileSPV(spv, instance.GetDevice());
++        compile(program->info);
+         it_pgm.value() = std::move(program);
+     } else {
+         const auto& it = std::ranges::find(it_pgm.value()->modules, spec, &Program::Module::spec);
+@@ -320,7 +325,7 @@ bool PipelineCache::LoadPipelineStage(Serialization::Archive& ar, size_t stage)
+             }
+             module = it->module;
+         } else {
+-            module = CompileSPV(spv, instance.GetDevice());
++            compile(program->info);
+         }
+     }
+     it_pgm.value()->InsertPermut(module, std::move(spec), perm_idx);
+@@ -341,19 +346,23 @@ void PipelineCache::WarmUp() {
+ 
+     Storage::DataBase::Instance().Open();
+ 
+-    // Check if cache is compatible
++    // Check if cache is compatible. The keys' version is in the name: a cache of an earlier version
++    // is emptied. Its numbering of a shader's permutations is not this one's, and mixing the two
++    // leaves pipelines that never preload.
++    const std::string ProfileName = fmt::format("profile_v{}", Serialization::PipelineKeyVersion);
+     std::vector<u8> profile_data{};
+-    Storage::DataBase::Instance().Load(Storage::BlobType::ShaderProfile, "profile", profile_data);
++    Storage::DataBase::Instance().Load(Storage::BlobType::ShaderProfile, ProfileName, profile_data);
+     // Saves this system's profile into a cache that has no blobs from another system.
+-    const auto start_new_cache = [this] {
++    const auto start_new_cache = [&] {
+         Storage::DataBase::Instance().FinishPreload();
+ 
+         std::vector<u8> new_profile(sizeof(profile));
+         std::memcpy(new_profile.data(), &profile, sizeof(profile));
+-        Storage::DataBase::Instance().Save(Storage::BlobType::ShaderProfile, "profile",
++        Storage::DataBase::Instance().Save(Storage::BlobType::ShaderProfile, ProfileName,
+                                            std::move(new_profile));
+     };
+     if (profile_data.empty()) {
++        Storage::DataBase::Instance().Clear();
+         start_new_cache();
+         return;
+     }
+@@ -429,6 +438,7 @@ void Info::Serialize(Serialization::Archive& ar) const {
+ 
+     info.Write(this, sizeof(InfoPersistent));
+     info.Write(flattened_ud_buf);
++    info.Write(flat_sources);
+     srt_info.Serialize(ar);
+ }
+ 
+@@ -437,6 +447,7 @@ bool Info::Deserialize(Serialization::Archive& ar) {
+ 
+     info.Read(this, sizeof(Shader::InfoPersistent));
+     info.Read(flattened_ud_buf);
++    info.Read(flat_sources);
+ 
+     return srt_info.Deserialize(ar);
+ }
+-- 
+2.43.0
+
