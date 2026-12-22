@@ -873,6 +873,12 @@ Options OptionsFromConfig(const Config& c, unsigned primary_dpi) {
   for (int i = 0; i < 4; ++i) {
     o.player_controllers[size_t(i)] = GetEscapedString(c, "player" + std::to_string(i + 1) + "_controller");
   }
+#ifdef GAME_PS4_TITLE_ID
+  o.midi_player = std::clamp(GetInt(c, "midi_drums_player", 0), 0, 4);
+  o.midi_device = GetEscapedString(c, "midi_drums_device");
+  o.midi_min_velocity = std::clamp(GetInt(c, "midi_drums_min_velocity", 10), 1, 127);
+  o.midi_notes = GetEscapedString(c, "midi_drums_notes");
+#endif
   if (game::kHasMicrophones) {
     for (int i = 0; i < 2; ++i) {
       std::string n = std::to_string(i + 1);
@@ -1824,6 +1830,16 @@ bool SaveOptions(const Settings& s) {
   for (int i = 0; i < 4; ++i) {
     f << "player" << (i + 1) << "_controller = \"" << Escaped(o.player_controllers[size_t(i)]) << "\"\n";
   }
+#ifdef GAME_PS4_TITLE_ID
+  f << "# A MIDI drum kit: midi_drums_player the player it plays drums for (1 to 4, 0 = none), midi_drums_device its\n"
+       "# MIDI input's name (empty = every one), midi_drums_min_velocity the lightest hit that counts (1 to 127),\n"
+       "# midi_drums_notes the notes given to a pad (\"38=Snare,49=Crash\"; Kick, Snare, HiTom, LowTom, FloorTom,\n"
+       "# Hihat, Ride, Crash or None).\n";
+  f << "midi_drums_player = " << o.midi_player << "\n";
+  f << "midi_drums_device = \"" << Escaped(o.midi_device) << "\"\n";
+  f << "midi_drums_min_velocity = " << o.midi_min_velocity << "\n";
+  f << "midi_drums_notes = \"" << Escaped(o.midi_notes) << "\"\n";
+#endif
   if (game::kHasMicrophones) {
     f << "# Singing: usb_microphone_1/2 are the recording devices of the game's two microphones (\"default\" = the\n"
          "# system's, empty = none); usb_microphone_*_channel the channel each takes (0 = all mixed), *_gain its\n"

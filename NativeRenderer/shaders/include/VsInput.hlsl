@@ -175,9 +175,41 @@ VsInput ExtractVsInputLocalRaw(RawVsInput raw)
 }
 #define ExtractVsInputLocal(raw, bones) ExtractVsInputLocalRaw(raw)
 
-// shortcut: billboards (billboardType != 0) are not turned to the camera yet; M3 adds it from what the game draws.
+// Turns the instance to the camera as the game's vertex programs do, keeping each axis's scale. Its y axis points
+// away from the camera: fully (billboardType 1, x level), level (2, z up) or about its own z axis (3).
 void CalcVsInputBillboarding(inout VsInput v, float3 camPos)
 {
+   if (v.billboardType < 1 || v.billboardType > 3)
+      return;
+   float3 pos = GetTransformPos(v.worldXfm);
+   float3 colX = float3(v.worldXfm[0].x, v.worldXfm[1].x, v.worldXfm[2].x);
+   float3 colY = float3(v.worldXfm[0].y, v.worldXfm[1].y, v.worldXfm[2].y);
+   float3 colZ = float3(v.worldXfm[0].z, v.worldXfm[1].z, v.worldXfm[2].z);
+   float3 scale = float3(length(colX), length(colY), length(colZ));
+   float3 f = normalize(pos - camPos);
+   float2 n = normalize(f.xy);
+   float3 x = float3(n.y, -n.x, 0.0f), y, z;
+   if (v.billboardType == 1)
+   {
+      y = f;
+      z = cross(x, y);
+   }
+   else if (v.billboardType == 2)
+   {
+      y = float3(n, 0.0f);
+      z = float3(0.0f, 0.0f, 1.0f);
+   }
+   else
+   {
+      z = colZ / scale.z;
+      x = normalize(cross(f, z));
+      y = cross(z, x);
+   }
+   float3 a = x * scale.x, b = y * scale.y, c = z * scale.z;
+   v.worldXfm = float3x4(float4(a.x, b.x, c.x, pos.x), float4(a.y, b.y, c.y, pos.y), float4(a.z, b.z, c.z, pos.z));
+   a = x / scale.x, b = y / scale.y, c = z / scale.z;
+   v.worldXfmInverseTranspose = float3x4(float4(a.x, b.x, c.x, 0.0f), float4(a.y, b.y, c.y, 0.0f),
+                                         float4(a.z, b.z, c.z, 0.0f));
 }
 
 void ApplyVsInputWorldXfm(inout VsInput v)

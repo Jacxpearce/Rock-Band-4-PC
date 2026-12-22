@@ -42,7 +42,8 @@ const GameTexts& GameTextsFor(uint32_t) {
                   "Brightness", "Lighter or darker than the game's own picture.",
                   "Texture filtering", "How smoothly textures blend into the distance.",
                   "Bot's part", "The part the bot plays.",
-                  "Keyboard's player", "The player the keyboard plays as."},
+                  "Keyboard's player", "The player the keyboard plays as.",
+                  "Native shaders", "Materials drawn with their own shaders, not translated."},
       .choice_help = {
           "Vocals: a controller as the game's own, for a player who sings (with the microphone chosen on the "
           "Controls tab) or only uses the menus. Guitar: a guitar the PC sees as a controller (an Xbox 360 guitar, "
@@ -69,7 +70,11 @@ const GameTexts& GameTextsFor(uint32_t) {
           "Every part: the game plays guitar, bass and drums by itself. Guitar, Bass or Drums: only that part; the "
           "others play as usual (vocals are never played by the bot). It applies the next time the game starts.",
           "The player the keyboard plays as in the game. Player 1 by default; Player 2 or more lets a second "
-          "player use the keyboard while player 1 has a controller."},
+          "player use the keyboard while player 1 has a controller.",
+          "RB4.exe compiles the game's own material sources (from your copy of the game) into shaders, and draws "
+          "those materials with them instead of translating the PS4's. Highway: the note highway's materials, which "
+          "are tested. Everything: the characters, crowd, venue and menus too. Off: "
+          "everything translated, as before. It applies the next time the game starts."},
       .choice_values = {{{"Vocals", "Guitar", "Drums"},
                          {"Vocals", "Guitar", "Drums"},
                          {"Vocals", "Guitar", "Drums"},
@@ -84,7 +89,8 @@ const GameTexts& GameTextsFor(uint32_t) {
                          {"Darker", "Slightly darker", "Default", "Slightly brighter", "Brighter"},
                          {"Game's own", "Trilinear"},
                          {"Every part", "Guitar", "Bass", "Drums"},
-                         {"Player 1", "Player 2", "Player 3", "Player 4"}}},
+                         {"Player 1", "Player 2", "Player 3", "Player 4"},
+                         {"Highway", "Everything", "Off"}}},
       .extracting_title = "Installing the game",
       .extracting_text =
           "RB4.exe installs the game, its update and its add-ons from your packages. This takes 10 to 30 "

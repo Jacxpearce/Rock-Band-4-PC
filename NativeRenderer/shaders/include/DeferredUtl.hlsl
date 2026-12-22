@@ -1,21 +1,28 @@
 // RB4Recomp's own DeferredUtl.hlsl (see Common.hlsl): the G-buffer a deferred material writes. Targets as in
-// the frame dumps: color (RGBA8 sRGB), pixel normals and vertex normals (A2B10G10R10).
-// shortcut: the packing is provisional until M3 compares it with the game's G-buffer.
+// the frame dumps: color (RGBA8 sRGB), pixel normals and vertex normals (A2B10G10R10). As the PS4 programs write
+// it (default, default_pbr, monkey_head, hair_config's DeferredNormalsAndZFill).
 #ifndef RB4_DEFERRED_UTL_HLSL
 #define RB4_DEFERRED_UTL_HLSL
 #include "Common.hlsl"
 #include "MaterialParams.hlsl"
 
-void DeferredWriteGBufferNormal(float3 camspacePixelNormal, out float4 gbuffer)
+// A normal as the G-buffer keeps it: x and z, and the sign of y in the 2-bit alpha (y is rebuilt from them).
+float4 EncodeGBufferNormal(float3 n, float b)
 {
-   gbuffer = float4(camspacePixelNormal * 0.5f + 0.5f, 0.0f);
+   return float4(n.x * 0.5f + 0.5f, n.z * 0.5f + 0.5f, b, sign(n.y) * 0.5f + 0.5f);
 }
 
-void DeferredWriteToGBuffer(MaterialParams p, float3 camspacePixelNormal, float3 camspaceVertexNormal,
-                            out float4 color0, out float4 gbuffer1, out float4 gbuffer2)
+void DeferredWriteGBufferNormal(float3 camspacePixelNormal, out float4 gbuffer)
 {
-   color0 = float4(p.color, p.metallicity);
-   gbuffer1 = float4(camspacePixelNormal * 0.5f + 0.5f, p.smoothness);
-   gbuffer2 = float4(camspaceVertexNormal * 0.5f + 0.5f, p.lightingPath == HX_LIGHTING_PATH_DEFERRED_EMISSIVE ? 1.0f : 0.0f);
+   gbuffer = EncodeGBufferNormal(camspacePixelNormal, 0.0f);
 }
+
+// A macro: a MaterialParams passed to a function is copied whole, which reads the fields the G-buffer leaves out
+// (alphaThreshold), and the PS4 programs bind nothing for those.
+#define DeferredWriteToGBuffer(p, camspacePixelNormal, camspaceVertexNormal, color0, gbuffer1, gbuffer2) \
+   { \
+      (color0) = float4((p).color, (p).metallicity); \
+      (gbuffer1) = EncodeGBufferNormal((camspacePixelNormal), (p).smoothness); \
+      (gbuffer2) = EncodeGBufferNormal((camspaceVertexNormal), 0.0f); \
+   }
 #endif

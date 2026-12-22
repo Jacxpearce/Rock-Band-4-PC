@@ -12,6 +12,7 @@ struct Hsv
 
 Hsv RgbToHsv(float3 c)
 {
+   c = saturate(c);
    float maxC = max(c.r, max(c.g, c.b));
    float minC = min(c.r, min(c.g, c.b));
    float d = maxC - minC;
@@ -44,4 +45,13 @@ Hsv Float3ToHsv(float3 c)
    o.v = c.z;
    return o;
 }
+float3 YCbCrToRgb(float3 c)
+{
+   // BT.709, as movie's PS4 program does it.
+   float y = 1.1644f * c.x - 0.072775f;
+   return float3(y + 1.7927f * c.z - 0.89635f, y - 0.2133f * c.y + 0.10665f - 0.5329f * c.z + 0.26645f,
+                 y + 2.1124f * c.y - 1.0562f);
+}
+float4 YCbCrToRgb(float4 c) { return float4(YCbCrToRgb(c.xyz), c.w); }
+
 #endif

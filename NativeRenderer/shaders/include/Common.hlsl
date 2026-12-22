@@ -4,10 +4,9 @@
 #ifndef RB4_COMMON_HLSL
 #define RB4_COMMON_HLSL
 
-// Platform: the D3D-style path of the generated sources.
-#define HX_PC 1
+// Platform: the D3D-style path of the generated sources. HX_PC and HX_XB1 stay undefined: movie.sgraph tests
+// whether they exist, and the game's movies are the PS4's Y and CbCr pair.
 #define HX_PS4 0
-#define HX_XB1 0
 #define HX_METAL 0
 
 // Program types and shading modes (our own numbering: only these headers and the runtime use it).
@@ -52,16 +51,39 @@
 #define HX_RT_SLICE_INDEX(index) 0
 #endif
 
-// Declarations.
-#define SEMANTIC(declaration, semantic) declaration : semantic
-// RB4_NO_CLIP_DISTANCE (the native materials, build_native_map.py): a plain varying, as clip distances
-// clip whether or not the draw enables them; the runtime keeps the translation of a draw that does.
-#if RB4_NO_CLIP_DISTANCE
-#define SEMANTIC_CLIP_DISTANCE(name) float4 name : TEXCOORD15
-#else
-#define SEMANTIC_CLIP_DISTANCE(name) float4 name : SV_ClipDistance0
+// Declarations. A varying sits where the game's programs put it: TEXCOORDn is parameter n of the PS4 vertex program,
+// whose translation a native pixel program reads (the depth passes need its exact positions). RB4_PS_CLIP_INPUT (1 or
+// 0) builds a pixel program for the emulator's clip distances (NVIDIA: inject_clip_distance_attributes.cpp): they
+// come first, at location 0, and a pixel behind any of their planes is discarded.
+#ifndef RB4_PS_CLIP_INPUT
+#define RB4_PS_CLIP_INPUT 0
 #endif
-#define HX_NO_PERSPECTIVE_SEMANTIC(declaration, semantic) noperspective declaration : semantic
+#define SEMANTIC(declaration, semantic) RB4_LOCATION_##semantic declaration : semantic
+#define SEMANTIC_CLIP_DISTANCE(name) float4 name : SV_ClipDistance0
+#define HX_NO_PERSPECTIVE_SEMANTIC(declaration, semantic) RB4_LOCATION_##semantic declaration : semantic
+#if RB4_PS_CLIP_INPUT
+#define RB4_LOCATION(n) [[vk::location(n + 1)]]
+#else
+#define RB4_LOCATION(n) [[vk::location(n)]]
+#endif
+#define RB4_LOCATION_TEXCOORD0 RB4_LOCATION(0)
+#define RB4_LOCATION_TEXCOORD1 RB4_LOCATION(1)
+#define RB4_LOCATION_TEXCOORD2 RB4_LOCATION(2)
+#define RB4_LOCATION_TEXCOORD3 RB4_LOCATION(3)
+#define RB4_LOCATION_TEXCOORD4 RB4_LOCATION(4)
+#define RB4_LOCATION_TEXCOORD5 RB4_LOCATION(5)
+#define RB4_LOCATION_TEXCOORD6 RB4_LOCATION(6)
+#define RB4_LOCATION_TEXCOORD7 RB4_LOCATION(7)
+#define RB4_LOCATION_TEXCOORD8 RB4_LOCATION(8)
+#define RB4_LOCATION_TEXCOORD9 RB4_LOCATION(9)
+// glslang expands a semantic before pasting it: the system values below by their SV_ names.
+#define RB4_LOCATION_SV_Position
+#define RB4_LOCATION_SV_IsFrontFace
+#define RB4_LOCATION_SV_RenderTargetArrayIndex
+#define RB4_LOCATION_SV_Target0
+#define RB4_LOCATION_SV_Target1
+#define RB4_LOCATION_SV_Target2
+#define RB4_LOCATION_SV_Target3
 #define HX_POSITION SV_Position
 #define HX_TARGET0 SV_Target0
 #define HX_TARGET1 SV_Target1
@@ -69,10 +91,18 @@
 #define HX_TARGET3 SV_Target3
 #define HX_FRONT_FACE SV_IsFrontFace
 #define HX_RENDER_TARGET_ARRAY_INDEX SV_RenderTargetArrayIndex
-#define STRUCT_ZERO_INIT(type, name) type name = (type)0
+#define STRUCT_ZERO_INIT(type, name) type name = (type)0; RB4_ZERO_INIT_##type
+#define RB4_ZERO_INIT_VsOutput
+#define RB4_ZERO_INIT_DebugParams
 #define VERTEX_FN
 #define PIXEL_FN
+#if RB4_PS_CLIP_INPUT
+#define STAGE_IN , [[vk::location(0)]] float4 rb4ClipDistances : RB4_CLIP_DISTANCES
+#define RB4_ZERO_INIT_PsOutput if (any(rb4ClipDistances < 0.0f)) discard;
+#else
 #define STAGE_IN
+#define RB4_ZERO_INIT_PsOutput
+#endif
 #define HX_MAX_VERTEX_COUNT(count) maxvertexcount(count)
 #define HX_GSINPUT_TRIANGLE triangle
 #define HX_TRIANGLE_STREAM TriangleStream
@@ -82,14 +112,15 @@
 #define HxCBuffer cbuffer
 #define HxTexture2D Texture2D
 #define HxTexture3D Texture3D
-#define HxTextureArray1D Texture1DArray
+// The emulator draws 1D images as 2D ones of height 1 (its view types), so they are declared as 2D here.
+#define HxTextureArray1D Texture2DArray
 #define HxTextureArray2D Texture2DArray
-#define HxTextureCube TextureCube
-#define HxTextureArrayCube TextureCubeArray
+// Cube maps are drawn as 2D arrays, 6 faces a cube (shadPS4): TiledFwdLightingImpl.hlsl does the cube math.
+#define HxTextureCube Texture2DArray
+#define HxTextureArrayCube Texture2DArray
 #define HX_SAMPLER_DEF(name, slot, metal_slot) SamplerState name : register(s##slot);
 #define HX_TEXTURE_DEF(type, sample_type, component_type, name, slot, metal_slot) type<sample_type> name : register(t##slot);
 #define HX_BUFFER_DEF(type, name, slot, metal_slot) StructuredBuffer<type> name : register(t##slot);
-#define HxNoPerspectiveFloat2 float2
 
 // The constant buffers' function parameters (Metal's): none here, the buffers are global.
 #define HX_USE_CBUFFER_Scene
@@ -148,6 +179,19 @@ float4 MakeFloat4(float2 v) { return float4(v, 0.0f, 1.0f); }
 float4 MakeFloat4(float3 v) { return float4(v, 1.0f); }
 float4 MakeFloat4(float4 v) { return v; }
 
+// The PS4's order of operations: equal edges give 0 (a saturated NaN) unless the ramp is infinite. ftue_mask
+// depends on it. saturate is a NaN-safe clamp (UseNumberMinMax in native_materials_source.cpp).
+float SmoothstepPs4(float a, float b, float v)
+{
+   float r = 1.0f / (b - a);
+   float t = saturate(v * r - a * r);
+   return t * t * (3.0f - 2.0f * t);
+}
+float2 SmoothstepPs4(float2 a, float2 b, float2 v) { return float2(SmoothstepPs4(a.x, b.x, v.x), SmoothstepPs4(a.y, b.y, v.y)); }
+float3 SmoothstepPs4(float3 a, float3 b, float3 v) { return float3(SmoothstepPs4(a.xy, b.xy, v.xy), SmoothstepPs4(a.z, b.z, v.z)); }
+float4 SmoothstepPs4(float4 a, float4 b, float4 v) { return float4(SmoothstepPs4(a.xy, b.xy, v.xy), SmoothstepPs4(a.zw, b.zw, v.zw)); }
+#define smoothstep SmoothstepPs4
+
 float OneMinus(float v) { return 1.0f - v; }
 float2 OneMinus(float2 v) { return 1.0f - v; }
 float3 OneMinus(float3 v) { return 1.0f - v; }
@@ -179,7 +223,7 @@ float4 RemapRange(float4 v, float inMin, float inMax, float outMin, float outMax
 {
    return outMin + (v - inMin) * (outMax - outMin) / (inMax - inMin);
 }
-float CalcLerpAmount(float v, float from, float to) { return saturate((v - from) / (to - from)); }
+float CalcLerpAmount(float from, float to, float v) { return (v - from) / (to - from); }  // not clamped (skin_config)
 bool NearlyEqual(float a, float b, float epsilon) { return abs(a - b) <= epsilon; }
 bool WithinRange(float v, float2 range) { return v >= range.x && v <= range.y; }
 float3 Reject(float3 v, float3 axis) { return v - axis * dot(v, axis); }
@@ -195,33 +239,33 @@ float3 GetTransformBasisX(float3x4 m) { return float3(m[0].x, m[1].x, m[2].x); }
 float3 GetTransformBasisY(float3x4 m) { return float3(m[0].y, m[1].y, m[2].y); }
 float3 GetTransformBasisZ(float3x4 m) { return float3(m[0].z, m[1].z, m[2].z); }
 
-// Sampling.
-float4 SampleTexture2D(Texture2D<float4> t, SamplerState s, float2 uv) { return t.Sample(s, uv); }
-float4 SampleTexture2DBias(Texture2D<float4> t, SamplerState s, float2 uv, float bias) { return t.SampleBias(s, uv, bias); }
-float4 SampleTexture2DLevel(Texture2D<float4> t, SamplerState s, float2 uv, float level) { return t.SampleLevel(s, uv, level); }
-float4 SampleTextureArray1D(Texture1DArray<float4> t, SamplerState s, float slice, float u) { return t.Sample(s, float2(u, slice)); }
-float4 SampleTextureArray1DLevel(Texture1DArray<float4> t, SamplerState s, float slice, float u, float level) { return t.SampleLevel(s, float2(u, slice), level); }
-float4 SampleTextureArray2D(Texture2DArray<float4> t, SamplerState s, float slice, float2 uv) { return t.Sample(s, float3(uv, slice)); }
-float2 GetTexture2DDimensions(Texture2D<float4> t)
-{
-   float w, h;
-   t.GetDimensions(w, h);
-   return float2(w, h);
-}
+// Sampling. Macros, not functions: glslang copies a texture or sampler argument into a local variable, which
+// Vulkan does not allow (without SPIRV-Tools' legalization, which the build does not have).
+#define SampleTexture2D(t, s, uv) ((t).Sample((s), (uv)))
+#define SampleTexture2DBias(t, s, uv, bias) ((t).SampleBias((s), (uv), (bias)))
+#define SampleTexture2DLevel(t, s, uv, level) ((t).SampleLevel((s), (uv), (level)))
+#define SampleTextureArray1D(t, s, slice, u) ((t).Sample((s), float3((u), 0.0f, (slice))))
+#define SampleTextureArray1DLevel(t, s, slice, u, level) ((t).SampleLevel((s), float3((u), 0.0f, (slice)), (level)))
+#define SampleTextureArray2D(t, s, slice, uv) ((t).Sample((s), float3((uv), (slice))))
+// A texture's size: GetDimensions is a statement, and a function taking the texture would hold it in a local variable,
+// which Vulkan does not allow. compile_materials.py's prepare() writes one Rb4TextureDimensions_<texture>() a texture.
+#define GetTexture2DDimensions(t) Rb4TextureDimensions_##t()
 float CalcMipBiasForPixelScale(float2 dimensions, float pixelsPerUnit, float scale)
 {
-   return log2(max(dimensions.x, dimensions.y) / max(pixelsPerUnit * scale, 1e-6f));
+   // skin_config's PS4 program: the scale over the texel's size, averaged over both axes.
+   return log2(scale / (pixelsPerUnit * (1.0f / dimensions.x + 1.0f / dimensions.y) * 0.5f));
 }
 
-// Screen positions: interpolated without perspective, so stored as is.
+// Screen positions, as the PS4 programs pass them: times w, with w, interpolated with perspective and divided after.
+#define HxNoPerspectiveFloat2 float3
 float2 ProjToScreenUV(float4 position) { return position.xy / position.w * float2(0.5f, -0.5f) + 0.5f; }
-float2 EncodeNoPerspective(float2 v, float w) { return v; }
-float2 DecodeNoPerspective(float2 v) { return v; }
+float3 EncodeNoPerspective(float2 v, float w) { return float3(v * w, w); }
+float2 DecodeNoPerspective(float3 v) { return v.xy / v.z; }
 
 float3 ApplyFacing(float3 normal, bool isFrontFacing) { return isFrontFacing ? normal : -normal; }
 
 // Colors: linear BT.709 into the render target's color space (the same here).
 float3 TransformBT709ToTargetColorspace(float3 c) { return c; }
-float CalcLuminance(float3 c) { return dot(c, float3(0.2126f, 0.7152f, 0.0722f)); }
+float CalcLuminance(float3 c) { return dot(c, float3(0.3f, 0.59f, 0.11f)); }
 
 #endif

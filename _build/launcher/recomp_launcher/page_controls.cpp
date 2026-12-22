@@ -1963,7 +1963,8 @@ std::vector<ControlDevice> App::ControlDevices() {
     chosen = std::min_element(pads.begin(), pads.end(), [&](const Pad& a, const Pad& b) { return rank(a) < rank(b); });
   }
   const bool microphone = game::kHasMicrophones && microphone_selected_;
-  const Pad* pad = microphone || keyboard_selected_ || pads.empty() ? nullptr : &*chosen;
+  const bool midi = midi_selected_;
+  const Pad* pad = microphone || midi || keyboard_selected_ || pads.empty() ? nullptr : &*chosen;
   std::vector<ControlDevice> devices;
   for (const Pad& p : pads) {
     ControlDevice d;
@@ -2025,7 +2026,7 @@ std::vector<ControlDevice> App::ControlDevices() {
     if (settings_.o.mnk) d.status = Format(t_.controls_player_n, std::to_string(KeyboardPlayer()));
 #endif
     d.dot = settings_.o.mnk ? col::kSuccess : 0;
-    d.chosen = !pad && !microphone;
+    d.chosen = !pad && !microphone && !midi;
     devices.push_back(std::move(d));
   }
   if (game::kHasMicrophones) {
@@ -2039,6 +2040,17 @@ std::vector<ControlDevice> App::ControlDevices() {
     d.chosen = microphone;
     devices.push_back(std::move(d));
   }
+#ifdef GAME_PS4_TITLE_ID
+  {
+    ControlDevice d;
+    d.kind = ControlDevice::Kind::kMidi;
+    d.name = "MIDI drums";
+    d.icon = Icon::kDrum;
+    d.status = MidiStatus(&d.dot);
+    d.chosen = midi;
+    devices.push_back(std::move(d));
+  }
+#endif
   // While Microsoft GameInput is missing: Xbox One guitars, which need it (chosen: its installer).
   const GameInputState gameinput = GameInputStatus();
   if ((gameinput == GameInputState::kMissing && GameInputInstallerFound()) || gameinput == GameInputState::kInstalling) {
@@ -2064,11 +2076,14 @@ void App::ChooseControlDevice(const ControlDevice& device) {
   }
   const bool mic = device.kind == ControlDevice::Kind::kMicrophone;
   const bool keyboard = device.kind == ControlDevice::Kind::kKeyboard;
-  if (mic != microphone_selected_ || keyboard != keyboard_selected_ || (!mic && !keyboard && device.id != selected_device_)) {
+  const bool midi = device.kind == ControlDevice::Kind::kMidi;
+  if (mic != microphone_selected_ || keyboard != keyboard_selected_ || midi != midi_selected_ ||
+      (!mic && !keyboard && !midi && device.id != selected_device_)) {
     StopListening();
     microphone_selected_ = mic;
     keyboard_selected_ = keyboard;
-    if (!mic && !keyboard) selected_device_ = device.id;
+    midi_selected_ = midi;
+    if (!mic && !keyboard && !midi) selected_device_ = device.id;
   }
 }
 
@@ -2508,6 +2523,12 @@ void App::ResetControlDevice(const ControlDevice& device) {
     } else {
       ResetKeyboard(o);
     }
+  } else if (device.kind == ControlDevice::Kind::kMidi) {
+    // The kit's player stays, as a controller's does.
+    const Options defaults;
+    o.midi_device = defaults.midi_device;
+    o.midi_min_velocity = defaults.midi_min_velocity;
+    o.midi_notes = defaults.midi_notes;
   } else {
     return;
   }
@@ -2518,6 +2539,12 @@ void App::OpenControlTips(const ControlDevice& device) {
   const bool microphone = device.kind == ControlDevice::Kind::kMicrophone;
   const bool has_pad = device.kind == ControlDevice::Kind::kPad;
   if (device.kind == ControlDevice::Kind::kGameInput) return;
+#ifdef GAME_PS4_TITLE_ID
+  if (device.kind == ControlDevice::Kind::kMidi) {
+    OpenMidiTips();
+    return;
+  }
+#endif
   SDL_JoystickType kind = has_pad ? device.joystick : SDL_JOYSTICK_TYPE_GAMEPAD;
   bool guitar = kind == SDL_JOYSTICK_TYPE_GUITAR;
   bool drums = kind == SDL_JOYSTICK_TYPE_DRUM_KIT || (has_pad && PlaysDrums(PadKey(device.id)));

@@ -26,7 +26,7 @@ MaterialParams GetDefaultMaterialParams()
    p.alpha = 1.0f;
    p.alphaThreshold = 0.0f;
    p.metallicity = 0.0f;
-   p.smoothness = 0.5f;
+   p.smoothness = 0.25f;  // default.sgraph's G-buffer
    p.emissive = 0.0f;
    p.dielectricSpecularReflectance = 0.04f;
    p.opacity = 1.0f;
@@ -36,10 +36,11 @@ MaterialParams GetDefaultMaterialParams()
    return p;
 }
 
-// Smoothness lowered where the normal changes quickly across a pixel (less specular shimmer).
+// Smoothness lowered where the normal changes quickly across a pixel (less specular shimmer), as default_pbr's
+// PS4 program does it.
 float AdjustSmoothness(float smoothness, float decay, float3 normalDdx, float3 normalDdy)
 {
-   float variance = dot(normalDdx, normalDdx) + dot(normalDdy, normalDdy);
-   return smoothness * saturate(1.0f - variance * decay);
+   float variance = 0.25f * (length(normalDdx) + length(normalDdy));
+   return max(saturate(smoothness), 1e-4f) * exp(-decay * variance);
 }
 #endif

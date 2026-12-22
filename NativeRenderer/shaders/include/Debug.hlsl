@@ -36,8 +36,13 @@ struct DebugParams
 
 bool ShouldDebugModeAlphaCut(int debugMode) { return true; }
 
-void CalcDebugPSColor(DebugParams p, inout float4 color)
-{
-   color = p.debugColor;
-}
+// The FastCheap mode's shading: a fixed light from the camera's side, as its PS4 programs do it. The engine's debug
+// views (DebugMisc) are not written: RB4.exe keeps those programs translated.
+// A macro: passing the whole DebugParams would read the Debug buffer, which the PS4's programs do not have.
+#if (HX_SHADING_MODE == HX_SHADING_MODE_FAST_CHEAP)
+#define CalcDebugPSColor(params, color) \
+   (color).rgb *= dot((params).vertexParams.normal, float3(0.1f, -0.3f, 0.9487f)) * 0.5f + 0.5f
+#else
+#define CalcDebugPSColor(params, color)
+#endif
 #endif

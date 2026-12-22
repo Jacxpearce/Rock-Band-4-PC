@@ -320,6 +320,7 @@ void App::StopListening() {
   listen_bind_ = -1;
   pad_listen_ = -1;
   song_listen_ = -1;
+  midi_listen_ = -1;
   if (WhammyCalibrating()) whammy_cal_.step = WhammyCalibration::kOff;
   held_modifiers_ = 0;
   modifier_pressed_ = false;

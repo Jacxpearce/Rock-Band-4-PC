@@ -1,0 +1,206 @@
+From db7db194dcd8ddd6ebbb99fec892678c7aebdb21 Mon Sep 17 00:00:00 2001
+From: RB4Recomp <rb4@local>
+Date: Mon, 21 Dec 2026 17:07:06 -0500
+Subject: [PATCH] rb4: native materials: pixel programs drawn alone with the
+ translated vertex program (its depth pass matches), a .clip.spv variant for
+ NVIDIA's emulated clip distances, parameters checked
+
+---
+ src/rb4/native_materials.cpp                  | 54 +++++++++++++++----
+ src/rb4/native_materials.h                    |  8 +--
+ .../renderer_vulkan/vk_pipeline_cache.cpp     | 28 +++++-----
+ 3 files changed, 65 insertions(+), 25 deletions(-)
+
+diff --git a/src/rb4/native_materials.cpp b/src/rb4/native_materials.cpp
+index 95666739..a1b52755 100644
+--- a/src/rb4/native_materials.cpp
++++ b/src/rb4/native_materials.cpp
+@@ -26,7 +26,8 @@ namespace {
+ 
+ // --- user\native_materials\map.txt ---
+ //
+-//   program <hash> <vs|ps> <spv file> <material>
++//   program <hash> <vs|ps> <spv file> <material>   (a pixel program's <file>.clip.spv beside it: the
++//                                                   variant for emulated clip distances)
+ //   slot <usage> <api slot> <sgpr>     (the PS4 header's input usage slots)
+ //   input <semantic> <vgpr>            (a vertex program's inputs)
+ 
+@@ -42,6 +43,7 @@ struct Program {
+     std::vector<Slot> slots;
+     std::unordered_map<u32, u32> input_vgpr; // Forge's semantic (our input location) to its VGPR
+     std::vector<u32> spv;
++    std::vector<u32> spv_clip; // a pixel program reading the emulated clip distances (location 0)
+ };
+ 
+ std::once_flag g_once;
+@@ -67,15 +69,24 @@ void Load() {
+             Program p;
+             p.vertex = stage == "vs";
+             std::getline(in, p.material);
+-            std::ifstream spv(dir / file, std::ios::binary);
+-            const std::string bytes{std::istreambuf_iterator<char>(spv), {}};
+-            if (bytes.size() < 20 || bytes.size() % 4 != 0) {
++            const auto read = [&dir](const std::string& name, std::vector<u32>& words) {
++                std::ifstream spv(dir / name, std::ios::binary);
++                const std::string bytes{std::istreambuf_iterator<char>(spv), {}};
++                if (bytes.size() < 20 || bytes.size() % 4 != 0) {
++                    return false;
++                }
++                words.resize(bytes.size() / 4);
++                std::memcpy(words.data(), bytes.data(), bytes.size());
++                return true;
++            };
++            if (!read(file, p.spv)) {
+                 LOG_ERROR(Render_Vulkan, "native materials: {} is missing or not SPIR-V", file);
+                 program = nullptr;
+                 continue;
+             }
+-            p.spv.resize(bytes.size() / 4);
+-            std::memcpy(p.spv.data(), bytes.data(), bytes.size());
++            if (!p.vertex && file.ends_with(".spv")) {
++                read(file.substr(0, file.size() - 4) + ".clip.spv", p.spv_clip);
++            }
+             program = &(g_programs[std::strtoull(hash.c_str(), nullptr, 16)] = std::move(p));
+         } else if (kind == "slot" && program) {
+             Slot s;
+@@ -269,7 +280,12 @@ std::optional<std::vector<u32>> Build(const Shader::Info& info,
+         return std::nullopt;
+     }
+ 
+-    std::vector<u32> spv = p.spv;
++    const bool clip_input = !vertex && runtime_info.hw.fs.clip_distance_emulation;
++    if (clip_input && p.spv_clip.empty()) {
++        Note(hash, p, "kept: the draw's clip distances are emulated and there is no .clip.spv");
++        return std::nullopt;
++    }
++    std::vector<u32> spv = clip_input ? p.spv_clip : p.spv;
+     Module m(spv);
+ 
+     // What the translation does that ours does not.
+@@ -279,8 +295,8 @@ std::optional<std::vector<u32>> Build(const Shader::Info& info,
+             Note(hash, p, "kept: clip_disable, depth -1..1 or user clip planes");
+             return std::nullopt;
+         }
+-        // Clip distances: ours writes them (SV_ClipDistance0, 4 planes) when the draw enables
+-        // them, which the translation writes zero beyond what the program exports.
++        // Clip distances: none. Where the draw has them, NVIDIA's emulation hands them to the pixel
++        // program at location 0 (inject_clip_distance_attributes.cpp), which ours does not write.
+         u32 draw_clip = 0;
+         for (const auto& outputs : vs.outputs) {
+             for (const auto output : outputs) {
+@@ -293,7 +309,7 @@ std::optional<std::vector<u32>> Build(const Shader::Info& info,
+             const u32* builtin = m.Decoration(id, Deco::BuiltIn);
+             ours_clip |= spv[at + 3] == Storage::Output && builtin && *builtin == BuiltInClipDistance;
+         }
+-        if ((draw_clip > 0) != ours_clip) {
++        if (draw_clip > 0 || ours_clip) {
+             Note(hash, p, "kept: the draw has {} clip distances, ours {}", draw_clip,
+                  ours_clip ? "4" : "none");
+             return std::nullopt;
+@@ -304,6 +320,24 @@ std::optional<std::vector<u32>> Build(const Shader::Info& info,
+             Note(hash, p, "kept: dual source blending");
+             return std::nullopt;
+         }
++        // Inputs: ours read the PS4 vertex program's parameters at their indices (Common.hlsl's
++        // RB4_LOCATION), past the emulated clip distances (location 0, counted in num_inputs).
++        const u32 base = clip_input ? 1 : 0;
++        for (const auto& [id, at] : m.variables) {
++            const u32* location = m.Decoration(id, Deco::Location);
++            if (!location || spv[at + 3] != Storage::Input || (clip_input && *location == 0)) {
++                continue;
++            }
++            bool written = false;
++            for (u32 i = 0; i + base < fs.num_inputs && !written; ++i) {
++                written = !fs.inputs[i].IsDefault() && fs.inputs[i].param_index + base == *location;
++            }
++            if (!written) {
++                Note(hash, p, "kept: it reads parameter {}, which the vertex program does not pass",
++                     *location - base);
++                return std::nullopt;
++            }
++        }
+     }
+ 
+     // Bindings: the translated program's buffers, then its images, then its samplers.
+diff --git a/src/rb4/native_materials.h b/src/rb4/native_materials.h
+index f4501c16..21ddfb15 100644
+--- a/src/rb4/native_materials.h
++++ b/src/rb4/native_materials.h
+@@ -26,9 +26,11 @@ struct Bindings;
+ // entry, its constant buffers become the storage buffers the pipeline binds, and its vertex inputs
+ // (Forge's semantics) take the locations of the fetch shader's attributes that fill the same VGPRs.
+ // Its render targets get the translation's export swizzle. A program that does not fit (a resource or
+-// input with no match, a render target the translation converts, clip distances the draw does not
+-// match) keeps its translation, logged once. A pipeline uses native programs only for both its vertex
+-// and pixel programs (PipelineCache::UseNativeModules): the two share their own interface.
++// input with no match, a render target the translation converts, clip distances) keeps its
++// translation, logged once. A native pixel program reads the translated vertex program's parameters
++// and is used alone; a native vertex program only with a native pixel program
++// (PipelineCache::UseNativeModules). The tool builds pixel programs only: a native vertex program's
++// positions differ a little from the translated depth pass's.
+ namespace Rb4::NativeMaterials {
+ 
+ // Whether `pgm_hash` has a native program (the pipeline cache's preload leaves it to be built).
+diff --git a/src/video_core/renderer_vulkan/vk_pipeline_cache.cpp b/src/video_core/renderer_vulkan/vk_pipeline_cache.cpp
+index e3a4c220..e4a6260f 100644
+--- a/src/video_core/renderer_vulkan/vk_pipeline_cache.cpp
++++ b/src/video_core/renderer_vulkan/vk_pipeline_cache.cpp
+@@ -617,9 +617,8 @@ bool PipelineCache::RefreshGraphicsStages() {
+ }
+ 
+ void PipelineCache::UseNativeModules() {
+-    // RB4 (rb4/native_materials.h): a pipeline of a vertex program and, if it has one, a pixel
+-    // program, both with native programs, uses both. One alone stays translated: the two native
+-    // programs share their own interface, not the translated one.
++    // RB4 (rb4/native_materials.h): a native pixel program reads the translated vertex program's
++    // parameters, so it is used alone; a native vertex program only with a native pixel program.
+     constexpr auto vs = static_cast<u32>(SwStage::Vertex);
+     constexpr auto fs = static_cast<u32>(SwStage::Fragment);
+     if (native_modules.empty() || !infos[vs]) {
+@@ -630,20 +629,25 @@ void PipelineCache::UseNativeModules() {
+             return;
+         }
+     }
+-    const auto native_vs = native_modules.find(modules[vs]);
+-    const auto native_fs = infos[fs] ? native_modules.find(modules[fs]) : native_modules.end();
+-    if (native_vs == native_modules.end() || (infos[fs] && native_fs == native_modules.end())) {
++    const auto none = native_modules.end();
++    const auto native_fs = infos[fs] ? native_modules.find(modules[fs]) : none;
++    const auto native_vs =
++        native_fs != none || !infos[fs] ? native_modules.find(modules[vs]) : none;
++    if (native_vs == none && native_fs == none) {
+         return;
+     }
+-    modules[vs] = native_vs->second;
+-    if (infos[fs]) {
++    if (native_vs != none) {
++        modules[vs] = native_vs->second;
++    }
++    if (native_fs != none) {
+         modules[fs] = native_fs->second;
+     }
+     if (native_pairs_logged.insert(HashCombine(infos[vs]->pgm_hash,
+                                                infos[fs] ? infos[fs]->pgm_hash : 0))
+             .second) {
+-        LOG_INFO(Render_Vulkan, "native materials: vs {:#x} with fs {:#x} drawn natively",
+-                 infos[vs]->pgm_hash, infos[fs] ? infos[fs]->pgm_hash : 0);
++        LOG_INFO(Render_Vulkan, "native materials: vs {:#x} ({}) with fs {:#x} ({}) drawn",
++                 infos[vs]->pgm_hash, native_vs != none ? "native" : "translated",
++                 infos[fs] ? infos[fs]->pgm_hash : 0, native_fs != none ? "native" : "translated");
+     }
+ }
+ 
+@@ -677,8 +681,8 @@ vk::ShaderModule PipelineCache::CompileModule(Shader::Info& info, Shader::Runtim
+         module = CompileSPV(*patch, instance.GetDevice());
+     } else {
+         module = CompileSPV(spv, instance.GetDevice());
+-        // A native material's program is kept beside the translation: RefreshGraphicsKey uses it
+-        // only with its partner's (UseNativeModules).
++        // A native material's program is kept beside the translation: RefreshGraphicsKey picks it
++        // (UseNativeModules).
+         if (const auto native = Rb4::NativeMaterials::Build(info, runtime_info, start)) {
+             native_modules[module] = CompileSPV(*native, instance.GetDevice());
+         }
+-- 
+2.43.0
+

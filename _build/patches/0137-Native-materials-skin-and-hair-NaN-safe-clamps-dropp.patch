@@ -1,0 +1,217 @@
+From bce4e835c1e4fae367522090df95d5ba9d145365 Mon Sep 17 00:00:00 2001
+From: RB4Recomp <rb4@local>
+Date: Mon, 21 Dec 2026 23:23:54 -0500
+Subject: [PATCH] Native materials: skin and hair, NaN-safe clamps, dropped
+ textures, no developer views
+
+The pixel programs were compared with the PS4's in two interpreters on the same inputs. min, max and
+clamp take the PS4's NaN rule; a sample of a texture the PS4 program does not have is 0; skin and hair
+are no longer refused; DEBUG_MISC and WIREFRAME are.
+---
+ src/rb4/native_materials.cpp        |  2 +-
+ src/rb4/native_materials_source.cpp | 97 +++++++++++++++++------------
+ src/rb4/native_materials_source.h   |  7 ++-
+ 3 files changed, 62 insertions(+), 44 deletions(-)
+
+diff --git a/src/rb4/native_materials.cpp b/src/rb4/native_materials.cpp
+index a0ce166f..d3322f05 100644
+--- a/src/rb4/native_materials.cpp
++++ b/src/rb4/native_materials.cpp
+@@ -329,7 +329,7 @@ std::optional<std::vector<u32>> Build(const Shader::Info& info,
+     }
+     std::vector<u32> spv = clip_input ? p.spv_clip : p.spv;
+     // What the PS4 compiler folded or dropped goes, so ours reads no more than the PS4 program does.
+-    FoldZeros(spv);
++    FoldZeros(spv, [&](u32 slot) { return FlatIndex(p, info, 't', slot).has_value(); });
+     EliminateDeadCode(spv);
+     Module m(spv);
+ 
+diff --git a/src/rb4/native_materials_source.cpp b/src/rb4/native_materials_source.cpp
+index 4c8ef8c5..d61e29c0 100644
+--- a/src/rb4/native_materials_source.cpp
++++ b/src/rb4/native_materials_source.cpp
+@@ -5,6 +5,7 @@
+ #include <cctype>
+ #include <cstring>
+ #include <fstream>
++#include <functional>
+ #include <map>
+ #include <mutex>
+ #include <regex>
+@@ -215,42 +216,6 @@ std::string SplitMatrixSwizzles(const std::string& line) {
+     return out;
+ }
+ 
+-// Whether the source's sections for a shading mode light with the skin or hair model (a mode that
+-// only writes their normals is fine), which the headers do not have yet (TiledFwdLightingImpl.hlsl
+-// is the standard model's).
+-bool UsesUnwrittenLighting(const std::string& text, const std::string& mode) {
+-    // The sources mark each mode's code with "// ===== FwdLitOpaque Shading Mode =====" (the mode's
+-    // name in other case, without underscores); a section runs to the next mark.
+-    const auto squash = [](std::string_view name) {
+-        std::string out;
+-        for (const char c : name) {
+-            if (c != '_') {
+-                out += char(std::tolower(static_cast<unsigned char>(c)));
+-            }
+-        }
+-        return out;
+-    };
+-    const std::string wanted = squash(mode);
+-    constexpr std::string_view mark = "// ===== ";
+-    for (size_t at = text.find(mark); at != std::string::npos;) {
+-        const size_t name = at + mark.size();
+-        const size_t name_end = text.find(" Shading Mode", name);
+-        const size_t next = text.find(mark, name);
+-        if (name_end != std::string::npos && name_end < next &&
+-            squash(std::string_view{text}.substr(name, name_end - name)) == wanted) {
+-            const std::string_view section =
+-                std::string_view{text}.substr(at, (next == std::string::npos ? text.size() : next) - at);
+-            if ((section.find("HX_LIGHTING_PATH_FWD_LIT_SKIN") != std::string_view::npos ||
+-                 section.find("HX_LIGHTING_PATH_FWD_LIT_HAIR") != std::string_view::npos) &&
+-                section.find("CalcTiledFwdLighting") != std::string_view::npos) {
+-                return true;
+-            }
+-        }
+-        at = next;
+-    }
+-    return false;
+-}
+-
+ // The changes made to a source: its locals TiledLightingBuffers and BRDFTextures (structs of
+ // buffers and textures, which SPIR-V cannot hold) go, the forward lighting is included before the
+ // pixel program's function (TiledFwdLightingImpl.hlsl), GetTexture2DDimensions(t) gets one
+@@ -384,12 +349,33 @@ u32 BufferParameters(const std::vector<u32>& w) {
+     return count;
+ }
+ 
++// The PS4's min, max and clamp give the other operand for a NaN (a saturated 0/0 is 0 there, and the
++// materials rely on it); GLSL's leave the result undefined. NMin, NMax and NClamp are the PS4's.
++void UseNumberMinMax(std::vector<u32>& spv) {
++    u32 glsl = 0;
++    for (size_t i = 5; i < spv.size();) {
++        const u32 op = spv[i] & 0xFFFF, n = spv[i] >> 16;
++        if (n == 0 || i + n > spv.size()) {
++            return;
++        }
++        if (op == 11 && n >= 3 &&
++            std::string_view{reinterpret_cast<const char*>(&spv[i + 2])}.starts_with("GLSL.std.450")) {
++            glsl = spv[i + 1];
++        } else if (op == 12 && n > 5 && spv[i + 3] == glsl) {
++            u32& inst = spv[i + 4];
++            inst = inst == 37 ? 79 : inst == 40 ? 80 : inst == 43 ? 81 : inst;
++        }
++        i += n;
++    }
++}
++
+ } // namespace
+ 
+-void FoldZeros(std::vector<u32>& spv) {
++void FoldZeros(std::vector<u32>& spv, const std::function<bool(u32 slot)>& has_texture) {
+     constexpr u32 kTypeFloat = 22, kConstant = 43, kConstantNull = 46, kFunction = 54,
+                   kParameter = 55, kFunctionEnd = 56, kCall = 57, kVariable = 59, kLoad = 61,
+                   kStore = 62, kCopyObject = 83, kExtImport = 11, kExtInst = 12, kReturnValue = 254;
++    UseNumberMinMax(spv);
+     struct Inst {
+         size_t at;
+         u32 op, n;
+@@ -402,6 +388,9 @@ void FoldZeros(std::vector<u32>& spv) {
+     };
+     std::vector<Function> functions;
+     std::unordered_map<u32, u32> float_width, null_of;
++    // Samples of a texture the PS4 program does not have, by result id.
++    std::unordered_map<u32, u32> binding_of, pointee_of;
++    std::unordered_set<u32> image_types, absent_textures, absent_samples;
+     std::unordered_set<u32> constants, zero_constants;
+     u32 glsl = 0;
+     for (size_t i = 5; i < spv.size();) {
+@@ -412,6 +401,25 @@ void FoldZeros(std::vector<u32>& spv) {
+         }
+         const size_t k = insts.size();
+         insts.push_back({i, op, n});
++        if (op == 71 && n >= 4 && w[2] == 33) { // OpDecorate Binding
++            binding_of[w[1]] = w[3];
++        } else if (op == 25) { // OpTypeImage
++            image_types.insert(w[1]);
++        } else if (op == 32 && n >= 4) { // OpTypePointer
++            pointee_of[w[1]] = w[3];
++        } else if (op == kVariable && functions.empty() && n >= 4) {
++            const auto binding = binding_of.find(w[2]);
++            if (has_texture && binding != binding_of.end() &&
++                image_types.contains(pointee_of[w[1]]) && !has_texture(binding->second)) {
++                absent_textures.insert(w[2]);
++            }
++        } else if ((op == kLoad || op == 86) && n >= 4) { // 86: OpSampledImage
++            if (absent_textures.contains(w[3]) || absent_samples.contains(w[3])) {
++                absent_samples.insert(w[2]);
++            }
++        } else if ((op == 87 || op == 88) && absent_samples.contains(w[3])) { // OpImageSample*Lod
++            absent_samples.insert(w[2]);
++        }
+         if (op == kFunction && n >= 3) {
+             functions.push_back({w[2], k, k, {}});
+         } else if (op == kParameter && n >= 3 && !functions.empty()) {
+@@ -553,6 +561,12 @@ void FoldZeros(std::vector<u32>& spv) {
+                 }
+                 const u32 r = w[2];
+                 switch (in.op) {
++                case 87:
++                case 88:
++                    if (absent_samples.contains(r)) {
++                        zero(r);
++                    }
++                    break;
+                 case kLoad:
+                     if (points_to_zero(w[3])) {
+                         zero(r);
+@@ -1065,6 +1079,11 @@ std::unordered_map<u64, SourceProgram> IndexPixelPrograms(const fs::path& assets
+ std::optional<std::vector<u32>> CompilePixelProgram(const SourceProgram& program,
+                                                     const fs::path& headers, bool clip_input,
+                                                     std::string& error) {
++    // The game's developer views, never drawn in play: their headers are not checked against the PS4's.
++    if (program.mode == "DEBUG_MISC" || program.mode == "WIREFRAME") {
++        error = "a developer view (" + program.mode + ")";
++        return std::nullopt;
++    }
+     const auto mode = ModeNumber(headers, program.mode);
+     if (!mode) {
+         error = "shading mode " + program.mode + " is not in Common.hlsl";
+@@ -1075,10 +1094,6 @@ std::optional<std::vector<u32>> CompilePixelProgram(const SourceProgram& program
+         error = "its source could not be read from the archives";
+         return std::nullopt;
+     }
+-    if (UsesUnwrittenLighting(text, program.mode)) {
+-        error = "skin or hair lighting, which TiledFwdLightingImpl.hlsl does not have yet";
+-        return std::nullopt;
+-    }
+     static std::once_flag init;
+     std::call_once(init, [] { glslang::InitializeProcess(); });
+ 
+diff --git a/src/rb4/native_materials_source.h b/src/rb4/native_materials_source.h
+index 8339b88f..13459a90 100644
+--- a/src/rb4/native_materials_source.h
++++ b/src/rb4/native_materials_source.h
+@@ -4,6 +4,7 @@
+ #pragma once
+ 
+ #include <filesystem>
++#include <functional>
+ #include <optional>
+ #include <string>
+ #include <unordered_map>
+@@ -63,7 +64,9 @@ void EliminateDeadCode(std::vector<u32>& spv);
+ // lerp(x, y, 0) are x, also through a local variable written once with a constant and through a
+ // small function such as MakeFloat4(0). A folded result becomes a copy of what it equals, so what
+ // only fed the term (a panning time, a texture a graph multiplies by 0) is dead code. Run before
+-// EliminateDeadCode.
+-void FoldZeros(std::vector<u32>& spv);
++// EliminateDeadCode. A sample of a texture `has_texture` says the PS4 program does not have (by its
++// t register) is 0 too: the PS4 compiler only drops a texture whose sample it multiplies by 0, such
++// as the diffuse light probes under a metallicity it knows is 1 (gem_cymbal).
++void FoldZeros(std::vector<u32>& spv, const std::function<bool(u32 slot)>& has_texture = {});
+ 
+ } // namespace Rb4::NativeMaterials
+-- 
+2.43.0
+

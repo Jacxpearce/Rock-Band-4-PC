@@ -1,0 +1,279 @@
+From 01ed6cd9b9dc2b0bc617970a045434b9a0d65e25 Mon Sep 17 00:00:00 2001
+From: RB4Recomp <rb4@local>
+Date: Mon, 21 Dec 2026 15:28:49 -0500
+Subject: [PATCH] rb4: native materials: vertex and pixel programs swapped only
+ together, render target swizzle, clip distances
+
+---
+ src/rb4/native_materials.cpp                  | 92 +++++++++++++++----
+ src/rb4/native_materials.h                    |  6 +-
+ .../renderer_vulkan/vk_pipeline_cache.cpp     | 39 +++++++-
+ .../renderer_vulkan/vk_pipeline_cache.h       |  7 ++
+ 4 files changed, 123 insertions(+), 21 deletions(-)
+
+diff --git a/src/rb4/native_materials.cpp b/src/rb4/native_materials.cpp
+index 009d088d..95666739 100644
+--- a/src/rb4/native_materials.cpp
++++ b/src/rb4/native_materials.cpp
+@@ -114,15 +114,16 @@ constexpr u32 TypeInt = 21, TypeFloat = 22, TypeVector = 23, TypeImage = 25, Typ
+               TypeSampledImage = 27, TypeArray = 28, TypeRuntimeArray = 29, TypeStruct = 30,
+               TypePointer = 32, Function = 54, FunctionCall = 57, Variable = 59,
+               ImageTexelPointer = 60, Load = 61, Store = 62, CopyMemory = 63, AccessChain = 65,
+-              InBoundsAccessChain = 66, ArrayLength = 68, Decorate = 71;
++              InBoundsAccessChain = 66, ArrayLength = 68, Decorate = 71, VectorShuffle = 79;
+ }
+ namespace Deco {
+ constexpr u32 Block = 2, BufferBlock = 3, BuiltIn = 11, Location = 30, Binding = 33,
+               DescriptorSet = 34;
+ }
+ namespace Storage {
+-constexpr u32 UniformConstant = 0, Input = 1, Uniform = 2, StorageBuffer = 12;
++constexpr u32 UniformConstant = 0, Input = 1, Uniform = 2, Output = 3, StorageBuffer = 12;
+ }
++constexpr u32 BuiltInClipDistance = 3;
+ 
+ struct Module {
+     std::vector<u32>& w;
+@@ -268,6 +269,9 @@ std::optional<std::vector<u32>> Build(const Shader::Info& info,
+         return std::nullopt;
+     }
+ 
++    std::vector<u32> spv = p.spv;
++    Module m(spv);
++
+     // What the translation does that ours does not.
+     if (vertex) {
+         const auto& vs = runtime_info.hw.vs;
+@@ -275,14 +279,25 @@ std::optional<std::vector<u32>> Build(const Shader::Info& info,
+             Note(hash, p, "kept: clip_disable, depth -1..1 or user clip planes");
+             return std::nullopt;
+         }
++        // Clip distances: ours writes them (SV_ClipDistance0, 4 planes) when the draw enables
++        // them, which the translation writes zero beyond what the program exports.
++        u32 draw_clip = 0;
+         for (const auto& outputs : vs.outputs) {
+             for (const auto output : outputs) {
+-                if (output >= Shader::Output::ClipDist0 && output <= Shader::Output::ClipDist7) {
+-                    Note(hash, p, "kept: the draw enables clip distances (ours has none)");
+-                    return std::nullopt;
+-                }
++                draw_clip += output >= Shader::Output::ClipDist0 &&
++                             output <= Shader::Output::ClipDist7;
+             }
+         }
++        bool ours_clip = false;
++        for (const auto& [id, at] : m.variables) {
++            const u32* builtin = m.Decoration(id, Deco::BuiltIn);
++            ours_clip |= spv[at + 3] == Storage::Output && builtin && *builtin == BuiltInClipDistance;
++        }
++        if ((draw_clip > 0) != ours_clip) {
++            Note(hash, p, "kept: the draw has {} clip distances, ours {}", draw_clip,
++                 ours_clip ? "4" : "none");
++            return std::nullopt;
++        }
+     } else {
+         const auto& fs = runtime_info.hw.fs;
+         if (fs.dual_source_blending) {
+@@ -291,9 +306,6 @@ std::optional<std::vector<u32>> Build(const Shader::Info& info,
+         }
+     }
+ 
+-    std::vector<u32> spv = p.spv;
+-    Module m(spv);
+-
+     // Bindings: the translated program's buffers, then its images, then its samplers.
+     u32 next = start.unified;
+     std::vector<u32> buffer_binding, image_binding, sampler_binding;
+@@ -444,24 +456,70 @@ std::optional<std::vector<u32>> Build(const Shader::Info& info,
+             *location = *to;
+         }
+     } else {
+-        // Render targets the translation converts or swizzles on export stay translated.
++        // Render targets: the translation exports component swizzle.Map(i) to component i
++        // (frontend/translate/export.cpp); ours does too, by a shuffle before each store. One the
++        // translation converts stays translated.
+         const auto& fs = runtime_info.hw.fs;
+-        AmdGpu::CompMapping identity{};
+-        identity.array = {AmdGpu::CompSwizzle::Red, AmdGpu::CompSwizzle::Green,
+-                          AmdGpu::CompSwizzle::Blue, AmdGpu::CompSwizzle::Alpha};
++        std::unordered_map<u32, std::pair<u32, std::array<u32, 4>>> swizzles; // var: type, map
+         for (const auto& [id, at] : m.variables) {
+             const u32* location = m.Decoration(id, Deco::Location);
+-            if (!location || spv[at + 3] != 3 /* Output */ || *location >= fs.color_buffers.size()) {
++            if (!location || spv[at + 3] != Storage::Output ||
++                *location >= fs.color_buffers.size()) {
+                 continue;
+             }
+             const auto& target = fs.color_buffers[*location];
+             if (target.num_conversion != AmdGpu::NumberConversion::None ||
+-                !(target.swizzle == identity) || target.blend_self_scale ||
++                target.blend_self_scale ||
+                 AmdGpu::GetNumberClass(target.num_format) != AmdGpu::NumberClass::Float) {
+-                Note(hash, p, "kept: render target {} is converted, swizzled or not float",
+-                     *location);
++                Note(hash, p,
++                     "kept: render target {}: conversion {}, blend self scale {}, number format {}",
++                     *location, u32(target.num_conversion), target.blend_self_scale,
++                     u32(target.num_format));
++                return std::nullopt;
++            }
++            const std::array<u32, 4> map{target.swizzle.Map(0), target.swizzle.Map(1),
++                                         target.swizzle.Map(2), target.swizzle.Map(3)};
++            if (map == std::array<u32, 4>{0, 1, 2, 3}) {
++                continue;
++            }
++            const u32 type = m.Pointee(id).second;
++            const auto vec = m.types.find(type);
++            if (vec == m.types.end() || m.Op(vec->second) != Op::TypeVector ||
++                spv[vec->second + 3] != 4) {
++                Note(hash, p, "kept: render target {} is swizzled and not a float4", *location);
+                 return std::nullopt;
+             }
++            swizzles[id] = {type, map};
++        }
++        if (!swizzles.empty()) {
++            std::vector<u32> out(spv.begin(), spv.begin() + 5);
++            u32 bound = spv[3];
++            bool in_function = false;
++            for (size_t i = 5; i < spv.size();) {
++                const u32 op = spv[i] & 0xFFFF, n = spv[i] >> 16;
++                in_function |= op == Op::Function;
++                const auto swizzle = in_function && n >= 3 ? swizzles.find(spv[i + 1])
++                                                           : swizzles.end();
++                if (swizzle != swizzles.end() && op == Op::Store) {
++                    const u32 shuffled = bound++;
++                    const auto& [type, map] = swizzle->second;
++                    out.insert(out.end(), {(9u << 16) | Op::VectorShuffle, type, shuffled,
++                                           spv[i + 2], spv[i + 2], map[0], map[1], map[2],
++                                           map[3]});
++                    out.insert(out.end(), spv.begin() + i, spv.begin() + i + n);
++                    out[out.size() - n + 2] = shuffled;
++                } else if (in_function && n >= 4 &&
++                           (op == Op::AccessChain || op == Op::InBoundsAccessChain) &&
++                           swizzles.contains(spv[i + 3])) {
++                    Note(hash, p, "kept: a swizzled render target is written by component");
++                    return std::nullopt;
++                } else {
++                    out.insert(out.end(), spv.begin() + i, spv.begin() + i + n);
++                }
++                i += n;
++            }
++            out[3] = bound;
++            spv = std::move(out);
+         }
+     }
+ 
+diff --git a/src/rb4/native_materials.h b/src/rb4/native_materials.h
+index e00d839b..f4501c16 100644
+--- a/src/rb4/native_materials.h
++++ b/src/rb4/native_materials.h
+@@ -25,8 +25,10 @@ struct Bindings;
+ // takes the binding of the translated program's resource read from the same user SGPR or table
+ // entry, its constant buffers become the storage buffers the pipeline binds, and its vertex inputs
+ // (Forge's semantics) take the locations of the fetch shader's attributes that fill the same VGPRs.
+-// A program that does not fit (a resource or input with no match, a render target the translation
+-// converts, clip distances) keeps its translation, logged once.
++// Its render targets get the translation's export swizzle. A program that does not fit (a resource or
++// input with no match, a render target the translation converts, clip distances the draw does not
++// match) keeps its translation, logged once. A pipeline uses native programs only for both its vertex
++// and pixel programs (PipelineCache::UseNativeModules): the two share their own interface.
+ namespace Rb4::NativeMaterials {
+ 
+ // Whether `pgm_hash` has a native program (the pipeline cache's preload leaves it to be built).
+diff --git a/src/video_core/renderer_vulkan/vk_pipeline_cache.cpp b/src/video_core/renderer_vulkan/vk_pipeline_cache.cpp
+index 7d99f2f5..e3a4c220 100644
+--- a/src/video_core/renderer_vulkan/vk_pipeline_cache.cpp
++++ b/src/video_core/renderer_vulkan/vk_pipeline_cache.cpp
+@@ -612,9 +612,41 @@ bool PipelineCache::RefreshGraphicsStages() {
+         }
+     }
+ 
++    UseNativeModules();
+     return true;
+ }
+ 
++void PipelineCache::UseNativeModules() {
++    // RB4 (rb4/native_materials.h): a pipeline of a vertex program and, if it has one, a pixel
++    // program, both with native programs, uses both. One alone stays translated: the two native
++    // programs share their own interface, not the translated one.
++    constexpr auto vs = static_cast<u32>(SwStage::Vertex);
++    constexpr auto fs = static_cast<u32>(SwStage::Fragment);
++    if (native_modules.empty() || !infos[vs]) {
++        return;
++    }
++    for (u32 stage = 0; stage < MaxShaderStages; ++stage) {
++        if (infos[stage] && stage != vs && stage != fs) {
++            return;
++        }
++    }
++    const auto native_vs = native_modules.find(modules[vs]);
++    const auto native_fs = infos[fs] ? native_modules.find(modules[fs]) : native_modules.end();
++    if (native_vs == native_modules.end() || (infos[fs] && native_fs == native_modules.end())) {
++        return;
++    }
++    modules[vs] = native_vs->second;
++    if (infos[fs]) {
++        modules[fs] = native_fs->second;
++    }
++    if (native_pairs_logged.insert(HashCombine(infos[vs]->pgm_hash,
++                                               infos[fs] ? infos[fs]->pgm_hash : 0))
++            .second) {
++        LOG_INFO(Render_Vulkan, "native materials: vs {:#x} with fs {:#x} drawn natively",
++                 infos[vs]->pgm_hash, infos[fs] ? infos[fs]->pgm_hash : 0);
++    }
++}
++
+ bool PipelineCache::RefreshComputeKey() {
+     Shader::Backend::Bindings binding{};
+     const auto& cs_pgm = liverpool->GetCsRegs();
+@@ -643,10 +675,13 @@ vk::ShaderModule PipelineCache::CompileModule(Shader::Info& info, Shader::Runtim
+     if (is_patched) {
+         LOG_INFO(Loader, "Loaded patch for {} shader {:#x}", info.hw_stage, info.pgm_hash);
+         module = CompileSPV(*patch, instance.GetDevice());
+-    } else if (const auto native = Rb4::NativeMaterials::Build(info, runtime_info, start)) {
+-        module = CompileSPV(*native, instance.GetDevice());
+     } else {
+         module = CompileSPV(spv, instance.GetDevice());
++        // A native material's program is kept beside the translation: RefreshGraphicsKey uses it
++        // only with its partner's (UseNativeModules).
++        if (const auto native = Rb4::NativeMaterials::Build(info, runtime_info, start)) {
++            native_modules[module] = CompileSPV(*native, instance.GetDevice());
++        }
+     }
+ 
+     RegisterShaderBinary(std::move(spv), info.pgm_hash, perm_idx);
+diff --git a/src/video_core/renderer_vulkan/vk_pipeline_cache.h b/src/video_core/renderer_vulkan/vk_pipeline_cache.h
+index d863594d..9a3fab79 100644
+--- a/src/video_core/renderer_vulkan/vk_pipeline_cache.h
++++ b/src/video_core/renderer_vulkan/vk_pipeline_cache.h
+@@ -3,6 +3,8 @@
+ 
+ #pragma once
+ 
++#include <unordered_set>
++
+ #include <variant>
+ #include <tsl/robin_map.h>
+ #include "shader_recompiler/profile.h"
+@@ -102,6 +104,7 @@ public:
+     }
+ 
+ private:
++    void UseNativeModules();
+     bool RefreshGraphicsKey();
+     bool RefreshGraphicsStages();
+     bool RefreshComputeKey();
+@@ -140,6 +143,10 @@ private:
+     ComputePipelineKey compute_key{};
+     u32 num_new_pipelines{}; // new pipelines added to the cache since the game start
+ 
++    // RB4 native materials: a translated module's native program, and the pairs logged.
++    tsl::robin_map<vk::ShaderModule, vk::ShaderModule> native_modules;
++    std::unordered_set<u64> native_pairs_logged;
++
+     // Only if Config::collectShadersForDebug()
+     tsl::robin_map<vk::ShaderModule,
+                    std::vector<std::variant<GraphicsPipelineKey, ComputePipelineKey>>>
+-- 
+2.43.0
+

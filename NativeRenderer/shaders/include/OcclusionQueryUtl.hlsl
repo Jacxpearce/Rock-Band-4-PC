@@ -4,8 +4,8 @@
 #define RB4_OCCLUSION_QUERY_UTL_HLSL
 #include "Common.hlsl"
 
-float CalcOcclusionQueryCoverage(float2 params, StructuredBuffer<uint> coverage)
-{
-   return saturate((float)coverage[(uint)params.x] / max(params.y, 1.0f));
-}
+// A macro, as a buffer passed to a function needs variable pointers in SPIR-V. The slot is rounded to the nearest
+// (the PS4 program's v_rndne_f32).
+#define CalcOcclusionQueryCoverage(params, coverage) \
+   saturate((float)(coverage)[(uint)round((params).x)] / max((params).y, 1.0f))
 #endif

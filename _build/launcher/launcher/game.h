@@ -166,7 +166,11 @@ inline constexpr std::array<const char*, 2> kTextureFilteringValues{"game", "tri
 inline constexpr std::array<const char*, 4> kBotPartValues{"all", "guitar", "bass", "drums"};
 // The keyboard's player (Controls > Keyboard > Player; RB4.exe's pad library gives it the keyboard).
 inline constexpr std::array<const char*, 4> kKeyboardPlayerValues{"1", "2", "3", "4"};
-inline constexpr std::array<Choice, 15> kChoices{{
+// Settings > Developer Settings > Native shaders (RB4.exe's rb4/native_materials.cpp): the materials drawn with
+// shaders compiled from the game's own material sources instead of translated: the highway's, every material's, or
+// none.
+inline constexpr std::array<const char*, 3> kNativeMaterialsValues{"track", "all", "off"};
+inline constexpr std::array<Choice, 16> kChoices{{
     {.cvar = "rb4_player1_instrument", .values = kInstrumentValues, .default_value = "controller", .group = ToggleGroup::kControlsGlyphs, .quoted = true},
     {.cvar = "rb4_player2_instrument", .values = kInstrumentValues, .default_value = "controller", .group = ToggleGroup::kControlsGlyphs, .quoted = true},
     {.cvar = "rb4_player3_instrument", .values = kInstrumentValues, .default_value = "controller", .group = ToggleGroup::kControlsGlyphs, .quoted = true},
@@ -182,6 +186,7 @@ inline constexpr std::array<Choice, 15> kChoices{{
     {.cvar = "rb4_texture_filtering", .values = kTextureFilteringValues, .default_value = "game", .group = ToggleGroup::kUpscaling, .quoted = true},
     {.cvar = "rb4_bot_part", .values = kBotPartValues, .default_value = "all", .group = ToggleGroup::kDeveloper, .quoted = true, .needs = "rb4_bot"},
     {.cvar = "rb4_keyboard_player", .values = kKeyboardPlayerValues, .default_value = "1", .group = ToggleGroup::kControlsGlyphs, .quoted = true},
+    {.cvar = "rb4_native_materials", .values = kNativeMaterialsValues, .default_value = "off", .group = ToggleGroup::kDeveloper, .quoted = true},
 }};
 inline constexpr bool kHighwayPreview = false;
 inline constexpr HighwayGallery kHighwayGallery{};

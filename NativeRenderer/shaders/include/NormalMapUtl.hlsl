@@ -6,21 +6,16 @@
 float3 DecodeNormalMap(float2 xy)
 {
    xy = xy * 2.0f - 1.0f;
-   return float3(xy, sqrt(saturate(1.0f - dot(xy, xy))));
+   return float3(xy.x, -xy.y, sqrt(saturate(1.0f - dot(xy, xy))));  // green points down, as the game's programs read it
 }
-float3 EncodeNormalMap(float3 n) { return n * 0.5f + 0.5f; }
+float3 EncodeNormalMap(float3 n) { return float3(n.x * 0.5f + 0.5f, -n.y * 0.5f + 0.5f, saturate(n.z)); }
 
-float3 SampleNormalMapBias(Texture2D<float4> t, SamplerState s, float2 uv, float bias)
-{
-   return DecodeNormalMap(t.SampleBias(s, uv, bias).xy);
-}
-float3 SampleNormalMapBiasWithStrength(Texture2D<float4> t, SamplerState s, float2 uv, float bias, float3 strength)
-{
-   float3 n = SampleNormalMapBias(t, s, uv, bias);
-   return normalize(float3(n.xy * strength.xy, n.z));
-}
-float3 SampleNormalMapArray(Texture2DArray<float4> t, SamplerState s, float slice, float2 uv)
-{
-   return DecodeNormalMap(t.Sample(s, float3(uv, slice)).xy);
-}
+// As default_pbr's PS4 program does it: every component scaled, then normalized.
+float3 ApplyNormalMapStrength(float3 n, float3 strength) { return normalize(n * strength); }
+
+// Macros, as in Common.hlsl's sampling: no texture or sampler argument.
+#define SampleNormalMapBias(t, s, uv, bias) DecodeNormalMap((t).SampleBias((s), (uv), (bias)).xy)
+#define SampleNormalMapBiasWithStrength(t, s, uv, bias, strength) \
+   ApplyNormalMapStrength(SampleNormalMapBias(t, s, uv, bias), (strength))
+#define SampleNormalMapArray(t, s, slice, uv) DecodeNormalMap((t).Sample((s), float3((uv), (slice))).xy)
 #endif

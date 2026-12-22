@@ -1,0 +1,75 @@
+From e016ab08fac11d082eb2baf33d7d15cf8d8fb145 Mon Sep 17 00:00:00 2001
+From: RB4Recomp <rb4@local>
+Date: Mon, 21 Dec 2026 22:25:07 -0500
+Subject: [PATCH] rb4: native materials: only a mode that lights with skin or
+ hair is refused (found by the sources' mode marks), not one that writes their
+ normals
+
+---
+ src/rb4/native_materials_source.cpp | 41 ++++++++++++++++++++++-------
+ 1 file changed, 31 insertions(+), 10 deletions(-)
+
+diff --git a/src/rb4/native_materials_source.cpp b/src/rb4/native_materials_source.cpp
+index a8ee7a72..4c8ef8c5 100644
+--- a/src/rb4/native_materials_source.cpp
++++ b/src/rb4/native_materials_source.cpp
+@@ -2,6 +2,7 @@
+ // SPDX-License-Identifier: GPL-2.0-or-later
+ 
+ #include <algorithm>
++#include <cctype>
+ #include <cstring>
+ #include <fstream>
+ #include <map>
+@@ -214,18 +215,38 @@ std::string SplitMatrixSwizzles(const std::string& line) {
+     return out;
+ }
+ 
+-// Whether the source's sections for a shading mode light with the skin or hair model, which the
+-// headers do not have yet (TiledFwdLightingImpl.hlsl is the standard model's).
++// Whether the source's sections for a shading mode light with the skin or hair model (a mode that
++// only writes their normals is fine), which the headers do not have yet (TiledFwdLightingImpl.hlsl
++// is the standard model's).
+ bool UsesUnwrittenLighting(const std::string& text, const std::string& mode) {
+-    const std::string start = "HX_SHADING_MODE == HX_SHADING_MODE_" + mode + ")";
+-    for (size_t at = text.find(start); at != std::string::npos; at = text.find(start, at + 1)) {
+-        size_t end = text.find("\n#el", at);
+-        end = std::min(end, text.find("\n#endif", at));
+-        const std::string_view section{text.data() + at, std::min(end, text.size()) - at};
+-        if (section.find("HX_LIGHTING_PATH_FWD_LIT_SKIN") != std::string_view::npos ||
+-            section.find("HX_LIGHTING_PATH_FWD_LIT_HAIR") != std::string_view::npos) {
+-            return true;
++    // The sources mark each mode's code with "// ===== FwdLitOpaque Shading Mode =====" (the mode's
++    // name in other case, without underscores); a section runs to the next mark.
++    const auto squash = [](std::string_view name) {
++        std::string out;
++        for (const char c : name) {
++            if (c != '_') {
++                out += char(std::tolower(static_cast<unsigned char>(c)));
++            }
++        }
++        return out;
++    };
++    const std::string wanted = squash(mode);
++    constexpr std::string_view mark = "// ===== ";
++    for (size_t at = text.find(mark); at != std::string::npos;) {
++        const size_t name = at + mark.size();
++        const size_t name_end = text.find(" Shading Mode", name);
++        const size_t next = text.find(mark, name);
++        if (name_end != std::string::npos && name_end < next &&
++            squash(std::string_view{text}.substr(name, name_end - name)) == wanted) {
++            const std::string_view section =
++                std::string_view{text}.substr(at, (next == std::string::npos ? text.size() : next) - at);
++            if ((section.find("HX_LIGHTING_PATH_FWD_LIT_SKIN") != std::string_view::npos ||
++                 section.find("HX_LIGHTING_PATH_FWD_LIT_HAIR") != std::string_view::npos) &&
++                section.find("CalcTiledFwdLighting") != std::string_view::npos) {
++                return true;
++            }
+         }
++        at = next;
+     }
+     return false;
+ }
+-- 
+2.43.0
+

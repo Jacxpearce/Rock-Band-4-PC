@@ -27,6 +27,7 @@
 #include "game.h"
 #include "launcher_log.h"
 #include "launcher_version.h"
+#include "midi_kit.h"
 #include "ui/backdrop.h"
 #include "ui/board.h"
 #include "ui/gfx.h"
@@ -252,7 +253,7 @@ bool App::Busy() const {
   bool updating = update == Update::State::kDownloading || update == Update::State::kVerifying ||
                   update == Update::State::kInstalling;
   // focus_page_ waits for the page, which the first run's screens do not draw.
-  return listen_bind_ >= 0 || pad_listen_ >= 0 || song_listen_ >= 0 || whammy_cal_.step != WhammyCalibration::kOff ||
+  return listen_bind_ >= 0 || pad_listen_ >= 0 || song_listen_ >= 0 || midi_listen_ >= 0 || midi_kit::Open() || whammy_cal_.step != WhammyCalibration::kOff ||
          FocusRequested() ||
          Animating() || BackdropBusy() || top_pill_moving_ ||
          (focus_page_ && !installing_ && profile_dialog_ == ProfileDialog::kNone) || controls_focus_mapping_ ||
@@ -279,7 +280,8 @@ std::string App::BusyReasons() const {
   auto add = [&reasons](bool on, const char* name) {
     if (on) reasons += std::string(reasons.empty() ? "" : ", ") + name;
   };
-  add(listen_bind_ >= 0 || pad_listen_ >= 0 || song_listen_ >= 0, "a key being assigned");
+  add(midi_kit::Open(), "a MIDI drum kit's rows");
+  add(listen_bind_ >= 0 || pad_listen_ >= 0 || song_listen_ >= 0 || midi_listen_ >= 0, "a key being assigned");
   add(whammy_cal_.step != WhammyCalibration::kOff, "the whammy calibration");
   add(FocusRequested(), "a focus request");
   add(Animating() || BackdropBusy(), "an animation");
@@ -978,6 +980,7 @@ void App::FrameContents(ImVec2 size) {
   if (mic_meter_frame_ != ImGui::GetFrameCount()) {
     CloseMicMeter();
   }
+  midi_kit::EndFrame(game_running_);
   // The control a controller enters the page on: the page's choice (PLAY), or its first.
   ImGuiID first = CapturedFirstItem();
   if (!page_focus_) {

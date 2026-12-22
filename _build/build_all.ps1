@@ -242,6 +242,9 @@ $fonts = Join-Path $LauncherDir 'recomp_launcher\fonts'
 foreach ($filter in 'Oswald-SemiBold.ttf', 'SourceSans3-Regular.ttf', 'SourceSans3-SemiBold.ttf', 'OFL-*.txt') {
     CopyFiles $fonts $filter (Join-Path $Out 'fonts')
 }
+# The native renderer's shader headers (RB4Recomp's own, NativeRenderer\shaders\include): RB4.exe compiles the game's
+# material shaders against them, from the player's archives (the emulator's rb4/native_materials_source.h).
+CopyTree (Join-Path $Root '..\NativeRenderer\shaders\include') (Join-Path $Out 'native_shaders\include')
 # ForgeTool, the LibForge fork's command line (LGPL 2.1, D:\LibForge-RE\LibForge): the Convert tab's converter, in
 # forgetool\ next to the launcher. Built there with its build.ps1; skipped with a warning when it is not built.
 $LibForge = 'D:\LibForge-RE\LibForge'
@@ -294,6 +297,7 @@ foreach ($file in 'RB4.exe', 'RB4Native.exe', 'Rock Band 4 Launcher.exe', 'gxnov
 CopyTree (Join-Path $Out 'licenses') (Join-Path $dist 'licenses')
 if (Test-Path -LiteralPath (Join-Path $Out 'glyphs')) { CopyTree (Join-Path $Out 'glyphs') (Join-Path $dist 'glyphs') }
 CopyTree (Join-Path $Out 'fonts') (Join-Path $dist 'fonts')
+CopyTree (Join-Path $Out 'native_shaders') (Join-Path $dist 'native_shaders')
 CopyFiles (Join-Path $Root 'patches') '*.patch' (Join-Path $dist 'source\emulator')
 CopyFiles $LauncherDir '*.patch' (Join-Path $dist 'source\launcher')
 if (Test-Path -LiteralPath (Join-Path $Out 'onyx')) { CopyTree (Join-Path $Out 'onyx') (Join-Path $dist 'onyx') }

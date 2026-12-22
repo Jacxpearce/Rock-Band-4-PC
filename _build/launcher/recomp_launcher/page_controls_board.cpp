@@ -123,7 +123,7 @@ void App::ControlsBoard(const ImRect& window) {
   using Clock = std::chrono::steady_clock;
   const Clock::time_point now = Clock::now();
   // A button or a key not pressed in time: the assignment ends unchanged (6 s).
-  if ((listen_bind_ >= 0 || pad_listen_ >= 0 || song_listen_ >= 0) && now - listen_started_ > kListenTimeout) {
+  if ((listen_bind_ >= 0 || pad_listen_ >= 0 || song_listen_ >= 0 || midi_listen_ >= 0) && now - listen_started_ > kListenTimeout) {
     StopListening();
   }
   const bool popup = ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId) || confirm_.open || info_.open ||
@@ -235,6 +235,11 @@ void App::ControlsBoard(const ImRect& window) {
     case ControlDevice::Kind::kMicrophone:
       MicControlRows(rows);
       break;
+#ifdef GAME_PS4_TITLE_ID
+    case ControlDevice::Kind::kMidi:
+      MidiControlRows(rows);
+      break;
+#endif
     default:
       break;
   }
@@ -704,7 +709,7 @@ void App::ControlsBoard(const ImRect& window) {
       }
     } else if (row.kind == ControlRow::Kind::kBind) {
       keys.push_back({PadButton::kA, t_.hint_assign, 0});
-      if (!row.slots[size_t(slot_selected)].empty()) keys.push_back({PadButton::kX, t_.hint_clear, 1});
+      if (row.clear && !row.slots[size_t(slot_selected)].empty()) keys.push_back({PadButton::kX, t_.hint_clear, 1});
     } else if (row.kind == ControlRow::Kind::kSensor) {
       keys.push_back({PadButton::kA, row.calibrating ? t_.calibrating : t_.hint_calibrate, 0});
       if (row.calibrating) {
@@ -846,7 +851,7 @@ void App::ControlsBoard(const ImRect& window) {
         controls_hints_ = on_axis ? (row.calibrating ? 6 : 3) : row.listening >= 0 ? 5 : 1;
         py += Px(26.0f);
         const bool two = row.slots.size() > 1;
-        const char* caps = row.keys ? (two ? t_.keys_two : t_.key_one) : (two ? t_.slots_two : t_.slot_one);
+        const char* caps = !row.slot_name.empty() ? row.slot_name.c_str() : row.keys ? (two ? t_.keys_two : t_.key_one) : (two ? t_.slots_two : t_.slot_one);
         if (!on_axis) {
           DrawLabel(kSmallCaps, ImVec2(inner.Min.x, py), ink::kWarmNote, Upper(caps));
           py += LineHeight(kSmallCaps) + Px(12.0f);
@@ -861,7 +866,7 @@ void App::ControlsBoard(const ImRect& window) {
           const bool this_one = int(s) == slot_selected;
           FillRect(b, waiting ? Fade(col::kAccent, 0.10f) : state.hovered ? Hex(0xFFFFFF, 20) : Hex(0xFFFFFF, 13), 14.0f);
           if (waiting || (this_one && two)) StrokeRect(b, waiting ? col::kAccent : Hex(0xFFFFFF, 40), 14.0f, waiting ? 2.0f : 1.0f);
-          const char* name = two ? (s == 0 ? t_.slot_primary : t_.slot_secondary) : (row.keys ? t_.key_one : t_.slot_one);
+          const char* name = two ? (s == 0 ? t_.slot_primary : t_.slot_secondary) : !row.slot_name.empty() ? row.slot_name.c_str() : (row.keys ? t_.key_one : t_.slot_one);
           LabelMid(kSmallCaps, b.Min.x + Px(18.0f), b.GetCenter().y, ink::kWarmNote, Upper(name));
           const float right = b.Max.x - Px(18.0f);
           if (waiting) {

@@ -95,7 +95,7 @@ class App {
   std::string BusyReasons() const;
   // A key is being assigned: the controller does not navigate meanwhile (B cancels).
   bool Listening() const {
-    return listen_bind_ >= 0 || pad_listen_ >= 0 || song_listen_ >= 0 || WhammyCalibrating();
+    return listen_bind_ >= 0 || pad_listen_ >= 0 || song_listen_ >= 0 || midi_listen_ >= 0 || WhammyCalibrating();
   }
   // A controller button was just assigned: the controller does nothing until its buttons are up.
   bool GamepadLocked() const { return pad_release_wait_; }
@@ -349,6 +349,9 @@ class App {
   void KeyboardPlayerRows(std::vector<ControlRow>& rows);       // the keyboard's player, then PlayerRows
   int KeyboardPlayer() const;                                   // 1-4
   bool PlaysDrumsInGame(int player) const;                     // rb4_player<N>_instrument is drums
+  void MidiControlRows(std::vector<ControlRow>& rows);         // a MIDI drum kit's (page_midi.cpp)
+  std::string MidiStatus(ImU32* dot);
+  void OpenMidiTips();
 #endif
   void MicControlRows(std::vector<ControlRow>& rows);
   void ResetControlDevice(const ControlDevice& device);
@@ -538,6 +541,8 @@ class App {
   // The control of Guitar Hero III's layout in a song waiting for an input (SongRows), or -1, and which of its two
   // chips; each stick (left, right) was at rest when the wait began: only then can it be the input pushed.
   int song_listen_ = -1;
+  int midi_listen_ = -1;  // a MIDI kit's pad waiting for its note (page_midi.cpp's kPads)
+  unsigned midi_listen_seen_ = 0;  // the hits before it
   int song_listen_slot_ = 0;
   std::array<bool, 2> song_stick_free_{};
   // The assignment of a whammy bar or a tilt (page_controls.cpp): pushed all the way or tilted and held (the axis that
@@ -571,6 +576,7 @@ class App {
   // The Controls tab's microphone (page_microphone.cpp): chosen among the devices; its recording device heard for the
   // level meter while its rows are drawn (closed in the first frame without them).
   bool microphone_selected_ = false;
+  bool midi_selected_ = false;  // the MIDI drum kit's rows
   // The Controls tab's table (launcher next, option C): the controller whose layout is open under its row; the
   // keyboard card's keys open; a whammy bar's or tilt's assignment asked from a row's button, started by AxisRow; the
   // keyboard card drawing KeyRows without its on/off switch (the card has it).

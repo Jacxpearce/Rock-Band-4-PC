@@ -281,6 +281,13 @@ struct Options {
   // Each player's controller (the Controls tab's P1-P4): its serial number or GUID (App::PadKey), "" for the next one
   // connected. RB4Native.exe's pad library reads player1_controller to player4_controller.
   std::array<std::string, 4> player_controllers;
+  // A MIDI drum kit (a PlayStation 4 game's Controls tab, page_midi.cpp): the player it plays drums for (1-4, 0 none),
+  // its MIDI input's name ("" for every one), the lightest hit that counts (1-127), and the notes given to a pad
+  // ("38=Snare,49=Crash"; the others keep the usual kits' notes). RB4.exe reads them (src/input/midi_drums.cpp).
+  int midi_player = 0;
+  std::string midi_device;
+  int midi_min_velocity = 10;
+  std::string midi_notes;
 
   // Singing (game::kHasMicrophones, the Controls tab): the recording device of each of the game's USB microphones
   // (the SDK's usb_microphone_1 and _2, recomp change 55: a device's name, kSystemMicrophone for the system's default,

@@ -1,7 +1,5 @@
 // RB4Recomp's own TiledFwdLightingUtl.hlsl (see Common.hlsl): forward lighting of transparent and forward-lit
 // pixels from the tiled light lists the lighting compute passes build (32x32 tiles, 8 depth slices).
-// shortcut: the light records and the lighting itself are provisional until M2 reads the buffers' layouts and M3
-// compares the result with the game's frames; for now, directional lights and the ambient term.
 #ifndef RB4_TILED_FWD_LIGHTING_UTL_HLSL
 #define RB4_TILED_FWD_LIGHTING_UTL_HLSL
 #include "Common.hlsl"
@@ -142,32 +140,14 @@ struct BRDFTextures
    SamplerState lightingModelExtraSampler0;
    Texture2D<float4> lightingModelExtraTex1;
    SamplerState lightingModelExtraSampler1;
-   Texture1DArray<float4> functionTable;
+   Texture2DArray<float4> functionTable;  // a 1D table, drawn as 2D (Common.hlsl)
    SamplerState functionTableSampler;
 };
 
-// The light lists and lighting textures: the sources gather them in a local TiledLightingBuffers, which SPIR-V
-// cannot hold (a struct of buffers), so compile_materials.py drops that local and its assignments, and the
-// lighting reads the material's own globals (gDirectionalLights, gAmbientOcclusion...) at the call.
-float3 CalcTiledFwdLightingFromBuffers(TiledFwdLightingParams p, MaterialParams m,
-                                       StructuredBuffer<CSLightDirectional> directionalLights,
-                                       Texture2D<float4> ambientOcclusion, SamplerState ambientOcclusionSampler)
-{
-   float3 n = normalize(p.camspaceNormal);
-   float3 v = normalize(-p.camspacePos);
-   float3 radiance = 0.0f;
-   for (uint i = 0; i < p.numDirectionalLights; ++i)
-   {
-      CSLightDirectional light = directionalLights[i];
-      radiance += CalcStandardLighting(m, n, v, -light.directionCamSpace) * light.color;
-   }
-   float ao = ambientOcclusion.SampleLevel(ambientOcclusionSampler, p.screenUV, 0.0f).r;
-   radiance += m.color * ao * 0.03f + m.emissive;
-   return radiance;
-}
-
-#define CalcTiledFwdLightingOpaque(params, material, brdf, buffers) \
-   CalcTiledFwdLightingFromBuffers(params, material, gDirectionalLights, gAmbientOcclusion, gSeparateSampler_Clamp_Bilinear)
-#define CalcTiledFwdLightingTransparent(params, material, brdf, buffers) \
-   CalcTiledFwdLightingFromBuffers(params, material, gDirectionalLights, gAmbientOcclusion, gSeparateSampler_Clamp_Bilinear)
+// The lighting itself is TiledFwdLightingImpl.hlsl's, included before the pixel program's function, where the
+// material has declared the light lists and lighting textures. The sources gather those in locals (BRDFTextures,
+// TiledLightingBuffers) that SPIR-V cannot hold (structs of textures and buffers): compile_materials.py and RB4.exe
+// drop the locals and their assignments, and the lighting reads the globals.
+#define CalcTiledFwdLightingOpaque(params, material, brdf, buffers) Rb4TiledFwdLightingOpaque(params, material)
+#define CalcTiledFwdLightingTransparent(params, material, brdf, buffers) Rb4TiledFwdLightingTransparent(params, material)
 #endif

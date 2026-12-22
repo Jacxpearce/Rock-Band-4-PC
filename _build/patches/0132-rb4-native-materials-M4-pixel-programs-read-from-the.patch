@@ -1,0 +1,730 @@
+From 7e8d081cdcb650e430e50d8a3df315a1e4b15358 Mon Sep 17 00:00:00 2001
+From: RB4Recomp <rb4@local>
+Date: Mon, 21 Dec 2026 18:32:39 -0500
+Subject: [PATCH] rb4: native materials (M4): pixel programs read from the
+ game's archives and compiled with glslang when first drawn
+ (rb4_native_materials: track, all or off)
+
+---
+ CMakeLists.txt                      |   4 +
+ src/rb4/launcher_mode.cpp           |   9 +
+ src/rb4/native_materials.cpp        |  62 ++++-
+ src/rb4/native_materials.h          |  17 +-
+ src/rb4/native_materials_source.cpp | 414 ++++++++++++++++++++++++++++
+ src/rb4/native_materials_source.h   |  56 ++++
+ 6 files changed, 548 insertions(+), 14 deletions(-)
+ create mode 100644 src/rb4/native_materials_source.cpp
+ create mode 100644 src/rb4/native_materials_source.h
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 9df284ad..d2e97faf 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -1192,6 +1192,8 @@ set(SHADPS4_OBJECT_SOURCES
+     src/rb4/controller_remap.h
+     src/rb4/native_materials.cpp
+     src/rb4/native_materials.h
++    src/rb4/native_materials_source.cpp
++    src/rb4/native_materials_source.h
+     src/rb4/trophy_list.h
+     src/rb4/gfx_stats.h
+     src/rb4/game_install.cpp
+@@ -1227,6 +1229,8 @@ target_link_libraries(shadps4 PRIVATE Freetype::Freetype rtmidi)
+ target_link_libraries(shadps4 PRIVATE libprotobuf)
+ target_link_libraries(shadps4 PRIVATE ZArchive::zarchive)
+ target_link_libraries(shadps4 PRIVATE zstd::libzstd)
++# The native materials compile the game's material shaders (rb4/native_materials_source.cpp).
++target_link_libraries(shadps4 PRIVATE glslang::glslang glslang::glslang-default-resource-limits)
+ # Rock Band 4's replacements install themselves in the emulator (src/rb4/hooks.cpp).
+ target_compile_definitions(shadps4 PRIVATE RB4_HOOKS_IN_EMULATOR)
+ 
+diff --git a/src/rb4/launcher_mode.cpp b/src/rb4/launcher_mode.cpp
+index 9828855e..55ca262e 100644
+--- a/src/rb4/launcher_mode.cpp
++++ b/src/rb4/launcher_mode.cpp
+@@ -2,6 +2,7 @@
+ // SPDX-License-Identifier: GPL-2.0-or-later
+ 
+ #include "rb4/launcher_mode.h"
++#include "rb4/native_materials.h"
+ #include "rb4/controller_remap.h"
+ 
+ #include <algorithm>
+@@ -486,6 +487,14 @@ void ApplyLauncherOptions() {
+             EmulatorSettings.SetVblankFrequency(static_cast<u32>(fps));
+         }
+     }
++    // The native renderer's materials (rb4/native_materials.h): rb4_native_materials "track" (the
++    // highway's, the default), "all" or "off".
++    {
++        const auto* value = get("rb4_native_materials");
++        const std::string choice =
++            value && (*value == "all" || *value == "off") ? *value : std::string{"track"};
++        NativeMaterials::UseGameArchives(ExecutableFolder(), choice);
++    }
+     // Compiled shaders are kept between runs (user\cache\CUSA02084), so a shader stalls the
+     // renderer only the first time it is ever seen, not once each start. A folder of files, each
+     // written beside its blob and renamed into place, which survives the quit prompt's sudden exit;
+diff --git a/src/rb4/native_materials.cpp b/src/rb4/native_materials.cpp
+index 6a861572..87983337 100644
+--- a/src/rb4/native_materials.cpp
++++ b/src/rb4/native_materials.cpp
+@@ -15,6 +15,7 @@
+ #include "common/logging/log.h"
+ #include "common/path_util.h"
+ #include "rb4/native_materials.h"
++#include "rb4/native_materials_source.h"
+ #include "shader_recompiler/backend/bindings.h"
+ #include "shader_recompiler/frontend/fetch_shader.h"
+ #include "shader_recompiler/info.h"
+@@ -24,19 +25,13 @@
+ namespace Rb4::NativeMaterials {
+ namespace {
+ 
+-// --- user\native_materials\map.txt ---
++// --- user\native_materials\map.txt (a developer's own build, which wins over the archives) ---
+ //
+ //   program <hash> <vs|ps> <spv file> <material>   (a pixel program's <file>.clip.spv beside it: the
+ //                                                   variant for emulated clip distances)
+ //   slot <usage> <api slot> <sgpr>     (the PS4 header's input usage slots)
+ //   input <semantic> <vgpr>            (a vertex program's inputs)
+ 
+-struct Slot {
+-    std::string usage;
+-    u32 api_slot = 0;
+-    u32 sgpr = 0;
+-};
+-
+ struct Program {
+     bool vertex = false;
+     std::string material;
+@@ -44,17 +39,45 @@ struct Program {
+     std::unordered_map<u32, u32> input_vgpr; // Forge's semantic (our input location) to its VGPR
+     std::vector<u32> spv;
+     std::vector<u32> spv_clip; // a pixel program reading the emulated clip distances (location 0)
++    std::optional<SourceProgram> source; // compiled from the game's archives when first drawn
+ };
+ 
+ std::once_flag g_once;
+ std::unordered_map<u64, Program> g_programs;
+ std::mutex g_log_mutex;
+ std::unordered_set<u64> g_logged;
++std::mutex g_compile_mutex;
++std::filesystem::path g_game_folder; // RB4.exe's: assets\ and native_shaders\ (UseGameArchives)
++std::string g_choice;
++
++// The chosen materials' pixel programs, from the game's archives.
++void Index() {
++    const std::vector<std::string> filters =
++        g_choice == "all" ? std::vector<std::string>{""} : std::vector<std::string>{"ps4/track/"};
++    const auto headers = g_game_folder / "native_shaders";
++    std::error_code ec;
++    if (!std::filesystem::is_regular_file(headers / "include" / "Common.hlsl", ec)) {
++        LOG_WARNING(Render_Vulkan, "native materials: off, {} is missing", headers.string());
++        return;
++    }
++    for (auto& [hash, source] : IndexPixelPrograms(g_game_folder / "assets", filters)) {
++        Program p;
++        p.material = source.material + " " + source.mode;
++        p.slots = source.slots;
++        p.source = std::move(source);
++        g_programs.emplace(hash, std::move(p));
++    }
++    LOG_INFO(Render_Vulkan, "native materials: {} pixel programs of the {} materials, from the game's archives",
++             g_programs.size(), g_choice);
++}
+ 
+ void Load() {
+     const auto dir = Common::FS::GetUserPath(Common::FS::PathType::UserDir) / "native_materials";
+     std::ifstream map(dir / "map.txt");
+     if (!map) {
++        if (!g_choice.empty() && g_choice != "off") {
++            Index();
++        }
+         return;
+     }
+     Program* program = nullptr;
+@@ -102,7 +125,7 @@ void Load() {
+              dir.string());
+ }
+ 
+-const Program* Find(u64 pgm_hash) {
++Program* Find(u64 pgm_hash) {
+     std::call_once(g_once, Load);
+     const auto it = g_programs.find(pgm_hash);
+     return it == g_programs.end() ? nullptr : &it->second;
+@@ -260,6 +283,11 @@ bool ReadFrom(const T& fetch, u32 flat) {
+ 
+ } // namespace
+ 
++void UseGameArchives(const std::filesystem::path& game_folder, std::string choice) {
++    g_game_folder = game_folder;
++    g_choice = std::move(choice);
++}
++
+ bool Has(u64 pgm_hash) {
+     return Find(pgm_hash) != nullptr;
+ }
+@@ -267,11 +295,11 @@ bool Has(u64 pgm_hash) {
+ std::optional<std::vector<u32>> Build(const Shader::Info& info,
+                                       const Shader::RuntimeInfo& runtime_info,
+                                       const Shader::Backend::Bindings& start) {
+-    const Program* found = Find(info.pgm_hash);
++    Program* found = Find(info.pgm_hash);
+     if (!found) {
+         return std::nullopt;
+     }
+-    const Program& p = *found;
++    Program& p = *found;
+     const u64 hash = info.pgm_hash;
+     const bool vertex = info.sw_stage == Shader::SwStage::Vertex;
+     if (vertex != p.vertex ||
+@@ -281,6 +309,20 @@ std::optional<std::vector<u32>> Build(const Shader::Info& info,
+     }
+ 
+     const bool clip_input = !vertex && runtime_info.hw.fs.clip_distance_emulation;
++    if (p.source) {
++        std::scoped_lock lock{g_compile_mutex};
++        auto& compiled = clip_input ? p.spv_clip : p.spv;
++        if (compiled.empty()) {
++            std::string error;
++            auto spv = CompilePixelProgram(*p.source, g_game_folder / "native_shaders", clip_input,
++                                           error);
++            if (!spv) {
++                Note(hash, p, "kept: it does not compile: {}", error.substr(0, error.find('\n')));
++                return std::nullopt;
++            }
++            compiled = std::move(*spv);
++        }
++    }
+     if (clip_input && p.spv_clip.empty()) {
+         Note(hash, p, "kept: the draw's clip distances are emulated and there is no .clip.spv");
+         return std::nullopt;
+diff --git a/src/rb4/native_materials.h b/src/rb4/native_materials.h
+index 21ddfb15..19fa21b9 100644
+--- a/src/rb4/native_materials.h
++++ b/src/rb4/native_materials.h
+@@ -3,7 +3,9 @@
+ 
+ #pragma once
+ 
++#include <filesystem>
+ #include <optional>
++#include <string>
+ #include <vector>
+ 
+ #include "common/types.h"
+@@ -16,10 +18,12 @@ struct Bindings;
+ }
+ } // namespace Shader
+ 
+-// The native renderer's materials (NativeRenderer/notes/forge_renderer.md, M3): a material's own
+-// shaders, compiled from the game's generated HLSL against RB4Recomp's headers, drawn in place of
+-// its translated GCN programs. user\native_materials\ holds map.txt and the SPIR-V
+-// (NativeRenderer/shaders/tools/build_native_map.py); without that folder nothing changes.
++// The native renderer's materials (NativeRenderer/notes/forge_renderer.md, M3 and M4): a material's
++// own shaders, compiled from the game's generated HLSL against RB4Recomp's headers, drawn in place of
++// its translated GCN programs. The launcher's choice (rb4_native_materials: "track", the default,
++// "all" or "off") picks the materials; their pixel programs are read from the game's archives and
++// compiled when first drawn (native_materials_source.h). A developer's user\native_materials\ (map.txt
++// and SPIR-V from NativeRenderer/shaders/tools/build_native_map.py) is used instead when present.
+ //
+ // A native program is bound as its translated program is: each of its resources (an HLSL register)
+ // takes the binding of the translated program's resource read from the same user SGPR or table
+@@ -33,6 +37,11 @@ struct Bindings;
+ // positions differ a little from the translated depth pass's.
+ namespace Rb4::NativeMaterials {
+ 
++// The game's folder (RB4.exe's: assets\ and native_shaders\) and the launcher's choice of materials:
++// "track", "all" or "off". Without it (RB4.exe started without the launcher) only user\native_materials\
++// is used.
++void UseGameArchives(const std::filesystem::path& game_folder, std::string choice);
++
+ // Whether `pgm_hash` has a native program (the pipeline cache's preload leaves it to be built).
+ bool Has(u64 pgm_hash);
+ 
+diff --git a/src/rb4/native_materials_source.cpp b/src/rb4/native_materials_source.cpp
+new file mode 100644
+index 00000000..97b66376
+--- /dev/null
++++ b/src/rb4/native_materials_source.cpp
+@@ -0,0 +1,414 @@
++// SPDX-FileCopyrightText: Copyright 2026 RB4Recomp contributors
++// SPDX-License-Identifier: GPL-2.0-or-later
++
++#include <algorithm>
++#include <cstring>
++#include <fstream>
++#include <map>
++#include <mutex>
++#include <regex>
++#include <set>
++#include <sstream>
++
++#include <glslang/Public/ResourceLimits.h>
++#include <glslang/Public/ShaderLang.h>
++#include <glslang/SPIRV/GlslangToSpv.h>
++
++#include "rb4/native_materials_source.h"
++
++namespace Rb4::NativeMaterials {
++namespace fs = std::filesystem;
++namespace {
++
++// --- The archives: main_ps4.hdr (encrypted) lists each file's offset across the .ark files ---
++
++s32 Rnd(s32 k) {
++    const s32 q = k / 0x1F31D;
++    const s64 r = s64(k - q * 0x1F31D) * 0x41A7 - s64(q) * 0xB14;
++    const s32 wrapped = static_cast<s32>(static_cast<u32>(r));
++    return wrapped <= 0 ? wrapped + 0x7FFFFFFF : wrapped;
++}
++
++std::string Decrypt(const std::string& data, u8 mask) {
++    if (data.size() < 4) {
++        return {};
++    }
++    s32 seed;
++    std::memcpy(&seed, data.data(), 4);
++    s32 k = Rnd(seed);
++    std::string out(data.size() - 4, '\0');
++    for (size_t i = 0; i < out.size(); ++i) {
++        out[i] = static_cast<char>(u8(data[i + 4]) ^ ((u32(k) ^ mask) & 0xFF));
++        k = Rnd(k);
++    }
++    return out;
++}
++
++struct Reader {
++    const std::string& b;
++    size_t o = 0;
++    bool ok = true;
++    template <typename T>
++    T Get() {
++        T v{};
++        if (o + sizeof(T) > b.size()) {
++            ok = false;
++            return v;
++        }
++        std::memcpy(&v, b.data() + o, sizeof(T));
++        o += sizeof(T);
++        return v;
++    }
++    std::string String() {
++        const s32 n = Get<s32>();
++        if (n < 0 || o + size_t(n) > b.size()) {
++            ok = false;
++            return {};
++        }
++        std::string v = b.substr(o, size_t(n));
++        o += size_t(n);
++        return v;
++    }
++    s32 Count() {
++        const s32 n = Get<s32>();
++        ok &= n >= 0 && size_t(n) <= b.size();
++        return ok ? n : 0;
++    }
++};
++
++std::string ReadFile(const fs::path& path) {
++    std::ifstream f(path, std::ios::binary);
++    return {std::istreambuf_iterator<char>(f), {}};
++}
++
++std::string Read(const ArchiveFile& file) {
++    std::ifstream f(file.ark, std::ios::binary);
++    std::string data(file.size, '\0');
++    f.seekg(std::streamoff(file.offset));
++    f.read(data.data(), std::streamsize(data.size()));
++    return f ? data : std::string{};
++}
++
++// Every file whose path ends with one of `suffixes`, by path (an update's entry, later in the list,
++// replaces the disc's).
++std::map<std::string, ArchiveFile> ListArchive(const fs::path& assets,
++                                               const std::vector<std::string>& suffixes) {
++    std::map<std::string, ArchiveFile> files;
++    const std::string raw = ReadFile(assets / "main_ps4.hdr");
++    std::string hdr = Decrypt(raw, 0);
++    if (hdr.size() >= 4) {
++        s32 version;
++        std::memcpy(&version, hdr.data(), 4);
++        if (version == -11) {
++            hdr = Decrypt(raw, 0xFF);
++        }
++    }
++    Reader r{hdr};
++    r.Get<s32>();
++    r.Get<s32>();
++    r.o += 16;
++    r.Get<s32>();
++    std::vector<u32> sizes(size_t(r.Count()));
++    for (auto& size : sizes) {
++        size = r.Get<u32>();
++    }
++    std::vector<std::string> names(size_t(r.Count()));
++    for (auto& name : names) {
++        name = fs::path(r.String()).filename().string();
++    }
++    for (s32 i = 0, n = r.Count(); i < n && r.ok; ++i) {
++        for (s32 j = 0, m = r.Count(); j < m && r.ok; ++j) {
++            r.String();
++        }
++    }
++    for (s32 i = 0, n = r.Count(); i < n && r.ok; ++i) {
++        u64 offset = r.Get<u64>();
++        const std::string path = r.String();
++        r.Get<s32>();
++        const u32 size = r.Get<u32>();
++        if (std::none_of(suffixes.begin(), suffixes.end(),
++                         [&](const std::string& s) { return path.ends_with(s); })) {
++            continue;
++        }
++        for (size_t a = 0; a < sizes.size() && a < names.size(); ++a) {
++            if (offset < sizes[a]) {
++                files[path] = {assets / names[a], offset, size};
++                break;
++            }
++            offset -= sizes[a];
++        }
++    }
++    return files;
++}
++
++// --- The compiled materials (inspect_materials.py) ---
++
++const char* Usage(u8 usage) {
++    switch (usage) {
++    case 0x00: return "resource";
++    case 0x01: return "sampler";
++    case 0x02: return "const_buffer";
++    case 0x03: return "vertex_buffer";
++    case 0x04: return "rw_resource";
++    case 0x12: return "fetch_shader";
++    case 0x13: return "resource_table";
++    case 0x15: return "sampler_table";
++    case 0x16: return "const_buffer_table";
++    case 0x17: return "vertex_buffer_table";
++    case 0x1b: return "extended_user_data";
++    default: return "unknown";
++    }
++}
++
++template <typename T>
++T At(const std::string& d, size_t at) {
++    T v{};
++    if (at + sizeof(T) <= d.size()) {
++        std::memcpy(&v, d.data() + at, sizeof(T));
++    }
++    return v;
++}
++
++// The shading modes a material's source supports, in its order (that of its compiled permutations).
++std::vector<std::string> SourceModes(const std::string& text) {
++    const size_t from = text.find("struct VsOutput"), to = text.find("struct PsInput");
++    std::vector<std::string> modes;
++    if (from == std::string::npos || to == std::string::npos || to < from) {
++        return modes;
++    }
++    static const std::regex mode{R"(#(?:el)?if \(HX_SHADING_MODE == HX_SHADING_MODE_(\w+)\))"};
++    const std::string part = text.substr(from, to - from);
++    for (std::sregex_iterator it{part.begin(), part.end(), mode}, end; it != end; ++it) {
++        if (std::find(modes.begin(), modes.end(), (*it)[1].str()) == modes.end()) {
++            modes.push_back((*it)[1].str());
++        }
++    }
++    return modes;
++}
++
++// --- Compiling (compile_materials.py's prepare() and build_native_map.py) ---
++
++// The one change made to a source: its local TiledLightingBuffers (a struct of buffers, which SPIR-V
++// cannot hold) goes, and GetTexture2DDimensions(t) gets one function a texture (Common.hlsl).
++std::string Prepare(const std::string& text) {
++    static const std::regex lighting{
++        R"(^[ \t]*(TiledLightingBuffers[ \t]+lightingBuffers|lightingBuffers\.\w+[ \t]*=[ \t]*\w+)[ \t]*;[ \t]*\r?$)"};
++    static const std::regex dimensions{R"(GetTexture2DDimensions\((\w+)\))"};
++    std::set<std::string> textures;
++    for (std::sregex_iterator it{text.begin(), text.end(), dimensions}, end; it != end; ++it) {
++        textures.insert((*it)[1].str());
++    }
++    std::string defs;
++    for (const auto& t : textures) {
++        defs += "#ifdef HX_USE_TEXTURE_" + t + "\nfloat2 Rb4TextureDimensions_" + t +
++                "() { float w, h; " + t + ".GetDimensions(w, h); return float2(w, h); }\n#endif\n";
++    }
++    std::string out;
++    out.reserve(text.size() + defs.size() * 2);
++    std::istringstream lines{text};
++    for (std::string line; std::getline(lines, line);) {
++        if (std::regex_match(line, lighting)) {
++            out += '\n';
++            continue;
++        }
++        if (line.starts_with("VERTEX_FN") || line.starts_with("PIXEL_FN")) {
++            out += defs;
++        }
++        out += line;
++        out += '\n';
++    }
++    return out;
++}
++
++// HX_SHADING_MODE_<name>'s number, as Common.hlsl defines it.
++std::optional<int> ModeNumber(const fs::path& headers, const std::string& mode) {
++    static std::mutex mutex;
++    static std::map<std::string, int> numbers;
++    std::scoped_lock lock{mutex};
++    if (numbers.empty()) {
++        static const std::regex define{R"(#define HX_SHADING_MODE_(\w+) (\d+))"};
++        const std::string text = ReadFile(headers / "include" / "Common.hlsl");
++        for (std::sregex_iterator it{text.begin(), text.end(), define}, end; it != end; ++it) {
++            numbers[(*it)[1].str()] = std::stoi((*it)[2].str());
++        }
++    }
++    const auto it = numbers.find(mode);
++    return it == numbers.end() ? std::nullopt : std::optional<int>{it->second};
++}
++
++// #include "x": beside the including file, then under the headers' folder.
++class Includer : public glslang::TShader::Includer {
++public:
++    explicit Includer(fs::path root) : root_{std::move(root)} {}
++    IncludeResult* includeLocal(const char* header, const char* includer, size_t) override {
++        for (const auto& dir : {fs::path(includer).parent_path(), root_}) {
++            const fs::path path = dir / header;
++            std::error_code ec;
++            if (!fs::is_regular_file(path, ec)) {
++                continue;
++            }
++            auto* text = new std::string(ReadFile(path));
++            return new IncludeResult(path.string(), text->data(), text->size(), text);
++        }
++        return nullptr;
++    }
++    IncludeResult* includeSystem(const char* header, const char* includer, size_t depth) override {
++        return includeLocal(header, includer, depth);
++    }
++    void releaseInclude(IncludeResult* result) override {
++        if (result) {
++            delete static_cast<std::string*>(result->userData);
++            delete result;
++        }
++    }
++
++private:
++    fs::path root_;
++};
++
++// How many local (Function or Private) pointers hold a texture or sampler: glslang leaves one where
++// a function takes it as an argument, and Vulkan does not allow it (a driver refuses the pipeline).
++u32 OpaqueLocals(const std::vector<u32>& w) {
++    std::set<u32> opaque;
++    u32 count = 0;
++    for (size_t i = 5; i < w.size();) {
++        const u32 op = w[i] & 0xFFFF, n = w[i] >> 16;
++        if (n == 0 || i + n > w.size()) {
++            break;
++        }
++        if (op == 25 || op == 26 || op == 27) {
++            opaque.insert(w[i + 1]);
++        } else if (op == 28 || op == 29 || op == 30) {
++            for (u32 k = 2; k < n; ++k) {
++                if (opaque.contains(w[i + k])) {
++                    opaque.insert(w[i + 1]);
++                    break;
++                }
++            }
++        } else if (op == 32 && n >= 4 && (w[i + 2] == 6 || w[i + 2] == 7) &&
++                   opaque.contains(w[i + 3])) {
++            ++count;
++        }
++        i += n;
++    }
++    return count;
++}
++
++} // namespace
++
++std::unordered_map<u64, SourceProgram> IndexPixelPrograms(const fs::path& assets,
++                                                          const std::vector<std::string>& filters) {
++    std::unordered_map<u64, SourceProgram> programs;
++    const auto files = ListArchive(assets, {".sgraph_ps4ps4", ".sgraph_ps4ps4.hlsl"});
++    for (const auto& [path, compiled] : files) {
++        if (!path.ends_with(".sgraph_ps4ps4") ||
++            std::none_of(filters.begin(), filters.end(),
++                         [&](const std::string& f) { return path.find(f) != std::string::npos; })) {
++            continue;
++        }
++        const auto source = files.find(path + ".hlsl");
++        if (source == files.end()) {
++            continue;
++        }
++        const std::string d = Read(compiled);
++        // Each permutation's record before its PS4 shader file ("Shdr"): its key
++        // ((mode << 4) | (slices << 1) | variant), stage and hash.
++        struct Record {
++            u32 key;
++            u8 stage;
++            u32 hash;
++            size_t sb;
++        };
++        std::vector<Record> records;
++        for (size_t h = d.find("Shdr"); h != std::string::npos; h = d.find("Shdr", h + 4)) {
++            if (h < 0x34 || d.compare(h - 0x24, 4, "\x00\x04\x03\x8d", 4) != 0) {
++                continue;
++            }
++            records.push_back({At<u32>(d, h - 0x30), u8(d[h - 0x18]), At<u32>(d, h - 0x20), h});
++        }
++        std::set<u32> ids;
++        for (const auto& r : records) {
++            ids.insert(r.key >> 4);
++        }
++        const std::vector<std::string> modes = SourceModes(Read(source->second));
++        if (ids.size() != modes.size()) {
++            continue;
++        }
++        for (const auto& r : records) {
++            const size_t h = r.sb;
++            if (r.stage != 1 || (r.key & 1) != 0 || ((r.key >> 1) & 7) != 1 || u8(d[h + 8]) != 2 ||
++                programs.contains(r.hash)) {
++                continue;
++            }
++            SourceProgram p;
++            p.material = path;
++            p.mode = modes[size_t(std::distance(ids.begin(), ids.find(r.key >> 4)))];
++            p.hlsl = source->second;
++            const u32 slots = At<u32>(d, h + 0x10) >> 24;
++            for (u32 i = 0; i < slots; ++i) {
++                const size_t at = h + 0x4c + 4 * i;
++                p.slots.push_back({Usage(At<u8>(d, at)), At<u8>(d, at + 1), At<u8>(d, at + 2)});
++            }
++            programs.emplace(r.hash, std::move(p));
++        }
++    }
++    return programs;
++}
++
++std::optional<std::vector<u32>> CompilePixelProgram(const SourceProgram& program,
++                                                    const fs::path& headers, bool clip_input,
++                                                    std::string& error) {
++    const auto mode = ModeNumber(headers, program.mode);
++    if (!mode) {
++        error = "shading mode " + program.mode + " is not in Common.hlsl";
++        return std::nullopt;
++    }
++    const std::string text = Prepare(Read(program.hlsl));
++    if (text.empty()) {
++        error = "its source could not be read from the archives";
++        return std::nullopt;
++    }
++    static std::once_flag init;
++    std::call_once(init, [] { glslang::InitializeProcess(); });
++
++    const std::string preamble = "#define HX_PROGRAM_TYPE 2\n#define HX_SHADING_MODE " +
++                                 std::to_string(*mode) + "\n#define RB4_VS_SKINNED 0\n" +
++                                 "#define RB4_PS_CLIP_INPUT " + (clip_input ? "1" : "0") + "\n";
++    // Named as if it sat in the headers' folder, for its #include "include/...".
++    const std::string name = (headers / program.material).string();
++    const char* strings[] = {text.c_str()};
++    const char* names[] = {name.c_str()};
++    glslang::TShader shader{EShLangFragment};
++    shader.setStringsWithLengthsAndNames(strings, nullptr, names, 1);
++    shader.setPreamble(preamble.c_str());
++    // The pipeline's entry point is "main" (vk_graphics_pipeline.cpp), not the source's function.
++    shader.setEntryPoint("main");
++    shader.setSourceEntryPoint("pshader");
++    shader.setEnvInput(glslang::EShSourceHlsl, EShLangFragment, glslang::EShClientVulkan, 100);
++    shader.setEnvClient(glslang::EShClientVulkan, glslang::EShTargetVulkan_1_1);
++    shader.setEnvTarget(glslang::EShTargetSpv, glslang::EShTargetSpv_1_3);
++    shader.setDxPositionW(true);
++    const auto messages =
++        static_cast<EShMessages>(EShMsgSpvRules | EShMsgVulkanRules | EShMsgReadHlsl);
++    Includer includer{headers};
++    if (!shader.parse(GetDefaultResources(), 100, false, messages, includer)) {
++        error = shader.getInfoLog();
++        return std::nullopt;
++    }
++    glslang::TProgram linked;
++    linked.addShader(&shader);
++    if (!linked.link(messages)) {
++        error = linked.getInfoLog();
++        return std::nullopt;
++    }
++    std::vector<u32> spv;
++    glslang::SpvOptions options;
++    glslang::GlslangToSpv(*linked.getIntermediate(EShLangFragment), spv, &options);
++    if (OpaqueLocals(spv) != 0) {
++        error = "a texture or sampler in a local variable, which Vulkan does not allow";
++        return std::nullopt;
++    }
++    return spv;
++}
++
++} // namespace Rb4::NativeMaterials
+diff --git a/src/rb4/native_materials_source.h b/src/rb4/native_materials_source.h
+new file mode 100644
+index 00000000..03665da3
+--- /dev/null
++++ b/src/rb4/native_materials_source.h
+@@ -0,0 +1,56 @@
++// SPDX-FileCopyrightText: Copyright 2026 RB4Recomp contributors
++// SPDX-License-Identifier: GPL-2.0-or-later
++
++#pragma once
++
++#include <filesystem>
++#include <optional>
++#include <string>
++#include <unordered_map>
++#include <vector>
++
++#include "common/types.h"
++
++// The native materials' pixel programs built on the player's PC (rb4/native_materials.h): read from
++// the game's own archives (assets\main_ps4.hdr and its .ark files) and compiled with glslang against
++// RB4Recomp's headers (native_shaders\include beside RB4.exe). Nothing of the game is kept: each
++// program is compiled the first time the game draws with it. NativeRenderer/shaders/tools has the
++// same steps in Python (extract_materials.py, inspect_materials.py, compile_materials.py's prepare()
++// and build_native_map.py).
++namespace Rb4::NativeMaterials {
++
++// A PS4 header's input usage slot: where a resource comes from (user SGPRs).
++struct Slot {
++    std::string usage;
++    u32 api_slot = 0;
++    u32 sgpr = 0;
++};
++
++// Where a file is inside the archives.
++struct ArchiveFile {
++    std::filesystem::path ark;
++    u64 offset = 0;
++    u32 size = 0;
++};
++
++// A material's pixel program, as its compiled material (.sgraph_ps4ps4) records it.
++struct SourceProgram {
++    std::string material; // e.g. "ps4/track/guitar/gem_unlit.sgraph_ps4ps4"
++    std::string mode;     // its shading mode, e.g. "STANDARD"
++    std::vector<Slot> slots;
++    ArchiveFile hlsl; // the material's generated source (.sgraph_ps4ps4.hlsl)
++};
++
++// The pixel programs (variant 0, one render target slice: the ones the game draws) of the materials
++// whose path contains one of `filters` ("" for all), by program hash.
++std::unordered_map<u64, SourceProgram> IndexPixelPrograms(const std::filesystem::path& assets,
++                                                          const std::vector<std::string>& filters);
++
++// The program's SPIR-V, compiled against `headers` (the folder holding include\): its plain variant,
++// or (`clip_input`) the one reading the emulator's clip distances first. Empty, with `error`, when
++// the source does not compile or keeps a texture or sampler in a local variable.
++std::optional<std::vector<u32>> CompilePixelProgram(const SourceProgram& program,
++                                                    const std::filesystem::path& headers,
++                                                    bool clip_input, std::string& error);
++
++} // namespace Rb4::NativeMaterials
+-- 
+2.43.0
+

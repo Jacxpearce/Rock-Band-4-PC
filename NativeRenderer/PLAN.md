@@ -1,6 +1,6 @@
 # Rock Band 4 native renderer
 
-The goal is to draw Rock Band 4 with our own PC renderer instead of translating the PS4's GPU work command by command. It is the PS4 equivalent of what NativeXRenderer is for the Xbox 360 recomps.
+The goal is to draw Rock Band 4 with our own PC renderer instead of translating the PS4's GPU work command by command. The end goal is a copy of Rock Band 4 that does not rely on emulation at all: no PS4 GPU commands read, no PS4 shaders translated, and no part of shadPS4 needed to play. It is the PS4 equivalent of what NativeXRenderer is for the Xbox 360 recomps.
 
 Nothing in this folder is game data or game code. The tools here read the player's own files on their PC and write notes. Like everything else in RB4Recomp, the renderer must be built from the player's copy at first-time setup.
 
@@ -82,10 +82,14 @@ This is the same pattern the HD remaster community uses on other consoles. It al
 
 **Phase 5: geometry passes** (pre-pass, G-buffer, transparents, highway). These use the material shaders. Instead of a native equivalent per shader, each material's own generated HLSL (in the player's archives) is compiled at setup with DXC against our own versions of Forge's 20 shader headers; see `notes/forge_renderer.md`, steps M1 to M3 (M1, every material compiling against our headers, and M2, the game's compiled shaders mapped to materials, modes and resource slots, are done: `shaders/`). Each is checked by diffing.
 
-**Phase 6: drop translation for known passes.** Unknown shaders still go through translation, so mods and DLC keep working.
+**Phase 6: drop translation for known passes.** Unknown shaders go through translation until every shader the game, its DLC and mods use has a native one.
+
+**Phase 7: no GPU commands.** The game's own renderer (Forge's `Rnd` classes) calls ours directly, so it no longer builds PM4 command buffers and nothing parses them.
+
+**Phase 8: no emulator.** The translator and the PM4 parser leave the build, and the PS4 system libraries still taken from shadPS4 (pad, audio, save data, trophies, video out...) are replaced by our own PC versions.
 
 ## Rules
 
 - No game code or data in this folder, in the repository or in releases. Notes may contain hashes, sizes, formats and API names.
-- Native shaders are written from observed behaviour (inputs, outputs, dumps). They are never decompiled and pasted from the game's shaders.
-- Every replacement can be turned off and has a dump diff before it is on by default.
+- Native shaders are our own code. To write them, the PS4's compiled shaders may be read, instruction by instruction, for the math and the constants they use, as well as their inputs, outputs and dumps. Decompiler output and the game's own source are never pasted in. The game's material sources are only compiled on the player's PC, from their copy.
+- Every replacement can be turned off, and is checked against the PS4's before it is on by default: the same inputs through both programs (`_research/gcn_tools/dt.cpp`), or a dump diff.

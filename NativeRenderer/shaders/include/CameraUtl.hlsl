@@ -36,12 +36,14 @@ CameraNearFarParams UnpackCameraNearFarParams(float4 packed)
    return p;
 }
 
-// The camera-space position at a screen position, from its depth as a fraction of the far plane. The
-// camera looks down +y (the sources divide camspacePos.y by the far plane).
+// The camera-space position at a screen position, from its depth as a fraction of the far plane. The camera
+// looks down +y. The extents are the view's corners (0, 0), (1, 0), (0, 1) and (1, 1) in screen UV, each x and z
+// at depth 0 (xy) and at the far plane (zw), as the PS4's decal programs read them (default_decal_unlit).
 float3 CalcCamspacePosAtScreenUV(float2 screenUV, float depthFrac, float4 nearFar, float4 viewExtents[4])
 {
-   float y = depthFrac * UnpackCameraNearFarParams(nearFar).far;
-   float2 ndc = float2(screenUV.x * 2.0f - 1.0f, 1.0f - screenUV.y * 2.0f);
-   return float3(ndc.x * viewExtents[0].x * y, y, ndc.y * viewExtents[0].y * y);  // shortcut: which of the 4 holds the extents is unchecked (M3)
+   float4 corner = lerp(lerp(viewExtents[0], viewExtents[1], screenUV.x),
+                        lerp(viewExtents[2], viewExtents[3], screenUV.x), screenUV.y);
+   float2 xz = lerp(corner.xy, corner.zw, depthFrac);
+   return float3(xz.x, UnpackCameraNearFarParams(nearFar).far * depthFrac, xz.y);
 }
 #endif

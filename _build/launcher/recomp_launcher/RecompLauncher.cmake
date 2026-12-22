@@ -142,6 +142,7 @@ function(recomp_launcher_add target)
       "${dir}/controllers.cpp"
       "${dir}/page_keyboard.cpp"
       "${dir}/page_microphone.cpp"
+      "${dir}/page_midi.cpp"
       "${dir}/page_updates.cpp"
       "${dir}/page_achievements.cpp"
       "${dir}/page_install.cpp"

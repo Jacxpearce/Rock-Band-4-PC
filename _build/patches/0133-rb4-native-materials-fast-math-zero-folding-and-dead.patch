@@ -1,0 +1,708 @@
+From dbe393da15672ed907441e74aad0ac16bca91be2 Mon Sep 17 00:00:00 2001
+From: RB4Recomp <rb4@local>
+Date: Mon, 21 Dec 2026 19:35:05 -0500
+Subject: [PATCH] rb4: native materials: fast-math zero folding and dead-code
+ elimination before a program is used (it reads no more than the PS4 program),
+ matrix swizzles split for glslang, programs passing a buffer to a function
+ refused
+
+---
+ src/rb4/native_materials.cpp        |   3 +
+ src/rb4/native_materials_source.cpp | 614 +++++++++++++++++++++++++++-
+ src/rb4/native_materials_source.h   |  13 +
+ 3 files changed, 627 insertions(+), 3 deletions(-)
+
+diff --git a/src/rb4/native_materials.cpp b/src/rb4/native_materials.cpp
+index 87983337..a0ce166f 100644
+--- a/src/rb4/native_materials.cpp
++++ b/src/rb4/native_materials.cpp
+@@ -328,6 +328,9 @@ std::optional<std::vector<u32>> Build(const Shader::Info& info,
+         return std::nullopt;
+     }
+     std::vector<u32> spv = clip_input ? p.spv_clip : p.spv;
++    // What the PS4 compiler folded or dropped goes, so ours reads no more than the PS4 program does.
++    FoldZeros(spv);
++    EliminateDeadCode(spv);
+     Module m(spv);
+ 
+     // What the translation does that ours does not.
+diff --git a/src/rb4/native_materials_source.cpp b/src/rb4/native_materials_source.cpp
+index 97b66376..9593cdd3 100644
+--- a/src/rb4/native_materials_source.cpp
++++ b/src/rb4/native_materials_source.cpp
+@@ -9,6 +9,9 @@
+ #include <regex>
+ #include <set>
+ #include <sstream>
++#include <string_view>
++#include <unordered_map>
++#include <unordered_set>
+ 
+ #include <glslang/Public/ResourceLimits.h>
+ #include <glslang/Public/ShaderLang.h>
+@@ -188,8 +191,32 @@ std::vector<std::string> SourceModes(const std::string& text) {
+ 
+ // --- Compiling (compile_materials.py's prepare() and build_native_map.py) ---
+ 
+-// The one change made to a source: its local TiledLightingBuffers (a struct of buffers, which SPIR-V
+-// cannot hold) goes, and GetTexture2DDimensions(t) gets one function a texture (Common.hlsl).
++// m._12_22_32 is float3(m._12, m._22, m._32): glslang compiles a matrix swizzle of more than one
++// element to a constant 1.
++std::string SplitMatrixSwizzles(const std::string& line) {
++    static const std::regex swizzle{R"(\b([A-Za-z_]\w*)\.((?:_m?\d\d){2,4})\b)"};
++    static const std::regex element{R"(_m?\d\d)"};
++    std::string out;
++    auto from = line.cbegin();
++    for (std::sregex_iterator it{line.begin(), line.end(), swizzle}, end; it != end; ++it) {
++        const auto& m = *it;
++        out.append(from, m[0].first);
++        const std::string name = m[1].str(), elements = m[2].str();
++        std::string args;
++        size_t count = 0;
++        for (std::sregex_iterator e{elements.begin(), elements.end(), element}; e != end; ++e) {
++            args += (count++ ? ", " : "") + name + "." + e->str();
++        }
++        out += "float" + std::to_string(count) + "(" + args + ")";
++        from = m[0].second;
++    }
++    out.append(from, line.cend());
++    return out;
++}
++
++// The changes made to a source: its local TiledLightingBuffers (a struct of buffers, which SPIR-V
++// cannot hold) goes, GetTexture2DDimensions(t) gets one function a texture (Common.hlsl), and
++// matrix swizzles are split.
+ std::string Prepare(const std::string& text) {
+     static const std::regex lighting{
+         R"(^[ \t]*(TiledLightingBuffers[ \t]+lightingBuffers|lightingBuffers\.\w+[ \t]*=[ \t]*\w+)[ \t]*;[ \t]*\r?$)"};
+@@ -214,7 +241,7 @@ std::string Prepare(const std::string& text) {
+         if (line.starts_with("VERTEX_FN") || line.starts_with("PIXEL_FN")) {
+             out += defs;
+         }
+-        out += line;
++        out += line.find("._") == std::string::npos ? line : SplitMatrixSwizzles(line);
+         out += '\n';
+     }
+     return out;
+@@ -294,8 +321,585 @@ u32 OpaqueLocals(const std::vector<u32>& w) {
+     return count;
+ }
+ 
++// How many function parameters point into a buffer (Uniform or StorageBuffer, as the runtime makes
++// them): glslang leaves one where a function takes a buffer, and that needs variable pointers.
++u32 BufferParameters(const std::vector<u32>& w) {
++    std::set<u32> buffer_pointers;
++    u32 count = 0;
++    for (size_t i = 5; i < w.size();) {
++        const u32 op = w[i] & 0xFFFF, n = w[i] >> 16;
++        if (n == 0 || i + n > w.size()) {
++            break;
++        }
++        if (op == 32 && n >= 4 && (w[i + 2] == 2 || w[i + 2] == 12)) {
++            buffer_pointers.insert(w[i + 1]);
++        } else if (op == 55 && n >= 3 && buffer_pointers.contains(w[i + 1])) {
++            ++count;
++        }
++        i += n;
++    }
++    return count;
++}
++
+ } // namespace
+ 
++void FoldZeros(std::vector<u32>& spv) {
++    constexpr u32 kTypeFloat = 22, kConstant = 43, kConstantNull = 46, kFunction = 54,
++                  kParameter = 55, kFunctionEnd = 56, kCall = 57, kVariable = 59, kLoad = 61,
++                  kStore = 62, kCopyObject = 83, kExtImport = 11, kExtInst = 12, kReturnValue = 254;
++    struct Inst {
++        size_t at;
++        u32 op, n;
++    };
++    std::vector<Inst> insts;
++    struct Function {
++        u32 id;
++        size_t first, last; // instruction indices, OpFunction to OpFunctionEnd
++        std::vector<u32> params;
++    };
++    std::vector<Function> functions;
++    std::unordered_map<u32, u32> float_width, null_of;
++    std::unordered_set<u32> constants, zero_constants;
++    u32 glsl = 0;
++    for (size_t i = 5; i < spv.size();) {
++        const u32* w = spv.data() + i;
++        const u32 op = w[0] & 0xFFFF, n = w[0] >> 16;
++        if (n == 0 || i + n > spv.size()) {
++            return; // not well formed: left as it is
++        }
++        const size_t k = insts.size();
++        insts.push_back({i, op, n});
++        if (op == kFunction && n >= 3) {
++            functions.push_back({w[2], k, k, {}});
++        } else if (op == kParameter && n >= 3 && !functions.empty()) {
++            functions.back().params.push_back(w[2]);
++        } else if (op == kFunctionEnd && !functions.empty()) {
++            functions.back().last = k;
++        } else if (functions.empty()) {
++            if (op == kExtImport && n >= 3 &&
++                std::string_view{reinterpret_cast<const char*>(w + 2)}.starts_with("GLSL.std.450")) {
++                glsl = w[1];
++            } else if (op == kTypeFloat && n >= 3) {
++                float_width[w[1]] = w[2];
++            } else if (op >= 41 && op <= 46 && op != 45 && n >= 3) {
++                constants.insert(w[2]);
++                const auto width = float_width.find(w[1]);
++                bool zero = false;
++                if (op == kConstantNull) {
++                    zero = true;
++                    null_of.emplace(w[1], w[2]);
++                } else if (op == kConstant && width != float_width.end() && n >= 4) {
++                    zero = width->second == 16   ? (w[3] & 0x7FFF) == 0
++                           : width->second == 32 ? (w[3] & 0x7FFFFFFF) == 0
++                                                 : n >= 5 && w[3] == 0 && (w[4] & 0x7FFFFFFF) == 0;
++                } else if (op == 44) { // OpConstantComposite
++                    zero = n > 3 && std::all_of(w + 3, w + n, [&](u32 c) {
++                               return zero_constants.contains(c);
++                           });
++                }
++                if (zero) {
++                    zero_constants.insert(w[2]);
++                }
++            }
++        }
++        i += n;
++    }
++    const auto word = [&](size_t k, u32 j) { return spv[insts[k].at + j]; };
++
++    // A parameter only loaded from is read only; a Function variable stored once (by an OpStore to
++    // it, not through an access chain) and otherwise only loaded from or passed as a read only
++    // parameter holds that one value (or nothing before the store).
++    std::unordered_set<u32> read_only;
++    std::unordered_map<u32, u32> stored; // forwardable variable, the value stored
++    std::unordered_map<u32, std::vector<u32>> params_of;
++    for (const auto& f : functions) {
++        params_of[f.id] = f.params;
++    }
++    for (const auto& f : functions) {
++        std::unordered_set<u32> others;
++        for (size_t k = f.first + 1; k < f.last; ++k) {
++            for (u32 j = insts[k].op == kParameter ? insts[k].n : 1; j < insts[k].n; ++j) {
++                if (!(insts[k].op == kLoad && j == 3)) {
++                    others.insert(word(k, j));
++                }
++            }
++        }
++        for (const u32 p : f.params) {
++            if (!others.contains(p)) {
++                read_only.insert(p);
++            }
++        }
++    }
++    for (const auto& f : functions) {
++        std::unordered_map<u32, int> stores;
++        std::unordered_set<u32> vars, unsafe;
++        for (size_t k = f.first + 1; k < f.last; ++k) {
++            if (insts[k].op == kVariable && insts[k].n == 4 && word(k, 3) == 7) {
++                vars.insert(word(k, 2));
++            }
++        }
++        for (size_t k = f.first + 1; k < f.last; ++k) {
++            const auto& in = insts[k];
++            for (u32 j = 1; j < in.n; ++j) {
++                const u32 id = word(k, j);
++                if (!vars.contains(id) || (in.op == kVariable && j == 2) ||
++                    (in.op == kLoad && j == 3)) {
++                    continue;
++                }
++                if (in.op == kStore && j == 1) {
++                    ++stores[id];
++                    stored[id] = word(k, 2);
++                    continue;
++                }
++                if (in.op == kCall && j >= 4) {
++                    const auto ps = params_of.find(word(k, 3));
++                    if (ps != params_of.end() && j - 4 < ps->second.size() &&
++                        read_only.contains(ps->second[j - 4])) {
++                        continue;
++                    }
++                }
++                unsafe.insert(id);
++            }
++        }
++        for (const u32 v : vars) {
++            if (unsafe.contains(v) || stores[v] != 1) {
++                stored.erase(v);
++            }
++        }
++    }
++
++    // What each result equals, found in a function's body; with zero_params, its read only
++    // parameters are taken as pointing to 0 (for a summary: does it return 0 then?).
++    std::unordered_set<u32> zero_returning;
++    struct Facts {
++        std::unordered_set<u32> zero;
++        std::unordered_map<u32, u32> same;
++    };
++    const auto analyze = [&](const Function& f, bool zero_params, Facts& facts) {
++        const auto resolve = [&facts](u32 id) {
++            for (int depth = 0; depth < 64; ++depth) {
++                const auto s = facts.same.find(id);
++                if (s == facts.same.end()) {
++                    break;
++                }
++                id = s->second;
++            }
++            return id;
++        };
++        const auto is_zero = [&facts, &zero_constants, resolve](u32 id) {
++            id = resolve(id);
++            return zero_constants.contains(id) || facts.zero.contains(id);
++        };
++        const auto points_to_zero = [&](u32 pointer) {
++            const auto s = stored.find(pointer);
++            if (s != stored.end()) {
++                return is_zero(s->second);
++            }
++            return zero_params && read_only.contains(pointer) &&
++                   std::find(f.params.begin(), f.params.end(), pointer) != f.params.end();
++        };
++        for (bool changed = true; changed;) {
++            changed = false;
++            const auto zero = [&](u32 r) { changed |= facts.zero.insert(r).second; };
++            const auto same = [&](u32 r, u32 id) { changed |= facts.same.emplace(r, id).second; };
++            for (size_t k = f.first + 1; k < f.last; ++k) {
++                const auto& in = insts[k];
++                const u32* w = spv.data() + in.at;
++                if (in.n < 4 || facts.zero.contains(w[2]) || facts.same.contains(w[2])) {
++                    continue;
++                }
++                const u32 r = w[2];
++                switch (in.op) {
++                case kLoad:
++                    if (points_to_zero(w[3])) {
++                        zero(r);
++                    } else if (const auto s = stored.find(w[3]);
++                               s != stored.end() && constants.contains(resolve(s->second))) {
++                        same(r, resolve(s->second));
++                    }
++                    break;
++                case 133: // OpFMul
++                case 142: // OpVectorTimesScalar
++                case 143: // OpMatrixTimesScalar
++                case 144: // OpVectorTimesMatrix
++                case 145: // OpMatrixTimesVector
++                case 146: // OpMatrixTimesMatrix
++                case 147: // OpOuterProduct
++                case 148: // OpDot
++                    if (in.n >= 5 && (is_zero(w[3]) || is_zero(w[4]))) {
++                        zero(r);
++                    }
++                    break;
++                case 80: // OpCompositeConstruct
++                    if (std::all_of(w + 3, w + in.n, is_zero)) {
++                        zero(r);
++                    }
++                    break;
++                case 79: // OpVectorShuffle
++                    if (in.n >= 5 && is_zero(w[3]) && is_zero(w[4])) {
++                        zero(r);
++                    }
++                    break;
++                case 81:  // OpCompositeExtract
++                case 127: // OpFNegate
++                    if (is_zero(w[3])) {
++                        zero(r);
++                    }
++                    break;
++                case kCopyObject:
++                    same(r, w[3]);
++                    break;
++                case 129: // OpFAdd
++                    if (in.n >= 5 && is_zero(w[3])) {
++                        same(r, w[4]);
++                    } else if (in.n >= 5 && is_zero(w[4])) {
++                        same(r, w[3]);
++                    }
++                    break;
++                case 131: // OpFSub
++                    if (in.n >= 5 && is_zero(w[4])) {
++                        same(r, w[3]);
++                    }
++                    break;
++                case kExtInst:
++                    if (w[3] == glsl && w[4] == 46 && in.n >= 8 && is_zero(w[7])) { // FMix
++                        same(r, w[5]);
++                    }
++                    break;
++                case kCall:
++                    if (zero_returning.contains(w[3]) && std::all_of(w + 4, w + in.n, points_to_zero)) {
++                        zero(r);
++                    }
++                    break;
++                }
++            }
++        }
++        return is_zero;
++    };
++
++    // Functions that return 0 when their arguments are 0 and do nothing else (no store but to
++    // their own variables, no call but to such functions): a call to one can go.
++    const auto quiet = [&](const Function& f) {
++        std::unordered_set<u32> own;
++        for (size_t k = f.first + 1; k < f.last; ++k) {
++            const auto& in = insts[k];
++            const u32 op = in.op;
++            if (op == kVariable && in.n >= 4) {
++                own.insert(word(k, 2));
++            } else if (op == kStore) {
++                if (!own.contains(word(k, 1))) {
++                    return false;
++                }
++            } else if (op == kCall) {
++                if (!zero_returning.contains(word(k, 3))) {
++                    return false;
++                }
++            } else if (!(op == kParameter || op == kLoad || op == kReturnValue || op == 253 || op == 248 ||
++                         op == 249 || op == 250 || op == 247 || op == 246 || op == 8 || op == 317 ||
++                         op == kExtInst || op == kCopyObject || (op >= 77 && op <= 82) ||
++                         (op >= 109 && op <= 124) || (op >= 126 && op <= 152) ||
++                         (op >= 164 && op <= 191))) {
++                return false;
++            }
++        }
++        return true;
++    };
++    for (bool changed = true; changed;) {
++        changed = false;
++        for (const auto& f : functions) {
++            if (zero_returning.contains(f.id) || !quiet(f)) {
++                continue;
++            }
++            Facts facts;
++            const auto is_zero = analyze(f, true, facts);
++            bool returns = false, all_zero = true;
++            for (size_t k = f.first + 1; k < f.last; ++k) {
++                if (insts[k].op == kReturnValue && insts[k].n >= 2) {
++                    returns = true;
++                    all_zero &= is_zero(word(k, 1));
++                }
++            }
++            if (returns && all_zero) {
++                zero_returning.insert(f.id);
++                changed = true;
++            }
++        }
++    }
++
++    // Each folded result becomes OpCopyObject of what it equals (a 0 of its type, made if missing).
++    std::unordered_map<size_t, u32> copy_of; // instruction, the id it copies
++    std::vector<std::pair<u32, u32>> new_nulls;
++    u32 bound = spv[3];
++    for (const auto& f : functions) {
++        Facts facts;
++        analyze(f, false, facts);
++        for (size_t k = f.first + 1; k < f.last; ++k) {
++            const auto& in = insts[k];
++            if (in.n < 4 || in.op == kVariable || in.op == kParameter || in.op == kCopyObject) {
++                continue;
++            }
++            const u32 r = word(k, 2);
++            if (facts.zero.contains(r)) {
++                const u32 type = word(k, 1);
++                auto null = null_of.find(type);
++                if (null == null_of.end()) {
++                    null = null_of.emplace(type, bound++).first;
++                    new_nulls.emplace_back(type, null->second);
++                }
++                copy_of[k] = null->second;
++            } else if (facts.same.contains(r)) {
++                u32 id = r;
++                for (int depth = 0; depth < 64 && facts.same.contains(id); ++depth) {
++                    id = facts.same.at(id);
++                }
++                copy_of[k] = id; // every id on the way is an operand or a constant: defined before
++            }
++        }
++    }
++    if (copy_of.empty()) {
++        return;
++    }
++    std::vector<u32> out(spv.begin(), spv.begin() + 5);
++    out[3] = bound;
++    for (size_t k = 0; k < insts.size(); ++k) {
++        const auto& in = insts[k];
++        if (!functions.empty() && k == functions.front().first) {
++            for (const auto& [type, id] : new_nulls) {
++                out.insert(out.end(), {(3u << 16) | kConstantNull, type, id});
++            }
++        }
++        if (const auto c = copy_of.find(k); c != copy_of.end()) {
++            out.insert(out.end(), {(4u << 16) | kCopyObject, word(k, 1), word(k, 2), c->second});
++        } else {
++            out.insert(out.end(), spv.begin() + in.at, spv.begin() + in.at + in.n);
++        }
++    }
++    spv = std::move(out);
++}
++
++void EliminateDeadCode(std::vector<u32>& spv) {
++    // Instructions with a result type and id and no other effect: removed when nothing live uses them.
++    const auto pure = [](u32 op) {
++        return op == 12 || op == 61 || (op >= 65 && op <= 67) || (op >= 77 && op <= 84) ||
++               (op >= 86 && op <= 98) || (op >= 100 && op <= 107) || (op >= 109 && op <= 124) ||
++               (op >= 126 && op <= 152) || (op >= 154 && op <= 191) || (op >= 194 && op <= 205) ||
++               (op >= 207 && op <= 215) || op == 245;
++    };
++    constexpr u32 kFunction = 54, kFunctionEnd = 56, kVariable = 59, kStore = 62, kCopyObject = 83,
++                  kLabel = 248, kName = 5, kDecorate = 71, kStorageFunction = 7, kStoragePrivate = 6;
++    struct Inst {
++        size_t at;
++        u32 op, n;
++        bool in_function;
++    };
++    std::vector<Inst> insts;
++    for (size_t i = 5, in_function = 0; i < spv.size();) {
++        const u32 op = spv[i] & 0xFFFF, n = spv[i] >> 16;
++        if (n == 0 || i + n > spv.size()) {
++            return; // not well formed: left as it is
++        }
++        in_function |= op == kFunction;
++        insts.push_back({i, op, n, in_function != 0});
++        if (op == kFunctionEnd) {
++            in_function = 0;
++        }
++        i += n;
++    }
++    // In-function definitions (and Private variables), by id; each function's parameters and the
++    // ids its body refers to (a parameter it never refers to is not read through).
++    std::unordered_map<u32, size_t> def;
++    std::unordered_set<u32> local_vars;
++    std::unordered_map<u32, std::vector<u32>> params;
++    std::unordered_map<u32, std::unordered_set<u32>> refers;
++    u32 function = 0;
++    for (size_t k = 0; k < insts.size(); ++k) {
++        const auto& in = insts[k];
++        const u32* w = spv.data() + in.at;
++        if (in.op == kFunction && in.n >= 3) {
++            function = w[2];
++        } else if (in.op == 55 && in.n >= 3) {
++            params[function].push_back(w[2]);
++        } else if (in.in_function) {
++            refers[function].insert(w + 1, w + in.n);
++        }
++        if (in.op == kVariable && in.n >= 4 &&
++            (w[3] == kStorageFunction || (w[3] == kStoragePrivate && !in.in_function))) {
++            local_vars.insert(w[2]);
++        }
++        if (!in.in_function) {
++            continue;
++        }
++        if (in.op == kLabel && in.n >= 2) {
++            def[w[1]] = k;
++        } else if ((pure(in.op) || in.op == kVariable || in.op == kFunction || in.op == 55 ||
++                    in.op == 57) &&
++                   in.n >= 3) {
++            def[w[2]] = k;
++        }
++    }
++    // The variable a pointer is into, if it is a local one.
++    const auto base = [&](u32 id) -> u32 {
++        for (int depth = 0; depth < 64; ++depth) {
++            if (local_vars.contains(id)) {
++                return id;
++            }
++            const auto d = def.find(id);
++            if (d == def.end()) {
++                return 0;
++            }
++            const auto& in = insts[d->second];
++            if ((in.op >= 65 && in.op <= 67) || in.op == kCopyObject) {
++                id = spv[in.at + 3];
++            } else {
++                return 0;
++            }
++        }
++        return 0;
++    };
++    // Functions without effects (no store but to their own local variables, no kill, image write,
++    // atomic or barrier, and calling none with effects): a call to one whose result nothing uses goes.
++    std::unordered_map<u32, u32> owner; // a Function variable's function
++    for (size_t k = 0, f = 0; k < insts.size(); ++k) {
++        const u32* w = spv.data() + insts[k].at;
++        if (insts[k].op == kFunction) {
++            f = w[2];
++        } else if (insts[k].op == kVariable && insts[k].in_function) {
++            owner[w[2]] = u32(f);
++        }
++    }
++    std::unordered_set<u32> impure;
++    for (bool changed = true; changed;) {
++        changed = false;
++        u32 f = 0;
++        for (const auto& in : insts) {
++            const u32* w = spv.data() + in.at;
++            if (in.op == kFunction) {
++                f = w[2];
++            }
++            if (!in.in_function || impure.contains(f)) {
++                continue;
++            }
++            bool effect = in.op == 252 || in.op == 4416 || in.op == 5380 || in.op == 99 ||
++                          (in.op >= 218 && in.op <= 221) || in.op == 224 || in.op == 225 ||
++                          (in.op >= 227 && in.op <= 242) || in.op == 64;
++            if ((in.op == kStore || in.op == 63) && in.n >= 2) {
++                const u32 v = base(w[1]);
++                const auto o = owner.find(v);
++                effect |= o == owner.end() || o->second != f;
++            }
++            effect |= in.op == 57 && in.n >= 4 && impure.contains(w[3]);
++            if (effect) {
++                impure.insert(f);
++                changed = true;
++            }
++        }
++    }
++    const auto removable = [&](const Inst& in) {
++        return pure(in.op) || in.op == kVariable ||
++               (in.op == 57 && in.n >= 4 && !impure.contains(spv[in.at + 3]));
++    };
++    std::vector<bool> live(insts.size(), false);
++    std::unordered_map<u32, std::vector<size_t>> pending; // a local variable's stores
++    std::unordered_set<u32> read;
++    std::vector<size_t> work;
++    const auto mark = [&](size_t k) {
++        if (!live[k]) {
++            live[k] = true;
++            work.push_back(k);
++        }
++    };
++    for (size_t k = 0; k < insts.size(); ++k) {
++        const auto& in = insts[k];
++        if (!in.in_function || removable(in)) {
++            continue;
++        }
++        if (in.op == kStore) {
++            if (const u32 v = base(spv[in.at + 1]); v != 0) {
++                pending[v].push_back(k);
++                continue;
++            }
++        }
++        mark(k);
++    }
++    const auto use = [&](u32 id) {
++        if (const auto d = def.find(id); d != def.end()) {
++            mark(d->second);
++        }
++        if (const u32 v = base(id); v != 0 && read.insert(v).second) {
++            for (const size_t store : pending[v]) {
++                mark(store);
++            }
++        }
++    };
++    // The word holding an instruction's own result id: not a use of it.
++    const auto result_word = [&](u32 op) -> u32 {
++        return op == kLabel ? 1
++               : (pure(op) || op == kVariable || op == kFunction || op == 55 || op == 57) ? 2
++                                                                                          : 0;
++    };
++    while (!work.empty()) {
++        const auto& in = insts[work.back()];
++        work.pop_back();
++        const u32 own = result_word(in.op);
++        // Every word may be an id (literals that look like one only keep more alive). A live
++        // store's target is not a read of its variable, nor is an argument whose parameter the
++        // called function never refers to.
++        if (in.op == 57 && in.n >= 4) {
++            const u32 callee = spv[in.at + 3];
++            const auto& ps = params[callee];
++            const auto& body = refers[callee];
++            for (u32 j = 1; j < in.n; ++j) {
++                if (j == own) {
++                    continue;
++                }
++                const u32 arg = j - 4;
++                if (j >= 4 && arg < ps.size() && !body.contains(ps[arg])) {
++                    if (const auto d = def.find(spv[in.at + j]); d != def.end()) {
++                        mark(d->second);
++                    }
++                } else {
++                    use(spv[in.at + j]);
++                }
++            }
++            continue;
++        }
++        for (u32 j = in.op == kStore ? 2 : 1; j < in.n; ++j) {
++            if (j != own) {
++                use(spv[in.at + j]);
++            }
++        }
++        if (in.op == kStore) {
++            if (const auto d = def.find(spv[in.at + 1]); d != def.end()) {
++                mark(d->second);
++            }
++        }
++    }
++    // What goes: dead in-function code, and the names and decorations of the ids it defined.
++    std::unordered_set<u32> removed;
++    std::vector<bool> drop(insts.size(), false);
++    for (size_t k = 0; k < insts.size(); ++k) {
++        const auto& in = insts[k];
++        if (!in.in_function || live[k] || !(removable(in) || in.op == kStore)) {
++            continue;
++        }
++        drop[k] = true;
++        if (in.op != kStore) {
++            removed.insert(spv[in.at + 2]);
++        }
++    }
++    std::vector<u32> out(spv.begin(), spv.begin() + 5);
++    for (size_t k = 0; k < insts.size(); ++k) {
++        const auto& in = insts[k];
++        const bool names_removed = (in.op == kName || in.op == kDecorate || in.op == 332 ||
++                                    in.op == 5632) &&
++                                   in.n >= 2 && removed.contains(spv[in.at + 1]);
++        if (!drop[k] && !names_removed) {
++            out.insert(out.end(), spv.begin() + in.at, spv.begin() + in.at + in.n);
++        }
++    }
++    spv = std::move(out);
++}
++
+ std::unordered_map<u64, SourceProgram> IndexPixelPrograms(const fs::path& assets,
+                                                           const std::vector<std::string>& filters) {
+     std::unordered_map<u64, SourceProgram> programs;
+@@ -408,6 +1012,10 @@ std::optional<std::vector<u32>> CompilePixelProgram(const SourceProgram& program
+         error = "a texture or sampler in a local variable, which Vulkan does not allow";
+         return std::nullopt;
+     }
++    if (BufferParameters(spv) != 0) {
++        error = "a buffer passed to a function, which needs variable pointers";
++        return std::nullopt;
++    }
+     return spv;
+ }
+ 
+diff --git a/src/rb4/native_materials_source.h b/src/rb4/native_materials_source.h
+index 03665da3..8339b88f 100644
+--- a/src/rb4/native_materials_source.h
++++ b/src/rb4/native_materials_source.h
+@@ -53,4 +53,17 @@ std::optional<std::vector<u32>> CompilePixelProgram(const SourceProgram& program
+                                                     const std::filesystem::path& headers,
+                                                     bool clip_input, std::string& error);
+ 
++// Removes the code whose results nothing uses (the Forge sources compute values a shading mode then
++// drops, such as an alpha it overwrites), so a texture only that code samples is no longer read: the
++// PS4 compiler dropped those, and the game binds nothing for them. Stores to local variables that
++// nothing reads go too. glslang without SPIRV-Tools leaves all of it.
++void EliminateDeadCode(std::vector<u32>& spv);
++
++// The fast-math folding the PS4 compiler does and glslang does not: x * 0 is 0, x + 0 and
++// lerp(x, y, 0) are x, also through a local variable written once with a constant and through a
++// small function such as MakeFloat4(0). A folded result becomes a copy of what it equals, so what
++// only fed the term (a panning time, a texture a graph multiplies by 0) is dead code. Run before
++// EliminateDeadCode.
++void FoldZeros(std::vector<u32>& spv);
++
+ } // namespace Rb4::NativeMaterials
+-- 
+2.43.0
+

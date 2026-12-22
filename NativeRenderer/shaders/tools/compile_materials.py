@@ -24,8 +24,25 @@ def supported_modes(text):
 # The one change made to a source before it is compiled: its local TiledLightingBuffers (a struct of buffers,
 # which SPIR-V cannot hold) and the assignments to it go; include/TiledFwdLightingUtl.hlsl reads the globals.
 def prepare(text):
-    return re.sub(r'^[ \t]*(TiledLightingBuffers[ \t]+lightingBuffers|lightingBuffers\.\w+[ \t]*=[ \t]*\w+)[ \t]*;[ \t]*$',
-                  '', text, flags=re.M)
+    text = re.sub(r'^[ \t]*(TiledLightingBuffers[ \t]+lightingBuffers|BRDFTextures[ \t]+brdfTextures|'
+                  r'(lightingBuffers|brdfTextures)\.\w+[ \t]*=[ \t]*\w+)[ \t]*;[ \t]*$', '', text, flags=re.M)
+    # The forward lighting reads the material's lighting globals, so it goes after their declarations
+    # (TiledFwdLightingImpl.hlsl).
+    text = re.sub(r'^(?=PIXEL_FN\b)', '#include "include/TiledFwdLightingImpl.hlsl"\n', text, flags=re.M)
+    # GetTexture2DDimensions(t) is Rb4TextureDimensions_t() (Common.hlsl): one function a texture, written here before
+    # each program's function (inside its program type's #if), as a function taking the texture would hold it in a
+    # local variable, which Vulkan does not allow.
+    names = sorted(set(re.findall(r'GetTexture2DDimensions\((\w+)\)', text)))
+    if names:
+        defs = ''.join(f'#ifdef HX_USE_TEXTURE_{n}\nfloat2 Rb4TextureDimensions_{n}() {{ float w, h; {n}.GetDimensions(w, h); '
+                       f'return float2(w, h); }}\n#endif\n' for n in names)
+        text = re.sub(r'^(?=(VERTEX_FN|PIXEL_FN)\b)', lambda _: defs, text, flags=re.M)
+    # m._12_22_32 is float3(m._12, m._22, m._32): glslang compiles a matrix swizzle of more than one element to a
+    # constant 1.
+    def split(m):
+        parts = re.findall(r'_m?\d\d', m[2])
+        return f'float{len(parts)}(' + ', '.join(f'{m[1]}.{p}' for p in parts) + ')'
+    return re.sub(r'\b([A-Za-z_]\w*)\.((?:_m?\d\d){2,4})\b', split, text)
 
 def compile_one(glslang, src, mode, stage, out):
     entry, kind = ('pshader', 'frag') if stage == 'ps' else ('vshader', 'vert')

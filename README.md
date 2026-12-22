@@ -12,7 +12,7 @@
   <a href="https://discord.gg/GzQ2yq6QhM"><img src="https://img.shields.io/badge/Discord-Join%20the%20server-5865F2?logo=discord&logoColor=white" alt="Discord: join the server" title="Join the Discord server"></a>
 </p>
 
-**Latest version: 0.8.7**
+**Latest version: 0.9.9**
 
 > [!IMPORTANT]
 > **The game is not included.** This project and its releases contain no game code, data, art or keys. You need your
@@ -64,6 +64,8 @@ game, add-ons, saves and settings. Turn on beta versions there to get pre-releas
 - **Keyboard as a guitar** for player 1: frets, solo frets, strum, whammy, Overdrive and Pause, all remappable, and a
   switch to turn the keyboard off.
 - **Auto strum** for guitar and controller players: pressing a fret plays the note by itself.
+- **MIDI drum kits:** electronic kits play Drums and Pro Drums. Turn yours on under Controls > MIDI drums; most kits
+  need no setup, and any pad can be assigned by hitting it.
 - **Microphone:** choose which mic vocals use, with a level meter.
 
 **Custom Characters and songs**
@@ -129,7 +131,7 @@ from that session. They're all in `logs\` next to the game: `RB4Native.log` (the
 
 - Online play is off: the game runs as if PlayStation Network were unavailable.
 - The first songs after an update can stutter while shaders compile again.
-- Drum kits haven't been tested yet; guitars work.
+- Drum kits, MIDI kits among them, haven't been tested with real hardware yet; guitars work.
 - Custom characters' hair doesn't swing.
 - Character mods that use Guitar Hero's own skeleton (no `.ske.xen` in the mod) can't be added.
 - Moving between some song previews in the song list can crash the game (seen from *Beetlebum* to *Lithium*): the

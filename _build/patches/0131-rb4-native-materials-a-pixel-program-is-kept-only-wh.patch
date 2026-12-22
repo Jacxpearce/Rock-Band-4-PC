@@ -1,0 +1,51 @@
+From 300e99f575c62da59f1329e15bebfdbb4bd5612c Mon Sep 17 00:00:00 2001
+From: RB4Recomp <rb4@local>
+Date: Mon, 21 Dec 2026 18:06:13 -0500
+Subject: [PATCH] rb4: native materials: a pixel program is kept only when the
+ PS4 program reads a parameter ours does not (ours may declare ones its source
+ leaves unused)
+
+---
+ src/rb4/native_materials.cpp | 23 ++++++++++++-----------
+ 1 file changed, 12 insertions(+), 11 deletions(-)
+
+diff --git a/src/rb4/native_materials.cpp b/src/rb4/native_materials.cpp
+index a1b52755..6a861572 100644
+--- a/src/rb4/native_materials.cpp
++++ b/src/rb4/native_materials.cpp
+@@ -321,20 +321,21 @@ std::optional<std::vector<u32>> Build(const Shader::Info& info,
+             return std::nullopt;
+         }
+         // Inputs: ours read the PS4 vertex program's parameters at their indices (Common.hlsl's
+-        // RB4_LOCATION), past the emulated clip distances (location 0, counted in num_inputs).
++        // RB4_LOCATION), past the emulated clip distances (location 0, counted in num_inputs). Each
++        // parameter the PS4 program reads must be one of ours; one of ours it does not read is one
++        // its source leaves unused (the PS4 compiler dropped it).
+         const u32 base = clip_input ? 1 : 0;
++        std::unordered_set<u32> ours;
+         for (const auto& [id, at] : m.variables) {
+-            const u32* location = m.Decoration(id, Deco::Location);
+-            if (!location || spv[at + 3] != Storage::Input || (clip_input && *location == 0)) {
+-                continue;
++            if (const u32* location = m.Decoration(id, Deco::Location);
++                location && spv[at + 3] == Storage::Input) {
++                ours.insert(*location);
+             }
+-            bool written = false;
+-            for (u32 i = 0; i + base < fs.num_inputs && !written; ++i) {
+-                written = !fs.inputs[i].IsDefault() && fs.inputs[i].param_index + base == *location;
+-            }
+-            if (!written) {
+-                Note(hash, p, "kept: it reads parameter {}, which the vertex program does not pass",
+-                     *location - base);
++        }
++        for (u32 i = 0; i + base < fs.num_inputs; ++i) {
++            if (!fs.inputs[i].IsDefault() && !ours.contains(fs.inputs[i].param_index + base)) {
++                Note(hash, p, "kept: the PS4 program reads parameter {}, which ours does not",
++                     u32(fs.inputs[i].param_index));
+                 return std::nullopt;
+             }
+         }
+-- 
+2.43.0
+

@@ -1,0 +1,143 @@
+From daae90e6b9999ceb00f7c19bb0b47a2d744af95c Mon Sep 17 00:00:00 2001
+From: RB4Recomp <rb4@local>
+Date: Mon, 21 Dec 2026 21:34:52 -0500
+Subject: [PATCH] rb4: native materials: dead-code elimination tracks a local
+ struct's members (a store to a field nothing reads goes, with what it read)
+
+---
+ src/rb4/native_materials_source.cpp | 84 ++++++++++++++++++++++++-----
+ 1 file changed, 72 insertions(+), 12 deletions(-)
+
+diff --git a/src/rb4/native_materials_source.cpp b/src/rb4/native_materials_source.cpp
+index 9593cdd3..c8a7d791 100644
+--- a/src/rb4/native_materials_source.cpp
++++ b/src/rb4/native_materials_source.cpp
+@@ -798,9 +798,51 @@ void EliminateDeadCode(std::vector<u32>& spv) {
+         return pure(in.op) || in.op == kVariable ||
+                (in.op == 57 && in.n >= 4 && !impure.contains(spv[in.at + 3]));
+     };
++    // Integer constants, for the member an access chain picks.
++    std::unordered_set<u32> int_types;
++    std::unordered_map<u32, u32> int_value;
++    for (const auto& in : insts) {
++        const u32* w = spv.data() + in.at;
++        if (in.op == 21 && in.n >= 3) { // OpTypeInt
++            int_types.insert(w[1]);
++        } else if (in.op == 43 && in.n == 4 && int_types.contains(w[1])) {
++            int_value[w[2]] = w[3];
++        }
++    }
++    // The member of local variable v a pointer is into (1 + its index), or 0 for the whole
++    // variable (or one not known).
++    const auto member_of = [&](u32 pointer, u32 v) -> u32 {
++        u32 key = 0;
++        for (int depth = 0; depth < 64; ++depth) {
++            if (pointer == v) {
++                return key;
++            }
++            const auto d = def.find(pointer);
++            if (d == def.end()) {
++                return 0;
++            }
++            const auto& in = insts[d->second];
++            const u32* w = spv.data() + in.at;
++            if (in.op == kCopyObject && in.n >= 4) {
++                pointer = w[3];
++            } else if ((in.op == 65 || in.op == 66) && in.n >= 4) { // OpAccessChain
++                if (in.n >= 5) {
++                    const auto c = int_value.find(w[4]);
++                    key = c != int_value.end() ? c->second + 1 : 0;
++                }
++                pointer = w[3];
++            } else {
++                return 0;
++            }
++        }
++        return 0;
++    };
+     std::vector<bool> live(insts.size(), false);
+-    std::unordered_map<u32, std::vector<size_t>> pending; // a local variable's stores
++    // A local variable's stores (with the member each writes) and what of it is read: a store to
++    // a member is live only once that member or the whole variable is read.
++    std::unordered_map<u32, std::vector<std::pair<size_t, u32>>> pending;
+     std::unordered_set<u32> read;
++    std::unordered_set<u64> read_member;
+     std::vector<size_t> work;
+     const auto mark = [&](size_t k) {
+         if (!live[k]) {
+@@ -815,18 +857,31 @@ void EliminateDeadCode(std::vector<u32>& spv) {
+         }
+         if (in.op == kStore) {
+             if (const u32 v = base(spv[in.at + 1]); v != 0) {
+-                pending[v].push_back(k);
++                pending[v].emplace_back(k, member_of(spv[in.at + 1], v));
+                 continue;
+             }
+         }
+         mark(k);
+     }
+-    const auto use = [&](u32 id) {
++    const auto mark_def = [&](u32 id) {
+         if (const auto d = def.find(id); d != def.end()) {
+             mark(d->second);
+         }
+-        if (const u32 v = base(id); v != 0 && read.insert(v).second) {
+-            for (const size_t store : pending[v]) {
++    };
++    const auto use = [&](u32 id) {
++        mark_def(id);
++        const u32 v = base(id);
++        if (v == 0 || read.contains(v)) {
++            return;
++        }
++        const u32 key = member_of(id, v);
++        if (key == 0) {
++            read.insert(v);
++        } else if (!read_member.insert((u64(v) << 32) | key).second) {
++            return;
++        }
++        for (const auto& [store, member] : pending[v]) {
++            if (key == 0 || member == 0 || member == key) {
+                 mark(store);
+             }
+         }
+@@ -854,24 +909,29 @@ void EliminateDeadCode(std::vector<u32>& spv) {
+                 }
+                 const u32 arg = j - 4;
+                 if (j >= 4 && arg < ps.size() && !body.contains(ps[arg])) {
+-                    if (const auto d = def.find(spv[in.at + j]); d != def.end()) {
+-                        mark(d->second);
+-                    }
++                    mark_def(spv[in.at + j]);
+                 } else {
+                     use(spv[in.at + j]);
+                 }
+             }
+             continue;
+         }
++        // A pointer made from a local variable's (an access chain, a copy) reads nothing itself:
++        // what is loaded through it does.
++        const bool pointer_of_local = (in.op == 65 || in.op == 66 || in.op == kCopyObject) &&
++                                      in.n >= 4 && base(spv[in.at + 3]) != 0;
+         for (u32 j = in.op == kStore ? 2 : 1; j < in.n; ++j) {
+-            if (j != own) {
++            if (j == own) {
++                continue;
++            }
++            if (pointer_of_local && j == 3) {
++                mark_def(spv[in.at + j]);
++            } else {
+                 use(spv[in.at + j]);
+             }
+         }
+         if (in.op == kStore) {
+-            if (const auto d = def.find(spv[in.at + 1]); d != def.end()) {
+-                mark(d->second);
+-            }
++            mark_def(spv[in.at + 1]);
+         }
+     }
+     // What goes: dead in-function code, and the names and decorations of the ids it defined.
+-- 
+2.43.0
+

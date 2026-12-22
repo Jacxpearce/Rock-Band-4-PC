@@ -1,0 +1,388 @@
+From 364f1f7221620a1001d542343216004274e04c1f Mon Sep 17 00:00:00 2001
+From: RB4Recomp <rb4@local>
+Date: Tue, 22 Dec 2026 00:11:44 -0500
+Subject: [PATCH] rb4: MIDI drum kits from the launcher (player, input,
+ lightest hit, notes); any input, plugged in again while playing, hits logged;
+ its player logged in
+
+---
+ src/core/emulator_settings.h   |   2 +-
+ src/input/midi_drums.cpp       | 171 +++++++++++++++++++++++++--------
+ src/rb4/launcher_mode.cpp      |  28 ++++++
+ src/rb4native/host/lib_pad.cpp |  23 +++--
+ 4 files changed, 175 insertions(+), 49 deletions(-)
+
+diff --git a/src/core/emulator_settings.h b/src/core/emulator_settings.h
+index fd47ab95..1f2bd391 100644
+--- a/src/core/emulator_settings.h
++++ b/src/core/emulator_settings.h
+@@ -184,7 +184,7 @@ struct PlayerInput {
+     std::string controller;
+     // OrbisPadDeviceClass reported to the game.
+     int instrument{0};
+-    // "midi:<port name>" or "hid:<path>" of a USB instrument or dongle. Otherwise the instrument
++    // "midi:<port name>" ("midi:" for every MIDI input) or "hid:<path>" of a USB instrument or dongle. Otherwise the instrument
+     // is the controller, with the Guitar Hero layout for drums when "gh".
+     std::string instrument_device;
+ 
+diff --git a/src/input/midi_drums.cpp b/src/input/midi_drums.cpp
+index ffb4da18..d4938643 100644
+--- a/src/input/midi_drums.cpp
++++ b/src/input/midi_drums.cpp
+@@ -1,14 +1,18 @@
+ // SPDX-FileCopyrightText: Copyright 2026 shadPS4 Emulator Project
+ // SPDX-License-Identifier: GPL-2.0-or-later
+ 
++#include <algorithm>
+ #include <array>
++#include <atomic>
+ #include <chrono>
+ #include <cstdlib>
+ #include <deque>
+ #include <memory>
+ #include <mutex>
+ #include <optional>
++#include <string>
+ #include <string_view>
++#include <thread>
+ #include <unordered_map>
+ #include <vector>
+ 
+@@ -38,6 +42,10 @@ enum class Lane : u8 {
+     None,
+ };
+ constexpr size_t NumLanes = static_cast<size_t>(Lane::None);
++constexpr std::array<const char*, NumLanes> LaneNames = {
++    "red pad",       "blue pad",    "yellow pad",   "green pad",
++    "yellow cymbal", "blue cymbal", "green cymbal", "kick",
++};
+ 
+ // Piece names follow the RPCS3 MIDI drums configuration.
+ static std::optional<Lane> LaneFromName(std::string_view name) {
+@@ -47,7 +55,7 @@ static std::optional<Lane> LaneFromName(std::string_view name) {
+         {"HiTom", Lane::Yellow},       {"LowTom", Lane::Blue},
+         {"FloorTom", Lane::Green},     {"HihatWithPedalUp", Lane::YellowCymbal},
+         {"Hihat", Lane::YellowCymbal}, {"Ride", Lane::BlueCymbal},
+-        {"Crash", Lane::GreenCymbal},
++        {"Crash", Lane::GreenCymbal},  {"None", Lane::None},
+     };
+     const auto it = lanes.find(name);
+     if (it == lanes.end()) {
+@@ -56,7 +64,9 @@ static std::optional<Lane> LaneFromName(std::string_view name) {
+     return it->second;
+ }
+ 
+-// Note numbers sent by the Rock Band 3 MIDI Pro Adapter.
++// The Rock Band 3 MIDI Pro Adapter's note numbers (General MIDI's, and the extra zones of Roland,
++// Yamaha and Alesis kits), then notes such kits send that it leaves out: Roland's third tom's rim
++// (58) and Alesis's half open hi-hat (23).
+ static std::array<Lane, 128> DefaultNoteMap() {
+     std::array<Lane, 128> map;
+     map.fill(Lane::None);
+@@ -69,8 +79,8 @@ static std::array<Lane, 128> DefaultNoteMap() {
+     assign(Lane::Red, {31, 34, 37, 38, 39, 40});
+     assign(Lane::Yellow, {48, 50});
+     assign(Lane::Blue, {45, 47});
+-    assign(Lane::Green, {41, 43});
+-    assign(Lane::YellowCymbal, {22, 26, 42, 46, 54});
++    assign(Lane::Green, {41, 43, 58});
++    assign(Lane::YellowCymbal, {22, 23, 26, 42, 46, 54});
+     assign(Lane::BlueCymbal, {51, 53, 56, 59});
+     assign(Lane::GreenCymbal, {49, 52, 55, 57});
+     return map;
+@@ -98,15 +108,28 @@ static void ApplyNoteOverrides(std::array<Lane, 128>& map, const std::string& ov
+ // Hits arriving in the meantime wait their turn instead of being merged or lost when reads stall.
+ struct LaneState {
+     static constexpr size_t MaxQueuedHits = 8;
++    // Hits not read by then (a loading screen) are dropped rather than played late.
++    static constexpr std::chrono::milliseconds MaxHitAge{250};
+ 
+-    std::deque<u8> queued_hits;
++    struct Hit {
++        u8 velocity;
++        Clock::time_point time;
++    };
++    std::deque<Hit> queued_hits;
+     u8 velocity{};
+     Clock::time_point release_time{};
+     bool release_reported{true};
+ 
+-    void Queue(u8 hit_velocity) {
++    void Queue(u8 hit_velocity, Clock::time_point now) {
++        DropOld(now);
+         if (queued_hits.size() < MaxQueuedHits) {
+-            queued_hits.push_back(hit_velocity);
++            queued_hits.push_back({hit_velocity, now});
++        }
++    }
++
++    void DropOld(Clock::time_point now) {
++        while (!queued_hits.empty() && now - queued_hits.front().time > MaxHitAge) {
++            queued_hits.pop_front();
+         }
+     }
+ 
+@@ -115,8 +138,9 @@ struct LaneState {
+         if (velocity != 0 && now >= release_time) {
+             velocity = 0;
+         }
++        DropOld(now);
+         if (velocity == 0 && release_reported && !queued_hits.empty()) {
+-            velocity = queued_hits.front();
++            velocity = queued_hits.front().velocity;
+             queued_hits.pop_front();
+             release_time = now + pulse_width;
+             release_reported = false;
+@@ -129,9 +153,14 @@ struct LaneState {
+ };
+ 
+ struct Kit {
+-    std::unique_ptr<RtMidiIn> midi_in;
++    std::string device; // part of its MIDI input's name; empty for every input
+     std::mutex lanes_mutex;
+     std::array<LaneState, NumLanes> lanes;
++    // The watcher thread's own.
++    std::vector<std::unique_ptr<RtMidiIn>> inputs;
++    std::vector<std::string> ports; // the inputs the PC had when they were opened
++    bool looked{};
++    bool complete{};                // every input that matched opened
+ };
+ 
+ static std::once_flag tuning_flag;
+@@ -155,45 +184,105 @@ static void OnMessage(double, std::vector<unsigned char>* message, void* user_da
+     }
+     const u8 note = (*message)[1] & 0x7F;
+     const u8 velocity = (*message)[2];
++    if (velocity == 0) {
++        return; // a note off
++    }
+     const Lane lane = note_map[note];
+-    if (lane == Lane::None || velocity < min_velocity) {
++    const bool plays = lane != Lane::None && velocity >= min_velocity;
++    // The first hits logged, to see from a player's log what their kit sends.
++    static std::atomic<int> logged{0};
++    if (logged.load(std::memory_order_relaxed) < 200 && logged.fetch_add(1) < 200) {
++        LOG_INFO(Input, "MIDI note {} velocity {}: {}", note, velocity,
++                 lane == Lane::None ? "no pad has this note"
++                 : plays            ? LaneNames[static_cast<size_t>(lane)]
++                                    : "softer than the lightest hit");
++    }
++    if (!plays) {
+         return;
+     }
+     auto* kit = static_cast<Kit*>(user_data);
+     std::scoped_lock lock{kit->lanes_mutex};
+-    kit->lanes[static_cast<size_t>(lane)].Queue(velocity);
++    kit->lanes[static_cast<size_t>(lane)].Queue(velocity, Clock::now());
++}
++
++static std::vector<std::string> PortNames(RtMidiIn& midi) {
++    std::vector<std::string> names;
++    const u32 count = midi.getPortCount();
++    for (u32 i = 0; i < count; i++) {
++        names.push_back(midi.getPortName(i));
++    }
++    return names;
+ }
+ 
+-// Opens the first MIDI input port whose name contains device, ignoring the numbers Windows gives
+-// devices that are plugged in again. A kit that fails to open is still returned, without an
+-// input, so that it isn't retried on every read.
+-static std::unique_ptr<Kit> OpenKit(const std::string& device) {
+-    auto kit = std::make_unique<Kit>();
+-    try {
+-        auto midi_in = std::make_unique<RtMidiIn>();
+-        const u32 port_count = midi_in->getPortCount();
+-        const std::string unnumbered_device = Common::RemoveDeviceInstanceNumbers(device);
+-        std::optional<u32> port;
+-        for (u32 i = 0; i < port_count; i++) {
+-            const std::string name = midi_in->getPortName(i);
+-            LOG_INFO(Input, "MIDI input port {}: {}", i, name);
+-            if (!port && Common::RemoveDeviceInstanceNumbers(name).find(unnumbered_device) !=
+-                             std::string::npos) {
+-                port = i;
++// Opens the inputs whose name contains the kit's device (every one without a device), ignoring the
++// numbers Windows gives devices that are plugged in again.
++static void OpenInputs(Kit& kit, const std::vector<std::string>& ports) {
++    const bool changed = !kit.looked || ports != kit.ports;
++    kit.looked = true;
++    kit.inputs.clear();
++    kit.ports = ports;
++    kit.complete = true;
++    const std::string wanted = Common::RemoveDeviceInstanceNumbers(kit.device);
++    if (changed) {
++        for (const std::string& name : ports) {
++            LOG_INFO(Input, "MIDI input: {}", name);
++        }
++    }
++    for (u32 i = 0; i < ports.size(); i++) {
++        if (Common::RemoveDeviceInstanceNumbers(ports[i]).find(wanted) == std::string::npos) {
++            continue;
++        }
++        try {
++            auto midi_in = std::make_unique<RtMidiIn>();
++            midi_in->setCallback(&OnMessage, &kit);
++            midi_in->openPort(i);
++            LOG_INFO(Input, "MIDI drums using {}", ports[i]);
++            kit.inputs.push_back(std::move(midi_in));
++            if (!kit.device.empty()) {
++                return;
++            }
++        } catch (const RtMidiError& error) {
++            // Another program (or the launcher's test) has it: tried again.
++            kit.complete = false;
++            if (changed) {
++                LOG_ERROR(Input, "Failed to open MIDI drums '{}': {}", ports[i], error.getMessage());
+             }
+         }
+-        if (!port) {
+-            LOG_ERROR(Input, "No MIDI input port matches '{}'", device);
+-            return kit;
++    }
++    if (kit.inputs.empty() && changed) {
++        LOG_WARNING(Input, "No MIDI input for the drums{}{}", kit.device.empty() ? "" : ": ",
++                    kit.device);
++    }
++}
++
++// Opens the kits' inputs, and again when the PC's MIDI inputs change (a kit turned on or plugged in
++// again) or one was taken. On a thread of its own: opening a device can take longer than a frame.
++static void Watch() {
++    std::unique_ptr<RtMidiIn> probe;
++    for (;;) {
++        try {
++            if (!probe) {
++                probe = std::make_unique<RtMidiIn>();
++            }
++            const auto ports = PortNames(*probe);
++            std::vector<Kit*> open;
++            {
++                std::scoped_lock lock{kits_mutex};
++                for (const auto& [device, kit] : kits) {
++                    open.push_back(kit.get());
++                }
++            }
++            for (Kit* kit : open) {
++                if (!kit->complete || ports != kit->ports) {
++                    OpenInputs(*kit, ports);
++                }
++            }
++        } catch (const RtMidiError& error) {
++            // A device went away while it was asked its name.
++            LOG_WARNING(Input, "MIDI inputs: {}", error.getMessage());
+         }
+-        midi_in->setCallback(&OnMessage, kit.get());
+-        midi_in->openPort(*port);
+-        LOG_INFO(Input, "MIDI drums using {}", midi_in->getPortName(*port));
+-        kit->midi_in = std::move(midi_in);
+-    } catch (const RtMidiError& error) {
+-        LOG_ERROR(Input, "Failed to open MIDI drums '{}': {}", device, error.getMessage());
+-    }
+-    return kit;
++        std::this_thread::sleep_for(std::chrono::seconds{1});
++    }
+ }
+ 
+ void Apply(const std::string& device, Libraries::Pad::OrbisPadData& data) {
+@@ -204,7 +293,11 @@ void Apply(const std::string& device, Libraries::Pad::OrbisPadData& data) {
+         std::scoped_lock lock{kits_mutex};
+         auto& entry = kits[device];
+         if (!entry) {
+-            entry = OpenKit(device);
++            // Never freed: its inputs' callbacks and the watcher keep it until the game ends.
++            entry = std::make_unique<Kit>();
++            entry->device = device;
++            static std::once_flag watch_flag;
++            std::call_once(watch_flag, [] { std::thread{Watch}.detach(); });
+         }
+         kit = entry.get();
+     }
+diff --git a/src/rb4/launcher_mode.cpp b/src/rb4/launcher_mode.cpp
+index 55ca262e..9eb4e9cf 100644
+--- a/src/rb4/launcher_mode.cpp
++++ b/src/rb4/launcher_mode.cpp
+@@ -355,6 +355,34 @@ void ApplyLauncherOptions() {
+                 changed = true;
+             }
+         }
++        // The MIDI drum kit (the Controls tab's MIDI drums; input/midi_drums.cpp): its player, 0 for
++        // none, plays drums with the MIDI input named (every one when empty). Without the option, a
++        // kit set in config.json stays.
++        if (const auto* kit_player = get("midi_drums_player")) {
++            const auto* name = get("midi_drums_device");
++            for (size_t i = 0; i < players.size() && i < 4; ++i) {
++                const bool plays = *kit_player == std::to_string(i + 1);
++                if (!plays && !players[i].instrument_device.starts_with("midi:")) {
++                    continue;
++                }
++                const std::string device = plays ? "midi:" + (name ? *name : std::string()) : "";
++                if (players[i].instrument_device != device) {
++                    players[i].instrument_device = device;
++                    changed = true;
++                }
++                if (plays && players[i].instrument != 2) {
++                    players[i].instrument = 2;
++                    changed = true;
++                }
++            }
++            if (const auto* velocity = get("midi_drums_min_velocity")) {
++                EmulatorSettings.SetMidiDrumsMinVelocity(
++                    std::clamp(std::atoi(velocity->c_str()), 1, 127));
++            }
++            if (const auto* notes = get("midi_drums_notes")) {
++                EmulatorSettings.SetMidiDrumsNoteOverrides(*notes);
++            }
++        }
+         if (changed) {
+             EmulatorSettings.SetPlayers(players);
+         }
+diff --git a/src/rb4native/host/lib_pad.cpp b/src/rb4native/host/lib_pad.cpp
+index bc0e0f7d..2af01ed4 100644
+--- a/src/rb4native/host/lib_pad.cpp
++++ b/src/rb4native/host/lib_pad.cpp
+@@ -584,20 +584,25 @@ int KeyboardPlayer() {
+     return player;
+ }
+ 
+-// The keyboard's player logged in (its PS4 user), as a controller's is when it connects
+-// (input/controller.cpp): the game opens only logged-in users' pads, and says to connect a
+-// controller to the others. Player 1 is logged in at the start without a controller already.
+-void LoginKeyboardPlayer() {
+-    const int player = KeyboardPlayer();
+-    if (player == 0) return;
++// The players of the keyboard and of a MIDI drum kit logged in (their PS4 users), as a controller's
++// is when it connects (input/controller.cpp): the game opens only logged-in users' pads, and says to
++// connect a controller to the others. Player 1 is logged in at the start without a controller already.
++void LoginPlayer(int player, const char* device) {
+     auto* user = UserManagement.GetUserByPlayerIndex(player);
+     if (!user) {
+-        Log("input: the keyboard's player %d has no user: it cannot join", player);
++        Log("input: the %s's player %d has no user: it cannot join", device, player);
+         return;
+     }
+     if (!user->logged_in) {
+         UserManagement.LoginUser(user, player);
+-        Log("input: player %d logged in for the keyboard (user %d)", player, user->user_id);
++        Log("input: player %d logged in for the %s (user %d)", player, device, user->user_id);
++    }
++}
++
++void LoginDevicePlayers() {
++    if (const int player = KeyboardPlayer()) LoginPlayer(player, "keyboard");
++    for (int player = 1; player <= 4; ++player) {
++        if (Input::Instruments::HasInstrumentDevice(player)) LoginPlayer(player, "drum kit");
+     }
+ }
+ 
+@@ -697,7 +702,7 @@ SYSV s32 scePadInit() {
+     std::lock_guard lock(g_mutex);
+     g_initialized = true;
+     ScanControllers();
+-    LoginKeyboardPlayer();
++    LoginDevicePlayers();
+     return 0;
+ }
+ 
+-- 
+2.43.0
+

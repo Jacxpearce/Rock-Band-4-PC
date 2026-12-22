@@ -1,0 +1,488 @@
+// A MIDI drum kit in the Controls tab (a PlayStation 4 game's: Rock Band 4): any electronic kit, or a drum module or
+// interface with a MIDI input on the PC. Its player, its input, the lightest hit that counts, and which note each pad
+// sends: the usual kits' notes are known (the Rock Band 3 MIDI Pro Adapter's, as RB4.exe has them in
+// src/input/midi_drums.cpp), and any pad is assigned by hitting it.
+
+#include "midi_kit.h"
+
+#ifdef _WIN32
+#include <windows.h>
+#include <mmsystem.h>
+#pragma comment(lib, "winmm.lib")
+#endif
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <cstdint>
+#include <cstdlib>
+#include <iterator>
+#include <map>
+#include <mutex>
+#include <string>
+#include <string_view>
+#include <thread>
+#include <vector>
+
+#include "app.h"
+#include "pages.h"
+
+namespace launcher {
+
+using namespace ui;
+
+namespace midi_kit {
+
+namespace {
+
+using Clock = std::chrono::steady_clock;
+
+struct State {
+  std::mutex mutex;
+  std::condition_variable wake;
+  bool started = false;
+  bool read = false;
+  std::vector<std::string> inputs;
+  Clock::time_point asked{};  // when the page last wanted the names
+  bool listen = false;        // the rows are on screen
+  std::string device;
+  bool blocked = false;
+};
+// Never freed: its thread runs until the launcher ends.
+State& S() {
+  static State* state = new State;
+  return *state;
+}
+
+bool g_shown = false;            // the rows drew this frame (the UI's thread)
+std::atomic<uint64_t> g_hit{0};  // count << 16 | note << 8 | velocity
+
+#ifdef _WIN32
+void CALLBACK OnMidi(HMIDIIN, UINT message, DWORD_PTR, DWORD_PTR data, DWORD_PTR) {
+  if (message != MIM_DATA || (data & 0xF0) != 0x90) return;
+  const uint64_t note = (data >> 8) & 0x7F;
+  const uint64_t velocity = (data >> 16) & 0x7F;
+  if (velocity == 0) return;  // a note off
+  uint64_t was = g_hit.load();
+  while (!g_hit.compare_exchange_weak(was, (((was >> 16) + 1) << 16) | (note << 8) | velocity)) {
+  }
+}
+
+std::vector<std::string> ReadInputs() {
+  std::vector<std::string> inputs;
+  const UINT count = midiInGetNumDevs();
+  for (UINT i = 0; i < count; ++i) {
+    MIDIINCAPSW caps{};
+    std::string name;
+    if (midiInGetDevCapsW(i, &caps, sizeof(caps)) == MMSYSERR_NOERROR) {
+      char text[MAXPNAMELEN * 4] = {};
+      WideCharToMultiByte(CP_UTF8, 0, caps.szPname, -1, text, int(sizeof(text)) - 1, nullptr, nullptr);
+      name = text;
+    }
+    inputs.push_back(name);  // its place kept without a name: its number is the device's
+  }
+  return inputs;
+}
+
+void Run() {
+  State& s = S();
+  std::vector<HMIDIIN> handles;
+  std::vector<std::string> opened;  // the PC's inputs and the device when they were opened
+  std::string opened_device;
+  bool open = false;
+  bool blocked = false;
+  auto close = [&] {
+    for (HMIDIIN handle : handles) {
+      midiInStop(handle);
+      midiInClose(handle);
+    }
+    handles.clear();
+    open = false;
+    blocked = false;
+  };
+  std::unique_lock lock{s.mutex};
+  for (;;) {
+    const bool listen = s.listen;
+    const std::string device = s.device;
+    const bool names = listen || Clock::now() - s.asked < std::chrono::seconds(2);
+    std::vector<std::string> inputs = s.inputs;
+    lock.unlock();
+    if (names) inputs = ReadInputs();
+    if (open && (!listen || inputs != opened || device != opened_device || blocked)) close();
+    if (listen && !open) {
+      open = true;
+      opened = inputs;
+      opened_device = device;
+      for (size_t i = 0; i < inputs.size(); ++i) {
+        if (!device.empty() && inputs[i].find(device) == std::string::npos) continue;
+        HMIDIIN handle = nullptr;
+        if (midiInOpen(&handle, UINT(i), DWORD_PTR(&OnMidi), 0, CALLBACK_FUNCTION) != MMSYSERR_NOERROR) {
+          blocked = true;  // tried again the next time round
+          continue;
+        }
+        midiInStart(handle);
+        handles.push_back(handle);
+      }
+    }
+    lock.lock();
+    s.inputs = std::move(inputs);
+    s.read = s.read || names;
+    s.blocked = blocked;
+    // Once a second, at once when the rows come or go.
+    s.wake.wait_for(lock, std::chrono::seconds(1), [&] { return s.listen != listen || s.device != device; });
+  }
+}
+#endif
+
+void Start(State& s) {
+  if (s.started) return;
+  s.started = true;
+#ifdef _WIN32
+  std::thread(Run).detach();
+#else
+  s.read = true;
+#endif
+}
+
+}  // namespace
+
+std::vector<std::string> Inputs() {
+  State& s = S();
+  std::scoped_lock lock{s.mutex};
+  s.asked = Clock::now();
+  Start(s);
+  return s.inputs;
+}
+
+bool Looking() {
+  std::scoped_lock lock{S().mutex};
+  return !S().read;
+}
+
+void Listen(const std::string& device) {
+  g_shown = true;
+  State& s = S();
+  {
+    std::scoped_lock lock{s.mutex};
+    s.listen = true;
+    s.device = device;
+    Start(s);
+  }
+  s.wake.notify_one();
+}
+
+bool Open() {
+  std::scoped_lock lock{S().mutex};
+  return S().listen;
+}
+
+bool Blocked() {
+  std::scoped_lock lock{S().mutex};
+  return S().blocked;
+}
+
+Hit LastHit() {
+  const uint64_t hit = g_hit.load();
+  return {unsigned(hit >> 16), int(hit >> 8) & 0x7F, int(hit) & 0x7F};
+}
+
+void EndFrame(bool game_running) {
+  if (!g_shown || game_running) {
+    State& s = S();
+    {
+      std::scoped_lock lock{s.mutex};
+      if (!s.listen) return;
+      s.listen = false;
+    }
+    s.wake.notify_one();
+  }
+  g_shown = false;
+}
+
+}  // namespace midi_kit
+
+#ifdef GAME_PS4_TITLE_ID
+
+namespace {
+
+struct Pad {
+  const char* piece;  // its name in midi_drums_notes
+  const char* label;
+  const char* desc;
+  ImU32 dot;
+  std::vector<int> notes;  // the usual kits'
+};
+
+constexpr ImU32 Rgb(uint32_t hex) { return IM_COL32((hex >> 16) & 0xFF, (hex >> 8) & 0xFF, hex & 0xFF, 255); }
+
+// The last takes notes that should play nothing.
+const std::vector<Pad>& Pads() {
+  static const std::vector<Pad> kPads = {
+      {"Kick", "Kick", "The bass drum's pedal. A second pedal on the same module works too.", Rgb(0xF5821F), {36, 35, 33}},
+      {"Snare", "Red pad (snare)", "The snare, its head and its rim.", Rgb(0xE8343A), {38, 40, 37, 39, 31, 34}},
+      {"HiTom", "Yellow pad (high tom)", "The first tom.", Rgb(0xF2C318), {48, 50}},
+      {"LowTom", "Blue pad (low tom)", "The second tom.", Rgb(0x2F7CF6), {45, 47}},
+      {"FloorTom", "Green pad (floor tom)", "The floor tom.", Rgb(0x2ECC40), {43, 41, 58}},
+      {"Hihat", "Yellow cymbal (hi-hat)", "The hi-hat, open or closed.", Rgb(0xF2C318), {42, 46, 22, 26, 23, 54}},
+      {"Ride", "Blue cymbal (ride)", "The ride, its edge and its bell.", Rgb(0x2F7CF6), {51, 53, 56, 59}},
+      {"Crash", "Green cymbal (crash)", "The crash cymbals.", Rgb(0x2ECC40), {49, 57, 55, 52}},
+      {"None", "Plays nothing",
+       "Notes the game should ignore: a pad or a zone that plays when you do not want it to, such as the hi-hat's pedal.",
+       0, {}},
+  };
+  return kPads;
+}
+
+// The notes given to a pad ("38=Snare,49=Crash"): note to pad (Pads' index). As the game reads other names of a piece
+// too, those stay as they are only until a pad is assigned here.
+std::map<int, int> NotesOf(const std::string& text) {
+  std::map<int, int> notes;
+  for (size_t at = 0; at < text.size();) {
+    const size_t end = std::min(text.find(',', at), text.size());
+    const std::string entry = text.substr(at, end - at);
+    at = end + 1;
+    const size_t equals = entry.find('=');
+    if (equals == std::string::npos) continue;
+    const int note = std::atoi(entry.c_str());
+    const std::string piece = entry.substr(equals + 1);
+    const auto& pads = Pads();
+    for (size_t p = 0; p < pads.size(); ++p) {
+      if (piece == pads[p].piece && note >= 0 && note < 128) notes[note] = int(p);
+    }
+  }
+  return notes;
+}
+
+std::string NotesText(const std::map<int, int>& notes) {
+  std::string text;
+  for (const auto& [note, pad] : notes) {
+    text += (text.empty() ? "" : ",") + std::to_string(note) + "=" + Pads()[size_t(pad)].piece;
+  }
+  return text;
+}
+
+int UsualPad(int note) {
+  const auto& pads = Pads();
+  for (size_t p = 0; p < pads.size(); ++p) {
+    if (std::find(pads[p].notes.begin(), pads[p].notes.end(), note) != pads[p].notes.end()) return int(p);
+  }
+  return -1;
+}
+
+int PadOf(const std::map<int, int>& notes, int note) {
+  const auto given = notes.find(note);
+  return given != notes.end() ? given->second : UsualPad(note);
+}
+
+int InstrumentChoice(int player) {
+  const std::string cvar = "rb4_player" + std::to_string(player) + "_instrument";
+  for (size_t i = 0; i < game::kChoices.size(); ++i) {
+    if (cvar == game::kChoices[i].cvar) return int(i);
+  }
+  return -1;
+}
+
+constexpr const char* kAnyInput = "Any MIDI device";
+
+}  // namespace
+
+std::string App::MidiStatus(ImU32* dot) {
+  const Options& o = settings_.o;
+  *dot = 0;
+  if (!o.midi_player) return t_.off;
+  const std::vector<std::string> inputs = midi_kit::Inputs();
+  const bool found = std::any_of(inputs.begin(), inputs.end(), [&](const std::string& name) {
+    return name.find(o.midi_device) != std::string::npos;
+  });
+  *dot = found ? col::kSuccess : col::kGlyphY;
+  return "Player " + std::to_string(o.midi_player) + (found ? "" : midi_kit::Looking() ? " \xC2\xB7 looking\xE2\x80\xA6" : " \xC2\xB7 not connected");
+}
+
+void App::MidiControlRows(std::vector<ControlRow>& rows) {
+  Options& o = settings_.o;
+  midi_kit::Listen(o.midi_device);
+  const midi_kit::Hit hit = midi_kit::LastHit();
+  std::map<int, int> notes = NotesOf(o.midi_notes);
+
+  // The pad waiting for its note takes the first one hit.
+  if (midi_listen_ >= 0 && hit.count != midi_listen_seen_) {
+    if (UsualPad(hit.note) == midi_listen_) {
+      notes.erase(hit.note);
+    } else {
+      notes[hit.note] = midi_listen_;
+    }
+    o.midi_notes = NotesText(notes);
+    StopListening();
+    Changed();
+  }
+
+  {
+    ControlRow row;
+    row.kind = ControlRow::Kind::kChoice;
+    row.id = "midi_player";
+    row.group = "MIDI drum kit";
+    row.label = "Played by";
+    row.desc = "The player who plays drums with a MIDI kit: any electronic kit connected by USB or through a MIDI "
+               "interface. That player's instrument becomes Drums. Pro Drums, cymbals and how hard you hit all work.";
+    row.affects = "The menus still need the keyboard or a controller given to the same player: a MIDI kit has no arrows "
+                  "or Options button.";
+    row.values = {t_.off, "Player 1", "Player 2", "Player 3", "Player 4"};
+    row.index = o.midi_player;
+    row.default_index = 0;
+    row.apply = [this](int index) {
+      Options& options = settings_.o;
+      options.midi_player = index;
+      const int choice = index ? InstrumentChoice(index) : -1;
+      if (choice >= 0) {
+        const auto& values = game::kChoices[size_t(choice)].values;
+        for (size_t v = 0; v < values.size(); ++v) {
+          if (std::string_view(values[v]) == "drums") options.choices[size_t(choice)] = int(v);
+        }
+      }
+      Changed();
+    };
+    rows.push_back(std::move(row));
+  }
+  {
+    const std::vector<std::string> inputs = midi_kit::Inputs();
+    std::vector<std::string> values = {""};
+    for (const std::string& name : inputs) {
+      if (!name.empty() && std::find(values.begin(), values.end(), name) == values.end()) values.push_back(name);
+    }
+    ControlRow row;
+    row.kind = ControlRow::Kind::kChoice;
+    row.id = "midi_device";
+    row.label = "MIDI input";
+    row.desc = "Any MIDI device listens to everything connected, so it works with every kit. Choose one when "
+               "another MIDI device, such as a keyboard, plays the drums by mistake. The kit can be turned on or plugged "
+               "in while the game runs.";
+    // In the text: a row with one value has no note.
+    if (midi_kit::Looking()) {
+      row.desc = "Asking Windows for its MIDI devices\xE2\x80\xA6 The first time can take ten seconds.";
+    } else if (values.size() == 1) {
+      row.desc = "Windows sees no MIDI device now. Turn the kit on and check its USB cable; some kits need their maker's "
+                 "driver. It appears here by itself.";
+    } else if (midi_kit::Blocked()) {
+      row.desc = "Another program is using a MIDI device. Close it if your kit does not answer here.";
+    }
+    auto current = std::find(values.begin(), values.end(), o.midi_device);
+    if (current == values.end()) {
+      values.push_back(o.midi_device);
+      current = std::prev(values.end());
+    }
+    row.index = int(current - values.begin());
+    row.default_index = 0;
+    for (const std::string& value : values) {
+      const bool here = value.empty() || std::find(inputs.begin(), inputs.end(), value) != inputs.end();
+      row.values.push_back(value.empty() ? std::string(kAnyInput) : here ? value : value + " (not connected)");
+    }
+    row.apply = [this, values](int index) {
+      settings_.o.midi_device = values[size_t(index)];
+      Changed();
+    };
+    rows.push_back(std::move(row));
+  }
+  {
+    static constexpr int kLightest[] = {1, 5, 10, 15, 20, 30, 40, 50};
+    ControlRow row;
+    row.kind = ControlRow::Kind::kChoice;
+    row.id = "midi_lightest";
+    row.label = "Lightest hit that counts";
+    row.desc = "Hits softer than this are ignored (a MIDI kit sends 1 to 127). Raise it when hitting one pad sets off "
+               "another; lower it when soft notes are missed. The last hit, below, shows how hard yours are.";
+    row.wrap = false;
+    int index = 0;
+    for (size_t i = 0; i < std::size(kLightest); ++i) {
+      row.values.push_back(i == 0 ? std::string("1 (every hit)") : std::to_string(kLightest[i]));
+      if (kLightest[i] <= o.midi_min_velocity) index = int(i);
+    }
+    row.index = index;
+    row.default_index = 2;
+    row.apply = [this](int i) {
+      settings_.o.midi_min_velocity = kLightest[i];
+      Changed();
+    };
+    rows.push_back(std::move(row));
+  }
+  // Live: what the kit just sent.
+  {
+    ControlRow row;
+    row.kind = ControlRow::Kind::kChoice;
+    row.id = "midi_last";
+    row.label = "Last hit";
+    row.desc = "Hit any pad to test the kit: its note, how hard it was, and what it plays in the game.";
+    row.locked = true;
+    if (hit.count == 0) {
+      row.values = {midi_kit::Looking() ? "Looking for the kit\xE2\x80\xA6" : "Hit a pad"};
+    } else {
+      const int pad = PadOf(notes, hit.note);
+      row.values = {"Note " + std::to_string(hit.note) + " \xC2\xB7 " + std::to_string(hit.velocity) + " \xC2\xB7 " +
+                    (pad < 0 ? "no pad"
+                     : hit.velocity < o.midi_min_velocity ? "too soft"
+                                                          : Pads()[size_t(pad)].label)};
+    }
+    rows.push_back(std::move(row));
+  }
+
+  const auto& pads = Pads();
+  for (int p = 0; p < int(pads.size()); ++p) {
+    // The notes it has: those given to it first, then the usual ones not given to another.
+    std::vector<int> own;
+    for (const auto& [note, pad] : notes) {
+      if (pad == p) own.push_back(note);
+    }
+    const bool given = !own.empty();
+    for (int note : pads[size_t(p)].notes) {
+      if (!notes.count(note)) own.push_back(note);
+    }
+    ControlRow row;
+    row.kind = ControlRow::Kind::kBind;
+    row.id = std::string("midi_") + pads[size_t(p)].piece;
+    if (p == 0) {
+      row.group = "Pads and cymbals";
+      row.group_note = "already set for most kits";
+    }
+    row.label = pads[size_t(p)].label;
+    row.desc = std::string(pads[size_t(p)].desc) + " To change what plays it, assign it and hit that pad on the kit.";
+    row.dot = pads[size_t(p)].dot;
+    row.slot_name = "Notes";
+    ControlSlot slot;
+    for (size_t i = 0; i < own.size() && i < 2; ++i) slot.text += (i ? ", " : "") + std::to_string(own[i]);
+    if (own.size() > 2) slot.text += " +" + std::to_string(own.size() - 2);
+    row.slots.push_back(slot);
+    if (midi_listen_ == p) row.listening = 0;
+    row.listen_text = "Hit the pad\xE2\x80\xA6";
+    for (int note : pads[size_t(p)].notes) row.default_text += (row.default_text.empty() ? "" : ", ") + std::to_string(note);
+    if (row.default_text.empty()) row.default_text = t_.unbound;
+    row.listen = [this, p](int) {
+      StopListening();
+      midi_listen_ = p;
+      midi_listen_seen_ = midi_kit::LastHit().count;
+      listen_started_ = std::chrono::steady_clock::now();
+    };
+    // Back to the usual notes; nothing to do while it has only those.
+    if (given) {
+      row.clear = [this, p](int) {
+        std::map<int, int> kept = NotesOf(settings_.o.midi_notes);
+        std::erase_if(kept, [p](const auto& entry) { return entry.second == p; });
+        settings_.o.midi_notes = NotesText(kept);
+        Changed();
+      };
+    }
+    rows.push_back(std::move(row));
+  }
+}
+
+void App::OpenMidiTips() {
+  OpenInfo("MIDI drums", "Playing with an electronic drum kit",
+           "Any kit or drum module that Windows sees as a MIDI device plays Rock Band 4's Drums and Pro Drums.",
+           {"Choose the player under Played by, then hit each pad and watch Last hit.",
+            "If a pad plays the wrong thing, assign it: choose the row, press A and hit the pad.",
+            "Keep the keyboard or a controller for that player, to move through the menus.",
+            "Two notes from one hit, or notes you did not play: raise Lightest hit that counts."});
+}
+
+#endif
+
+}  // namespace launcher

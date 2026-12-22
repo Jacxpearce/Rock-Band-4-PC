@@ -49,6 +49,7 @@ struct ControlRow {
   std::vector<ControlSlot> slots;
   int listening = -1;
   bool keys = false;  // the keyboard's: "Press a key…"
+  std::string slot_name;    // what its slot is, in place of "Button" ("Note": a MIDI kit's)
   std::string listen_text;  // while waiting, in place of "Press a button…" ("Shift + …")
   // A bind whose third slot is an axis (a controller's whammy bar or tilt): the kSensor fields below describe it, A on
   // it calibrates, X takes it off.
@@ -92,7 +93,7 @@ struct ControlRow {
 
 // A device in the Controls tab's list.
 struct ControlDevice {
-  enum class Kind { kPad, kKeyboard, kMicrophone, kGameInput };
+  enum class Kind { kPad, kKeyboard, kMicrophone, kMidi, kGameInput };
   Kind kind = Kind::kPad;
   SDL_JoystickID id = 0;
   SDL_JoystickType joystick = SDL_JOYSTICK_TYPE_GAMEPAD;

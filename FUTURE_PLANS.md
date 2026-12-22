@@ -14,13 +14,14 @@ Last revised 2026-12-21. Items are numbered for discussion; the numbers can chan
 5. The `/addcont130` add-on's files fail to open. This comes from an old log note and is unverified; it is possibly the song *Juice*.
 6. Custom characters' hair doesn't swing.
 7. Character mods without a `.ske.xen` (Guitar Hero skeleton) can't be added.
-8. The "In a song" rows of a controller playing guitar on the Controls page write `gamepad_song_binds`, which RB4.exe never reads; the game only uses the menu buttons' layout. Show them like the drum rows, or remove them.
-9. Real drum kits may still show guitar fret names on the Controls page.
-10. On the keyboard, tilt is the same key as D-pad Left, so it can't be unbound without losing menu Left. A key of its own would fix it.
+8. **MIDI drum kits** (patch 0138, Controls > MIDI drums): tested only with simulated MIDI. Needs a real kit: `rb4recomp.log` lists the MIDI inputs and the first 200 hits (`MIDI note 38 velocity 92: red pad`).
+9. The "In a song" rows of a controller playing guitar on the Controls page write `gamepad_song_binds`, which RB4.exe never reads; the game only uses the menu buttons' layout. Show them like the drum rows, or remove them.
+10. Real drum kits may still show guitar fret names on the Controls page.
+11. On the keyboard, tilt is the same key as D-pad Left, so it can't be unbound without losing menu Left. A key of its own would fix it.
 
 ## Ideas
 
-11. A bot for vocals; it covers guitar, bass and drums now.
+12. A bot for vocals; it covers guitar, bass and drums now.
 
 ## Online (researched 2026-12-21, not started)
 
@@ -54,7 +55,7 @@ Not checked: the official server address (encrypted archives), whether Harmonix'
 
 ## Native renderer (in progress)
 
-See `NativeRenderer/PLAN.md` and `NativeRenderer/notes/forge_renderer.md`. M1 (all 484 material sources compile) and M2 (programs mapped to materials, modes and bindings) are done. M3's first build is in (patch 0128): the highway gems (`track/guitar/gem_unlit`) drawn with their own shaders when `user\native_materials\` is next to RB4.exe. Untested; next is a guitar song with it, then M4 (compile at first-time setup). The shader stutter after updates belongs here too.
+See `NativeRenderer/PLAN.md` and `NativeRenderer/notes/forge_renderer.md`. M1 (all 484 material sources compile) and M2 (programs mapped to materials, modes and bindings) are done. M3 is done (patches 0128 to 0131, tested in 0.9.0): the highway's materials (`ps4/track/`) draw with their own pixel shaders when `user\native_materials\` is next to RB4.exe, the vertex shaders staying translated. M4 is done too (patch 0132, tested in 0.9.1): RB4.exe reads those materials from the game's archives and compiles them itself with glslang when first drawn (`rb4_native_materials`: `track` by default, `all`, `off`); our headers ship in `native_shaders\include`. Patch 0133 makes each program read no more than its PS4 program (the PS4 compiler's x * 0 folding and dead code removal, which glslang does not do): offline, 2147 of 2163 compiling pixel programs now read only what the PS4 program binds (1976 before), the rails' SCENE_MASK and the highway surface among them. Tested in 0.9.2 on pro drums: all 21 track programs drawn were native. 0.9.4: the G-buffer packing read from the PS4 programs, and `all` (Settings > Developer Settings > Native shaders: Everything) draws 88 programs native in a guitar song, venue and crowd looking right. 0.9.5/0.9.6: the forward lighting, fog and scattering read from the PS4 programs (`TiledFwdLightingImpl.hlsl`); forward-lit materials draw native too. 0.9.7 (patch 0137): every pixel program compared with the PS4's in two interpreters on the same inputs, which found and fixed a dozen wrong helpers (decals and movies among them), and skin and hair lighting written; with `all`, 90 programs draw native in a song and none is kept translated. Next: decide whether `all` becomes the default (its compile time at the first draws is not measured), then the vertex shaders, which are still translated. The shader stutter after updates belongs here too.
 
 ## Done since the last revision
 
