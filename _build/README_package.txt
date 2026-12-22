@@ -29,8 +29,11 @@ Keyboard (until a controller is connected): Enter = Options, N = Cross, B = Circ
 Licenses and source
 -------------------
 RB4.exe is built on shadPS4 (GPL-2.0-or-later, LICENSE.txt and licenses\), from mothership-q/shadPS4-rb4 (branch
-rb4dx, commit 39e61201) with the patches in source\emulator\. Rock Band 4 Launcher.exe and gxnova.dll are
-RecompLauncher 4.0.0 (commit 5af9d10; MIT, Gustavo Garcia; licenses\RecompLauncher-*) with the patch in
-source\launcher\. Some fixes come from the Bloodborne PC port (Supermedo/bloodborne_pc, GPL-2.0-or-later), as
+rb4dx, commit 39e61201) with the patches in _build\patches\ of https://github.com/Jacxpearce/Rock-Band-4-PC, where
+all of its source is, at the tag of this version. Rock Band 4 Launcher.exe and gxnova.dll are
+RecompLauncher 4.0.0 (commit 5af9d10; MIT, Gustavo Garcia; licenses\RecompLauncher-*), changed; its source
+is there too, in _build\launcher\. Its button pictures are Xelu's free controller prompts (CC0), its fonts under the
+SIL Open Font License (licenses\OFL-*). msvcp140*.dll and vcruntime140*.dll are Microsoft's C++ runtime.
+Some fixes come from the Bloodborne PC port (Supermedo/bloodborne_pc, GPL-2.0-or-later), as
 each patch says.
 Rock Band is a trademark of Harmonix Music Systems; this project is not affiliated with Harmonix or Sony.

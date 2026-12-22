@@ -33,6 +33,36 @@ IDR_ART_BACKGROUND RCDATA "art/background.svg"
 // No IDR_ART_PICTURE: the board shows the art alone (ui/backdrop.cpp).
 // The project's icon (res/icon.svg, rendered to res/icon.png) as the logo at the top left.
 IDR_GAME_ICON RCDATA "icon.png"
+// The other controllers' buttons (App::UpdateGlyphPictures), from Xelu's free prompts (glyphs/, CC0): IDR_GLYPHS and on, in
+// kSets' order.
+300 RCDATA "../glyphs/Xbox Series/XboxSeriesX_A.png"
+301 RCDATA "../glyphs/Xbox Series/XboxSeriesX_B.png"
+302 RCDATA "../glyphs/Xbox Series/XboxSeriesX_X.png"
+303 RCDATA "../glyphs/Xbox Series/XboxSeriesX_Y.png"
+304 RCDATA "../glyphs/Xbox Series/XboxSeriesX_LB.png"
+305 RCDATA "../glyphs/Xbox Series/XboxSeriesX_RB.png"
+306 RCDATA "../glyphs/Xbox Series/XboxSeriesX_View.png"
+307 RCDATA "../glyphs/PlayStation 5/PS5_Cross.png"
+308 RCDATA "../glyphs/PlayStation 5/PS5_Circle.png"
+309 RCDATA "../glyphs/PlayStation 5/PS5_Square.png"
+310 RCDATA "../glyphs/PlayStation 5/PS5_Triangle.png"
+311 RCDATA "../glyphs/PlayStation 5/PS5_L1.png"
+312 RCDATA "../glyphs/PlayStation 5/PS5_R1.png"
+313 RCDATA "../glyphs/PlayStation 5/PS5_Share.png"
+314 RCDATA "../glyphs/Steam Deck/SteamDeck_A.png"
+315 RCDATA "../glyphs/Steam Deck/SteamDeck_B.png"
+316 RCDATA "../glyphs/Steam Deck/SteamDeck_X.png"
+317 RCDATA "../glyphs/Steam Deck/SteamDeck_Y.png"
+318 RCDATA "../glyphs/Steam Deck/SteamDeck_L1.png"
+319 RCDATA "../glyphs/Steam Deck/SteamDeck_R1.png"
+320 RCDATA "../glyphs/Steam Deck/SteamDeck_Inventory.png"
+321 RCDATA "../glyphs/Switch/Switch_B.png"
+322 RCDATA "../glyphs/Switch/Switch_A.png"
+323 RCDATA "../glyphs/Switch/Switch_Y.png"
+324 RCDATA "../glyphs/Switch/Switch_X.png"
+325 RCDATA "../glyphs/Switch/Switch_LB.png"
+326 RCDATA "../glyphs/Switch/Switch_RB.png"
+327 RCDATA "../glyphs/Switch/Switch_Minus.png"
 #endif
 
 VS_VERSION_INFO VERSIONINFO

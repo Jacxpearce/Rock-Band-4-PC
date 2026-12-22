@@ -866,6 +866,8 @@ class App {
     bool rebuild = false;  // a change: build once read
   };
   void CharactersBoard(const ImRect& window);
+  // A PlayStation 4 game's Online tab: that it is coming soon (board_shell.cpp).
+  void OnlineBoard(const ImRect& window);
   void PollCharacters();
   // Reads the folder again on a thread: `add` (UTF-8 folders) added first; `rebuild` builds once read.
   void ReadCharacters(std::vector<std::string> add, bool rebuild);

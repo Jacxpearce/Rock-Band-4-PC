@@ -205,6 +205,12 @@ if (-not (Test-Path -LiteralPath $stub)) { Finish 43 'the RB4Native.exe stand-in
 $gxnova = Join-Path $LauncherDir 'launcher_build\gxnova.dll'
 if (-not (Test-Path -LiteralPath $gxnova)) { Finish 44 'gxnova.dll was not produced (see launcher\launcher_build.log)' }
 Say 'launcher built' 'Green'
+# RB4.exe needs Microsoft's C++ runtime, which a new Windows does not have ("0xC0000135"): its files go next to it, from
+# Visual Studio's folder of what may be shipped.
+$runtime = @(Get-ChildItem -Path (Join-Path $vs 'VC\Redist\MSVC\*\x64\Microsoft.VC*.CRT') -Directory -ErrorAction SilentlyContinue |
+    Sort-Object { [version]$_.Parent.Parent.Name } | Select-Object -Last 1 |
+    ForEach-Object { foreach ($file in 'msvcp140.dll', 'msvcp140_atomic_wait.dll', 'vcruntime140.dll', 'vcruntime140_1.dll') { Join-Path $_.FullName $file } })
+if ($runtime.Count -ne 4 -or ($runtime | Where-Object { -not (Test-Path -LiteralPath $_) })) { Finish 45 "Visual Studio's C++ runtime (VC\Redist\MSVC) was not found" }
 Set-Location -LiteralPath $Root
 
 # --- 5. The package ---
@@ -236,17 +242,11 @@ Copy-Item -LiteralPath (Join-Path $Src 'LICENSE') -Destination (Join-Path $Out '
 CopyFiles (Join-Path $Src 'LICENSES') '*' (Join-Path $Out 'licenses')
 Copy-Item -LiteralPath (Join-Path $LauncherDir 'recomp_launcher\LICENSE') -Destination (Join-Path $Out 'licenses\RecompLauncher-MIT.txt') -Force
 Copy-Item -LiteralPath (Join-Path $LauncherDir 'recomp_launcher\THIRD_PARTY_NOTICES.md') -Destination (Join-Path $Out 'licenses\RecompLauncher-THIRD_PARTY_NOTICES.md') -Force
-CopyFiles (Join-Path $Root 'patches') '*.patch' (Join-Path $Out 'source\emulator')
-CopyFiles $LauncherDir '*.patch' (Join-Path $Out 'source\launcher')
+foreach ($file in $runtime) { Copy-Item -LiteralPath $file -Destination $Out -Force }
 Copy-Item -LiteralPath (Join-Path $Root 'README_package.txt') -Destination (Join-Path $Out 'README.txt') -Force
-# The launcher's button glyphs (Xelu's free controller prompts, CC0), and its fonts (Oswald, Source Sans 3; SIL OFL),
-# which RB4.exe's quit prompt also uses.
-$glyphs = Join-Path $LauncherDir 'glyphs'
-if (Test-Path -LiteralPath $glyphs) { CopyTree $glyphs (Join-Path $Out 'glyphs') }
-$fonts = Join-Path $LauncherDir 'recomp_launcher\fonts'
-foreach ($filter in 'Oswald-SemiBold.ttf', 'SourceSans3-Regular.ttf', 'SourceSans3-SemiBold.ttf', 'OFL-*.txt') {
-    CopyFiles $fonts $filter (Join-Path $Out 'fonts')
-}
+# The launcher's button glyphs (Xelu's free controller prompts, CC0) and fonts (SIL OFL) are inside gxnova.dll
+# (launcher\res\launcher.rc), where RB4.exe's quit prompt reads them too: here their licenses.
+CopyFiles (Join-Path $LauncherDir 'recomp_launcher\fonts') 'OFL-*.txt' (Join-Path $Out 'licenses')
 # The native renderer's shader headers (RB4Recomp's own, NativeRenderer\shaders\include): RB4.exe compiles the game's
 # material shaders against them, from the player's archives (the emulator's rb4/native_materials_source.h).
 CopyTree (Join-Path $Root '..\NativeRenderer\shaders\include') (Join-Path $Out 'native_shaders\include')
@@ -256,6 +256,7 @@ $LibForge = 'D:\LibForge-RE\LibForge'
 $ForgeTool = Join-Path $LibForge 'LibForge\ForgeTool\bin\Release'
 if (Test-Path -LiteralPath (Join-Path $ForgeTool 'ForgeTool.exe')) {
     CopyTree $ForgeTool (Join-Path $Out 'forgetool')
+    Get-ChildItem -LiteralPath (Join-Path $Out 'forgetool') -Recurse -File | Where-Object { $_.Extension -in '.pdb', '.xml' } | Remove-Item -Force  # for developers
     Copy-Item -LiteralPath (Join-Path $LibForge 'LICENSE.txt') -Destination (Join-Path $Out 'licenses\LibForge-LGPL.txt') -Force
     Say "ForgeTool copied from $ForgeTool"
 } else {
@@ -281,7 +282,15 @@ if (Test-Path -LiteralPath $OnyxZip) {
     if (Test-Path -LiteralPath $onyxOut) { Remove-Item -LiteralPath $onyxOut -Recurse -Force }
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     [IO.Compression.ZipFile]::ExtractToDirectory($OnyxZip, $onyxOut)
-    Set-Content -LiteralPath (Join-Path $onyxOut 'SOURCE.txt') -Value "Onyx $OnyxTag (GNU GPL v3): source at https://github.com/mtolly/onyx/tree/$OnyxTag"
+    # What only other games, its previews and its manual use: a Clone Hero song made into a Rock Band 3 package reads none
+    # of it (tried without them on 2026-12-22, with this release of Onyx; try again with another).
+    $resources = Join-Path $onyxOut "onyx-command-line-$OnyxTag-windows-x64\onyx-resources"
+    foreach ($part in 'rb3-updates', 'magma-v1', 'makefsb4', 'xma2encode.exe', 'power-gig', 'player', 'readme-images', 'README.html',
+        'models', 'textures', 'shaders', 'fonts', 'sfx', 'pkg-contents', 'raps', 'packed_codebooks_aoTuV_603.bin', '3d-config.yml',
+        'reaper-preview.py', 'reaper-preview.eel') {
+        Remove-Item -LiteralPath (Join-Path $resources $part) -Recurse -Force
+    }
+    Set-Content -LiteralPath (Join-Path $onyxOut 'SOURCE.txt') -Value "Onyx $OnyxTag (GNU GPL v3), without the resources of other games: source at https://github.com/mtolly/onyx/tree/$OnyxTag"
     Say "Onyx $OnyxTag copied into onyx\"
 }
 Say "package staged in $Out" 'Green'
@@ -295,20 +304,23 @@ Folder $Releases | Out-Null
 $dist = Join-Path $Releases $name
 if (Test-Path -LiteralPath $dist) { Remove-Item -LiteralPath $dist -Recurse -Force }
 Folder $dist | Out-Null
-foreach ($file in 'RB4.exe', 'RB4Native.exe', 'Rock Band 4 Launcher.exe', 'gxnova.dll', 'LICENSE.txt', 'README.txt') {
+foreach ($file in @('RB4.exe', 'RB4Native.exe', 'Rock Band 4 Launcher.exe', 'gxnova.dll', 'LICENSE.txt', 'README.txt') + ($runtime | Split-Path -Leaf)) {
     $path = Join-Path $Out $file
     if (Test-Path -LiteralPath $path) { Copy-Item -LiteralPath $path -Destination $dist -Force }
 }
 CopyTree (Join-Path $Out 'licenses') (Join-Path $dist 'licenses')
-if (Test-Path -LiteralPath (Join-Path $Out 'glyphs')) { CopyTree (Join-Path $Out 'glyphs') (Join-Path $dist 'glyphs') }
-CopyTree (Join-Path $Out 'fonts') (Join-Path $dist 'fonts')
 CopyTree (Join-Path $Out 'native_shaders') (Join-Path $dist 'native_shaders')
-CopyFiles (Join-Path $Root 'patches') '*.patch' (Join-Path $dist 'source\emulator')
-CopyFiles $LauncherDir '*.patch' (Join-Path $dist 'source\launcher')
 if (Test-Path -LiteralPath (Join-Path $Out 'onyx')) { CopyTree (Join-Path $Out 'onyx') (Join-Path $dist 'onyx') }
 if (Test-Path -LiteralPath (Join-Path $Out 'forgetool\ForgeTool.exe')) {
     CopyTree (Join-Path $Out 'forgetool') (Join-Path $dist 'forgetool')
-    Run $AllLog 'git' @('-C', $LibForge, 'archive', '--format=zip', '-o', (Join-Path $dist 'source\forgetool-src.zip'), 'HEAD') | Out-Null
+    # Its source: where it is on GitHub when this commit has been pushed, else with the release.
+    $commit = & git -C $LibForge rev-parse HEAD
+    if (& git -C $LibForge branch -r --contains $commit) {
+        Set-Content -LiteralPath (Join-Path $dist 'forgetool\SOURCE.txt') -Value "ForgeTool (GNU LGPL v2.1): source at https://github.com/Jacxpearce/LibForge/tree/$commit"
+    } else {
+        Say "WARNING: LibForge's last commit is not on GitHub: its source goes into the release (2 MB)" 'DarkYellow'
+        Run $AllLog 'git' @('-C', $LibForge, 'archive', '--format=zip', '-o', (Join-Path $dist 'forgetool\source.zip'), 'HEAD') | Out-Null
+    }
 }
 # The zip with '/' between folders (Compress-Archive of Windows PowerShell 5.1 writes '\', which the launcher's
 # updater would not take): .NET's ZipFile, the files at the archive's top.

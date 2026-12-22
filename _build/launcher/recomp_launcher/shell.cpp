@@ -32,8 +32,8 @@ constexpr const char* kDonateUrl = "https://ko-fi.com/elguslml";
 // Launcher next: Convert after DLC, in a game that has it (game::kHasConvert); a PlayStation 4 game's own Mods tab, the
 // custom characters (kCharacters), where the others' is.
 constexpr Page kTabs[] = {Page::kPlay,          Page::kDlc,        Page::kCharacters,       Page::kConvert,
-                          Page::kAchievements,  Page::kModsImport, Page::kCustomCharacters, Page::kControls,
-                          Page::kDisplay};
+                          Page::kAchievements,  Page::kModsImport, Page::kCustomCharacters, Page::kOnlineTab,
+                          Page::kControls,      Page::kDisplay};
 
 // A PlayStation 4 game's Trophies are a section of the top bar (board_shell.cpp); the others' Achievements are Home's.
 #ifdef GAME_PS4_TITLE_ID
@@ -51,7 +51,7 @@ bool HasPage(const Module& module, Page page) {
   // are on the Achievements tab, named Trophies (texts.cpp, ForPs4).
   if (page == Page::kConvert || page == Page::kModsImport) return false;
 #else
-  if (page == Page::kCharacters) return false;
+  if (page == Page::kCharacters || page == Page::kOnlineTab) return false;
 #endif
   if (page == Page::kConvert) return game::kHasConvert;
   if (page == Page::kDlc) return game::kHasDlcPage;
@@ -742,6 +742,8 @@ std::vector<App::Hint> App::PageHints() const {
           return {{HintKey::kA, t_.hint_select}, {HintKey::kY, t_.more_info}, {HintKey::kB, t_.hint_back}};
       }
     }
+    case Page::kOnlineTab:
+      return {{HintKey::kB, t_.hint_back}};
     case Page::kAchievements:
       // A reveals a secret one in focus (or hides it again); the strip shows the one in focus without a key.
       if (achievement_focus_secret_) {

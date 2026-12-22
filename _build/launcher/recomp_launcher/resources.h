@@ -29,3 +29,5 @@
 // A game's own icon for the launcher's logo, a PNG (res/launcher.rc, when the game provides one): shown instead of
 // the picture found in the game's files (achievements.cpp, FindGameIcon). Rock Band Blitz's RBBRecomp patch.
 #define IDR_GAME_ICON 230
+// Rock Band 4: the other controllers' button pictures (App::UpdateGlyphPictures), 300 to 327.
+#define IDR_GLYPHS 300

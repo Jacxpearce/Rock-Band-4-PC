@@ -69,6 +69,18 @@ void App::PageBackground(const ImRect& window) {
   }
 }
 
+void App::OnlineBoard(const ImRect& window) {
+  constexpr Type kTitle{Font::kTitle, 64, -0.02f};
+  constexpr Type kText{Font::kUiRegular, 22};
+  const ImVec2 center = window.GetCenter();
+  float y = center.y - Px(120.0f);
+  DrawIcon(Icon::kGlobe, ImVec2(center.x - Px(36.0f), y), 72.0f, col::kAccent, 1.6f);
+  y += Px(72.0f + 28.0f);
+  LabelCenter(kTitle, center.x, y, col::kText, std::string(t_.gx_soon) + "!");
+  y += Px(64.0f * 1.1f + 18.0f);
+  LabelCenter(kText, center.x, y, ink::kWarmQuiet, "Online play for Rock Band 4 is on its way.");
+}
+
 void App::PageBar(const ImRect& window, float margin, float bottom, bool version) {
   const std::vector<Hint> hints = PageHints();
   const BarPress press = BottomBar(window, hints, margin, bottom, version);
@@ -109,6 +121,7 @@ void App::TopBar(const ImRect& window) {
   // A PlayStation 4 game: no Customize (no mods' rows): its custom characters, and its trophies.
   sections.push_back({t_.nav_mods, Page::kCharacters});
   sections.push_back({t_.nav_achievements, Page::kAchievements});
+  sections.push_back({t_.nav_online, Page::kOnlineTab});
 #else
   sections.push_back({t_.nav_customize, Page::kModsImport});
 #endif

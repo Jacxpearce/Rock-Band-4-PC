@@ -1,0 +1,319 @@
+From b226d6a4fd8500342566278c7d020543e9638b0f Mon Sep 17 00:00:00 2001
+From: RB4Recomp <rb4@local>
+Date: Tue, 22 Dec 2026 16:19:30 -0500
+Subject: [PATCH] rb4: a smaller RB4.exe without the Chinese, Japanese and
+ Korean overlay font, the quit prompt's fonts from gxnova.dll, old saves
+ copied without a question on the first start
+
+---
+ src/core/user_manager.cpp          | 46 +++---------------------
+ src/imgui/renderer/CMakeLists.txt  |  1 -
+ src/imgui/renderer/font_data.cpp   |  1 -
+ src/imgui/renderer/font_data.h     |  3 --
+ src/imgui/renderer/font_stack.cpp  | 56 +++---------------------------
+ src/imgui/renderer/font_stack.h    |  3 +-
+ src/imgui/renderer/imgui_core.cpp  |  9 ++---
+ src/rb4native/host/quit_prompt.cpp | 31 ++++++++++-------
+ 8 files changed, 31 insertions(+), 119 deletions(-)
+
+diff --git a/src/core/user_manager.cpp b/src/core/user_manager.cpp
+index f24737b1..1007dd95 100644
+--- a/src/core/user_manager.cpp
++++ b/src/core/user_manager.cpp
+@@ -3,7 +3,6 @@
+ 
+ #include <filesystem>
+ #include <iostream>
+-#include <SDL3/SDL_messagebox.h>
+ #include <common/assert.h>
+ #include <common/path_util.h>
+ #include <pugixml.hpp>
+@@ -97,44 +96,6 @@ enum class TransferOption : s32 {
+     Nothing,
+     SdlCancelled = -1,
+ };
+-TransferOption AskMigrationOption() {
+-    TransferOption user_choice = TransferOption::Nothing;
+-#ifndef _WIN32
+-    SDL_MessageBoxButtonData btns[4]
+-#else
+-    SDL_MessageBoxButtonData btns[3]
+-#endif
+-        {
+-            {0, 0, "Copy"},
+-            {0, 1, "Move"},
+-#ifndef _WIN32
+-            {0, 2, "Move and link back"},
+-#endif
+-            {0, 3, "Do nothing"},
+-        };
+-    SDL_MessageBoxData msg_box{
+-        0,
+-        nullptr,
+-        "Save Migration",
+-        "The shadPS4 save and trophy locations have been updated, and save/trophy "
+-        "files have been detected  in the old location.\n"
+-        "Do you wish to copy them over, move them over, "
+-#ifndef _WIN32
+-        "move and link back to the original the original location, "
+-#endif
+-        "or continue without doing anything?",
+-
+-#ifndef _WIN32
+-        4,
+-#else
+-        3,
+-#endif
+-        btns,
+-        nullptr,
+-    };
+-    SDL_ShowMessageBox(&msg_box, reinterpret_cast<s32*>(&user_choice));
+-    return user_choice;
+-}
+ 
+ static void MoveFolder(fs::path const& _from, fs::path const& _to) {
+     try {
+@@ -297,9 +258,10 @@ Users UserManager::CreateDefaultUsers() {
+             std::filesystem::create_directory(user_dir / "trophy");
+             std::filesystem::create_directory(user_dir / "inputs");
+             if (u.user_id == 1000) {
+-                TransferOption user_choice = AskMigrationOption();
+-                CheckAndMigrateSaves(user_choice);
+-                CheckAndMigrateTrophies(user_choice);
++                // rb4: without asking, which every new install did: saves and trophies where
++                // versions up to 0.1.3 kept them are copied, if there are any.
++                CheckAndMigrateSaves(TransferOption::Copy);
++                CheckAndMigrateTrophies(TransferOption::Copy);
+             }
+         }
+     }
+diff --git a/src/imgui/renderer/CMakeLists.txt b/src/imgui/renderer/CMakeLists.txt
+index 46aa4466..218fb8a3 100644
+--- a/src/imgui/renderer/CMakeLists.txt
++++ b/src/imgui/renderer/CMakeLists.txt
+@@ -7,7 +7,6 @@ add_executable(Dear_ImGui_FontEmbed ${CMAKE_SOURCE_DIR}/externals/imgui/misc/fon
+ 
+ set(FONT_LIST
+     NotoSansArabic-Regular.ttf
+-    NotoSansCJK-Regular.ttc
+     NotoSans-Regular.ttf
+     NotoSansSymbols2-Regular.ttf
+     NotoSansThai-Regular.ttf
+diff --git a/src/imgui/renderer/font_data.cpp b/src/imgui/renderer/font_data.cpp
+index d0bdd53e..1b2e9c6c 100644
+--- a/src/imgui/renderer/font_data.cpp
++++ b/src/imgui/renderer/font_data.cpp
+@@ -5,7 +5,6 @@
+ 
+ #include "imgui_fonts/notosans_regular.ttf.g.cpp"
+ #include "imgui_fonts/notosansarabic_regular.ttf.g.cpp"
+-#include "imgui_fonts/notosanscjk_regular.ttc.g.cpp"
+ #include "imgui_fonts/notosanssymbols2_regular.ttf.g.cpp"
+ #include "imgui_fonts/notosansthai_regular.ttf.g.cpp"
+ #include "imgui_fonts/proggyvector_regular.ttf.g.cpp"
+diff --git a/src/imgui/renderer/font_data.h b/src/imgui/renderer/font_data.h
+index 62241fbc..2d28a833 100644
+--- a/src/imgui/renderer/font_data.h
++++ b/src/imgui/renderer/font_data.h
+@@ -15,8 +15,5 @@ extern const unsigned char imgui_font_notosansthai_regular_compressed_data[];
+ extern const unsigned int imgui_font_notosanssymbols2_regular_compressed_size;
+ extern const unsigned char imgui_font_notosanssymbols2_regular_compressed_data[];
+ 
+-extern const unsigned int imgui_font_notosanscjk_regular_compressed_size;
+-extern const unsigned char imgui_font_notosanscjk_regular_compressed_data[];
+-
+ extern const unsigned int imgui_font_proggyvector_regular_compressed_size;
+ extern const unsigned char imgui_font_proggyvector_regular_compressed_data[];
+diff --git a/src/imgui/renderer/font_stack.cpp b/src/imgui/renderer/font_stack.cpp
+index d35154ba..41ddb597 100644
+--- a/src/imgui/renderer/font_stack.cpp
++++ b/src/imgui/renderer/font_stack.cpp
+@@ -12,16 +12,6 @@ struct CompressedFontBlob {
+     int size;
+ };
+ 
+-constexpr int kConsoleLanguageJapanese = 0;
+-constexpr int kConsoleLanguageKorean = 9;
+-constexpr int kConsoleLanguageTraditionalChinese = 10;
+-constexpr int kConsoleLanguageSimplifiedChinese = 11;
+-
+-constexpr int kNotoSansCjkFontIndexJp = 0;
+-constexpr int kNotoSansCjkFontIndexKr = 1;
+-constexpr int kNotoSansCjkFontIndexSc = 2;
+-constexpr int kNotoSansCjkFontIndexTc = 3;
+-
+ constexpr ImWchar kLatinExtendedRanges[] = {
+     0x0100, 0x024F, // Latin Extended-A + Latin Extended-B
+     0x1E00, 0x1EFF, // Latin Extended Additional
+@@ -69,26 +59,6 @@ const CompressedFontBlob kNotoSansSymbols2Blob{
+     imgui_font_notosanssymbols2_regular_compressed_data,
+     static_cast<int>(imgui_font_notosanssymbols2_regular_compressed_size),
+ };
+-const CompressedFontBlob kNotoSansCjkBlob{
+-    imgui_font_notosanscjk_regular_compressed_data,
+-    static_cast<int>(imgui_font_notosanscjk_regular_compressed_size),
+-};
+-
+-int GetCjkFontIndex(const int console_language) {
+-    switch (console_language) {
+-    case kConsoleLanguageJapanese:
+-        return kNotoSansCjkFontIndexJp;
+-    case kConsoleLanguageKorean:
+-        return kNotoSansCjkFontIndexKr;
+-    case kConsoleLanguageTraditionalChinese:
+-        return kNotoSansCjkFontIndexTc;
+-    case kConsoleLanguageSimplifiedChinese:
+-        return kNotoSansCjkFontIndexSc;
+-    default:
+-        return kNotoSansCjkFontIndexJp;
+-    }
+-}
+-
+ const ImWchar* GetPrimaryTextRanges(ImFontAtlas* atlas) {
+     static ImVector<ImWchar> ranges{};
+     if (ranges.empty()) {
+@@ -104,24 +74,10 @@ const ImWchar* GetPrimaryTextRanges(ImFontAtlas* atlas) {
+     return ranges.Data;
+ }
+ 
+-const ImWchar* GetCjkCoverageRanges(ImFontAtlas* atlas) {
+-    static ImVector<ImWchar> ranges{};
+-    if (ranges.empty()) {
+-        ImFontGlyphRangesBuilder rb{};
+-        rb.AddRanges(atlas->GetGlyphRangesJapanese());
+-        rb.AddRanges(atlas->GetGlyphRangesKorean());
+-        rb.AddRanges(atlas->GetGlyphRangesChineseFull());
+-        rb.BuildRanges(&ranges);
+-    }
+-    return ranges.Data;
+-}
+-
+ void AddMergedFont(ImFontAtlas* atlas, const CompressedFontBlob blob, const float font_size,
+-                   const ImWchar* glyph_ranges, const ImFontConfig& base_cfg,
+-                   const int font_no = 0) {
++                   const ImWchar* glyph_ranges, const ImFontConfig& base_cfg) {
+     ImFontConfig cfg = base_cfg;
+     cfg.MergeMode = true;
+-    cfg.FontNo = font_no;
+     atlas->AddFontFromMemoryCompressedTTF(blob.data, blob.size, font_size, &cfg, glyph_ranges);
+ }
+ 
+@@ -129,8 +85,9 @@ void AddMergedFont(ImFontAtlas* atlas, const CompressedFontBlob blob, const floa
+ 
+ namespace ImGui::FontStack {
+ 
+-ImFont* AddPrimaryUiFont(ImFontAtlas* atlas, const float font_size, const int console_language,
+-                         const ImFontConfig& base_cfg, const bool include_cjk_fallback) {
++// rb4: without the 19 MB of Chinese, Japanese and Korean: this overlay shows English texts, and the
++// game has its own fonts.
++ImFont* AddPrimaryUiFont(ImFontAtlas* atlas, const float font_size, const ImFontConfig& base_cfg) {
+     const ImWchar* primary_ranges = GetPrimaryTextRanges(atlas);
+     ImFont* font = atlas->AddFontFromMemoryCompressedTTF(kNotoSansBlob.data, kNotoSansBlob.size,
+                                                          font_size, &base_cfg, primary_ranges);
+@@ -139,11 +96,6 @@ ImFont* AddPrimaryUiFont(ImFontAtlas* atlas, const float font_size, const int co
+     AddMergedFont(atlas, kNotoSansThaiBlob, font_size, atlas->GetGlyphRangesThai(), base_cfg);
+     AddMergedFont(atlas, kNotoSansSymbols2Blob, font_size, kSymbolsRanges, base_cfg);
+ 
+-    if (include_cjk_fallback) {
+-        AddMergedFont(atlas, kNotoSansCjkBlob, font_size, GetCjkCoverageRanges(atlas), base_cfg,
+-                      GetCjkFontIndex(console_language));
+-    }
+-
+     return font;
+ }
+ 
+diff --git a/src/imgui/renderer/font_stack.h b/src/imgui/renderer/font_stack.h
+index 071e0726..a1b360ed 100644
+--- a/src/imgui/renderer/font_stack.h
++++ b/src/imgui/renderer/font_stack.h
+@@ -7,7 +7,6 @@
+ 
+ namespace ImGui::FontStack {
+ 
+-ImFont* AddPrimaryUiFont(ImFontAtlas* atlas, float font_size, int console_language,
+-                         const ImFontConfig& base_cfg, bool include_cjk_fallback);
++ImFont* AddPrimaryUiFont(ImFontAtlas* atlas, float font_size, const ImFontConfig& base_cfg);
+ 
+ } // namespace ImGui::FontStack
+diff --git a/src/imgui/renderer/imgui_core.cpp b/src/imgui/renderer/imgui_core.cpp
+index 720b1d8a..2bf2e03c 100644
+--- a/src/imgui/renderer/imgui_core.cpp
++++ b/src/imgui/renderer/imgui_core.cpp
+@@ -90,19 +90,16 @@ void Initialize(const ::Vulkan::Instance& instance, const Frontend::WindowSDL& w
+     font_cfg.OversampleH = 2;
+     font_cfg.OversampleV = 1;
+     io.Fonts->Flags |= ImFontAtlasFlags_NoPowerOfTwoHeight;
+-    const int console_language = EmulatorSettings.GetConsoleLanguage();
+-    io.FontDefault = FontStack::AddPrimaryUiFont(io.Fonts, 32.0f, console_language, font_cfg, true);
++    io.FontDefault = FontStack::AddPrimaryUiFont(io.Fonts, 32.0f, font_cfg);
+ 
+     io.Fonts->AddFontFromMemoryCompressedTTF(imgui_font_proggyvector_regular_compressed_data,
+                                              imgui_font_proggyvector_regular_compressed_size,
+                                              32.0f);
+ 
+-    // Avoid exploding atlas size on Metal/MoltenVK when CJK fallback is enabled.
+-    FontStack::AddPrimaryUiFont(io.Fonts, 128.0f, console_language, font_cfg, false);
++    FontStack::AddPrimaryUiFont(io.Fonts, 128.0f, font_cfg);
+ 
+     // Big Picture
+-    FontStack::AddPrimaryUiFont(ImGui::GetIO().Fonts, 64.0f, EmulatorSettings.GetConsoleLanguage(),
+-                                font_cfg, true);
++    FontStack::AddPrimaryUiFont(ImGui::GetIO().Fonts, 64.0f, font_cfg);
+ 
+     // Let the atlas size grow to the largest image the device can create,
+     // floored to the power of two the packer requires.
+diff --git a/src/rb4native/host/quit_prompt.cpp b/src/rb4native/host/quit_prompt.cpp
+index 634d6923..03607b05 100644
+--- a/src/rb4native/host/quit_prompt.cpp
++++ b/src/rb4native/host/quit_prompt.cpp
+@@ -176,8 +176,8 @@ namespace {
+ 
+ // The prompt, drawn over the game like the launcher's own "Quit the launcher?": a dark rounded
+ // panel, the title in Oswald, the text in Source Sans, and two buttons with their glyphs, Cancel
+-// and Quit (orange). The fonts are the launcher's (fonts\ next to the executable, SIL OFL); without
+-// them the game's overlay font stands in.
++// and Quit (orange). The fonts are the launcher's, read from its gxnova.dll next to the executable
++// (SIL OFL); without them the game's overlay font stands in.
+ ImFont* g_title_font = nullptr;
+ ImFont* g_text_font = nullptr;
+ ImFont* g_button_font = nullptr;
+@@ -186,19 +186,26 @@ bool g_fonts_tried = false;
+ void LoadFonts() {
+     g_fonts_tried = true;
+     ImFontAtlas* atlas = ImGui::GetIO().Fonts;
+-    const auto load = [atlas](const char* file) -> ImFont* {
+-        const std::filesystem::path path = ExeFolder() / "fonts" / file;
+-        std::error_code ec;
+-        if (!std::filesystem::exists(path, ec)) return nullptr;
+-        const std::u8string utf8 = path.u8string();
+-        return atlas->AddFontFromFileTTF(reinterpret_cast<const char*>(utf8.c_str()), 32.0f);
++    // Opened for its resources only, none of its code runs; kept open, the atlas reads them there.
++    const HMODULE launcher = LoadLibraryExW((ExeFolder() / "gxnova.dll").c_str(), nullptr,
++                                            LOAD_LIBRARY_AS_IMAGE_RESOURCE | LOAD_LIBRARY_AS_DATAFILE);
++    const auto load = [atlas, launcher](int id) -> ImFont* {
++        const HRSRC info =
++            launcher ? FindResourceW(launcher, MAKEINTRESOURCEW(id), MAKEINTRESOURCEW(10)) : nullptr;
++        const HGLOBAL data = info ? LoadResource(launcher, info) : nullptr;
++        if (!data) return nullptr;
++        ImFontConfig config;
++        config.FontDataOwnedByAtlas = false;
++        return atlas->AddFontFromMemoryTTF(LockResource(data), static_cast<int>(SizeofResource(launcher, info)),
++                                           32.0f, &config);
+     };
+-    g_title_font = load("Oswald-SemiBold.ttf");
+-    g_text_font = load("SourceSans3-Regular.ttf");
+-    g_button_font = load("SourceSans3-SemiBold.ttf");
++    // Its recomp_launcher/resources.h.
++    g_title_font = load(206);  // IDR_FONT_DISPLAY_SEMIBOLD: Oswald
++    g_text_font = load(201);   // IDR_FONT_REGULAR: Source Sans 3
++    g_button_font = load(203); // IDR_FONT_SEMIBOLD
+     Log("quit prompt: launcher fonts %s", g_title_font && g_text_font && g_button_font
+                                               ? "loaded"
+-                                              : "not found (fonts\\ next to the game)");
++                                              : "not found (gxnova.dll next to the game)");
+ }
+ 
+ ImFont* Or(ImFont* font) {
+-- 
+2.43.0
+

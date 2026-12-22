@@ -28,6 +28,7 @@
 #include "launcher_log.h"
 #include "launcher_version.h"
 #include "midi_kit.h"
+#include "resources.h"
 #include "ui/backdrop.h"
 #include "ui/board.h"
 #include "ui/gfx.h"
@@ -428,11 +429,11 @@ void App::UpdateGlyphPictures() {
     bool complete = wanted >= kGlyphSetXboxSeries && wanted <= kGlyphSetSwitch;
     if (complete) {
       const Set& set = kSets[wanted - kGlyphSetXboxSeries];
-      const std::filesystem::path folder = exe_dir_ / L"glyphs" / set.folder;
       for (int i = 0; i < ui::kPadButtonCount && complete; ++i) {
-        std::optional<Rgba> picture = LoadPicture(folder / (std::string(set.files[size_t(i)]) + ".png"));
+        const std::string_view file = ui::Resource(IDR_GLYPHS + (wanted - kGlyphSetXboxSeries) * ui::kPadButtonCount + i);
+        std::optional<Rgba> picture = DecodePicture(std::vector<uint8_t>(file.begin(), file.end()));
         if (!picture) {
-          Log("glyphs: %s not found: the launcher draws its own", LogText((folder / set.files[size_t(i)]).wstring()).c_str());
+          Log("glyphs: %s not found: the launcher draws its own", set.files[size_t(i)]);
           complete = false;
           break;
         }
@@ -761,6 +762,7 @@ void App::BoardPage(ImVec2 size) {
       if (IsModsPage(page_)) SettingsBoard(window);
       if (page_ == Page::kControls) ControlsBoard(window);
       if (page_ == Page::kCharacters) CharactersBoard(window);
+      if (page_ == Page::kOnlineTab) OnlineBoard(window);
       if (IsDlcPage(page_)) DlcBoard(window);
       break;
   }
@@ -973,6 +975,7 @@ void App::FrameContents(ImVec2 size) {
     case Page::kConvert:
       ConvertPage(main);
       break;
+    case Page::kOnlineTab:
     case Page::kCharacters:
       BoardPage(size);  // a PlayStation 4 game's Mods tab (page_characters.cpp)
       break;
