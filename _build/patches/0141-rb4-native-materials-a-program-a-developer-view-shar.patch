@@ -1,0 +1,41 @@
+From 0143dab8850e66ba8071dea3c45ae1e093b258f5 Mon Sep 17 00:00:00 2001
+From: RB4Recomp <rb4@local>
+Date: Tue, 22 Dec 2026 01:37:38 -0500
+Subject: [PATCH] rb4: native materials: a program a developer view shares is
+ taken from the mode that draws it
+
+---
+ src/rb4/native_materials_source.cpp | 10 +++++-----
+ 1 file changed, 5 insertions(+), 5 deletions(-)
+
+diff --git a/src/rb4/native_materials_source.cpp b/src/rb4/native_materials_source.cpp
+index 6bbfbf66..6e93ec4c 100644
+--- a/src/rb4/native_materials_source.cpp
++++ b/src/rb4/native_materials_source.cpp
+@@ -1067,6 +1067,11 @@ std::unordered_map<u64, SourceProgram> IndexPrograms(const fs::path& assets,
+             SourceProgram p;
+             p.material = path;
+             p.mode = modes[size_t(std::distance(ids.begin(), ids.find(r.key >> 4)))];
++            // The game's developer views, never drawn in play: their headers are not checked against
++            // the PS4's. A program they share is taken from the mode that draws it.
++            if (p.mode == "DEBUG_MISC" || p.mode == "WIREFRAME") {
++                continue;
++            }
+             p.hlsl = source->second;
+             const u32 slots = At<u32>(d, h + 0x10) >> 24;
+             for (u32 i = 0; i < slots; ++i) {
+@@ -1179,11 +1184,6 @@ void SaveCached(const fs::path& file, u64 key, const std::vector<u32>& spv) {
+ std::optional<std::vector<u32>> CompileProgram(const SourceProgram& program,
+                                                const fs::path& headers, u32 clip,
+                                                std::string& error, const fs::path& cache) {
+-    // The game's developer views, never drawn in play: their headers are not checked against the PS4's.
+-    if (program.mode == "DEBUG_MISC" || program.mode == "WIREFRAME") {
+-        error = "a developer view (" + program.mode + ")";
+-        return std::nullopt;
+-    }
+     const auto mode = ModeNumber(headers, program.mode);
+     if (!mode) {
+         error = "shading mode " + program.mode + " is not in Common.hlsl";
+-- 
+2.43.0
+

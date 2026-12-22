@@ -1,0 +1,157 @@
+# <the PS4 program's hash> <vs|ps|cs> <source> [defines]
+0xca30ad81 vs fullscreen.hlsl
+0x608f137d ps binkconvert.hlsl
+0xb8b5d53f ps binkconvert.hlsl ALPHA_PLANE=1
+0x78802227 ps bloom.hlsl HALF_SIZE=1
+0xa10c5812 ps bloom.hlsl
+0x976ff36 ps bloom.hlsl KEEP_HUE=1
+0x7110a972 ps bloom.hlsl HALF_SIZE=1 KEEP_HUE=1
+0xc2a67441 ps downsample.hlsl
+0xb827953e ps downsample.hlsl TAPS=4 BRIGHT_PASS=1
+0xdfea4439 ps downsample.hlsl TAPS=4
+0x293af59 ps downsample.hlsl BRIGHT_PASS=1
+0x37a8c60b ps downsample.hlsl BRIGHT_PASS=1 BY_VALUE=1
+0x5a911067 ps downsample.hlsl TAPS=4 BRIGHT_PASS=1 BY_VALUE=1
+0x36645600 ps tonemapps.hlsl
+0xf5cc72a ps tonemapps.hlsl OP=1
+0x7715f6ac ps tonemapps.hlsl OP=2
+0x40a259e ps tonemapps.hlsl OP=3
+0x5fb39266 ps outputconversion.hlsl
+0x2a848cbe ps refinescenemask.hlsl
+0xc4873b53 vs stencilscenemask.hlsl
+0x1ad0d9eb vs occlusionquery.hlsl
+0xd257cfe9 ps occlusionquery.hlsl
+0x1366fd40 vs lightspot.hlsl
+0x7b883d6a ps lightspot.hlsl SOFTEN=1 HALF_SIZE=1
+0x1ef7f876 ps lightspot.hlsl
+0x112bef85 ps lightspot.hlsl SOFTEN=1
+0xf1ef6aee ps lightspot.hlsl HALF_SIZE=1
+0xffbdc185 cs clearbuffer.hlsl CLEAR_UINT=1
+0x4c12453d cs clearbuffer.hlsl CLEAR_FLOAT4=1
+0x25c892f8 cs clearbuffer.hlsl
+0x6bb066ba cs copybuffer.hlsl
+0xdc0506d6 cs linearizedepthcompute.hlsl
+0xbc228aab cs calcdepthrange.hlsl
+0xfe21f300 cs blurclassify.hlsl
+0xe3dd2004 cs tiledlightsinterpolation.hlsl
+0x411808f0 cs ssaogen.hlsl
+0x6570e49 cs dofdiscblur.hlsl
+0x4b5d4f31 cs tiledlightsapplication.hlsl
+0x313b608e cs tiledlightscull.hlsl
+0x18619ca4 vs basic.hlsl
+0x20a27fed ps basic.hlsl
+0x21a346d9 ps basic.hlsl ALPHA_CUT=1
+0xe45578f4 ps basic.hlsl TEXTURED=1
+0xc8d330f9 ps basic.hlsl TEXTURED=1 ALPHA_CUT=1
+0x5100bc25 ps basic.hlsl TEXTURED=1 RED_AS_ALPHA=1
+0x2f2b90e7 ps basic.hlsl TEXTURED=1 RED_AS_ALPHA=1 ALPHA_CUT=1
+0xe56f3f2c cs vscatcalcdensity.hlsl
+0xafc7ef65 cs vscataccum.hlsl
+0xdef1a089 cs vscataccum.hlsl SCENE_MASK=1
+0x819a21de cs vscatdeferred.hlsl
+0x670e43e1 cs vscatdeferred.hlsl SCENE_MASK=1
+0x861e8942 ps fogdeferred.hlsl
+0x3165bf ps blur.hlsl SAMPLES=2
+0xead8187f ps blur.hlsl SAMPLES=2 ARRAY=1
+0x74675891 ps blur.hlsl SAMPLES=4
+0x3679408d ps blur.hlsl SAMPLES=4 ARRAY=1
+0x76b56d31 ps blur.hlsl SAMPLES=8
+0x38c4200e ps blur.hlsl SAMPLES=8 ARRAY=1
+0x666e6d25 ps blur.hlsl SAMPLES=16
+0x31fe3356 ps blur.hlsl SAMPLES=16 ARRAY=1
+0xb1b996a6 ps blur.hlsl SAMPLES=32
+0x69ed413f ps blur.hlsl SAMPLES=32 ARRAY=1
+0x8b09db1a ps blur.hlsl SAMPLES=2 DEPTH_AWARE=1
+0x7f21f60c ps blur.hlsl SAMPLES=2 ARRAY=1 DEPTH_AWARE=1
+0xb34b6c46 ps blur.hlsl SAMPLES=4 DEPTH_AWARE=1
+0x3ed2841a ps blur.hlsl SAMPLES=4 ARRAY=1 DEPTH_AWARE=1
+0x855ea98e ps blur.hlsl SAMPLES=8 DEPTH_AWARE=1
+0xda2e64c2 ps blur.hlsl SAMPLES=8 ARRAY=1 DEPTH_AWARE=1
+0xea8ccd3e ps blur.hlsl SAMPLES=16 DEPTH_AWARE=1
+0x5a212bad ps blur.hlsl SAMPLES=16 ARRAY=1 DEPTH_AWARE=1
+0x50421761 ps blur.hlsl SAMPLES=32 DEPTH_AWARE=1
+0x93a32171 ps blur.hlsl SAMPLES=32 ARRAY=1 DEPTH_AWARE=1
+0xf8e5b93f ps blur.hlsl SAMPLES=2 SCENE_MASK=1
+0xa1a31915 ps blur.hlsl SAMPLES=2 ARRAY=1 SCENE_MASK=1
+0xe3a882e8 ps blur.hlsl SAMPLES=4 SCENE_MASK=1
+0x90ddd7c7 ps blur.hlsl SAMPLES=4 ARRAY=1 SCENE_MASK=1
+0x39c7a54f ps blur.hlsl SAMPLES=8 SCENE_MASK=1
+0xcef5525e ps blur.hlsl SAMPLES=8 ARRAY=1 SCENE_MASK=1
+0xde79b210 ps blur.hlsl SAMPLES=16 SCENE_MASK=1
+0xaf45de0b ps blur.hlsl SAMPLES=16 ARRAY=1 SCENE_MASK=1
+0xd9a5a072 ps blur.hlsl SAMPLES=32 SCENE_MASK=1
+0x7bb49662 ps blur.hlsl SAMPLES=32 ARRAY=1 SCENE_MASK=1
+0x56d57714 ps blur.hlsl SAMPLES=2 SCENE_MASK=1 DEPTH_AWARE=1
+0xb84179c4 ps blur.hlsl SAMPLES=2 ARRAY=1 SCENE_MASK=1 DEPTH_AWARE=1
+0x4e64c3c4 ps blur.hlsl SAMPLES=4 SCENE_MASK=1 DEPTH_AWARE=1
+0x629d15f7 ps blur.hlsl SAMPLES=4 ARRAY=1 SCENE_MASK=1 DEPTH_AWARE=1
+0x723d1120 ps blur.hlsl SAMPLES=8 SCENE_MASK=1 DEPTH_AWARE=1
+0x80c458c7 ps blur.hlsl SAMPLES=8 ARRAY=1 SCENE_MASK=1 DEPTH_AWARE=1
+0x4380eb9a ps blur.hlsl SAMPLES=16 SCENE_MASK=1 DEPTH_AWARE=1
+0x58bf5d15 ps blur.hlsl SAMPLES=16 ARRAY=1 SCENE_MASK=1 DEPTH_AWARE=1
+0x6137696f ps blur.hlsl SAMPLES=32 SCENE_MASK=1 DEPTH_AWARE=1
+0x7a429399 ps blur.hlsl SAMPLES=32 ARRAY=1 SCENE_MASK=1 DEPTH_AWARE=1
+0x1d50d06f ps blur.hlsl SAMPLES=2 DEPTH_AWARE=1 AXIS=0
+0xeaf5a63c ps blur.hlsl SAMPLES=2 ARRAY=1 DEPTH_AWARE=1 AXIS=0
+0xe0695fae ps blur.hlsl SAMPLES=4 DEPTH_AWARE=1 AXIS=0
+0xedb68743 ps blur.hlsl SAMPLES=4 ARRAY=1 DEPTH_AWARE=1 AXIS=0
+0x1b3392f5 ps blur.hlsl SAMPLES=8 DEPTH_AWARE=1 AXIS=0
+0x9e956007 ps blur.hlsl SAMPLES=8 ARRAY=1 DEPTH_AWARE=1 AXIS=0
+0x2430220c ps blur.hlsl SAMPLES=16 DEPTH_AWARE=1 AXIS=0
+0x74219a82 ps blur.hlsl SAMPLES=16 ARRAY=1 DEPTH_AWARE=1 AXIS=0
+0x9e4d67bf ps blur.hlsl SAMPLES=32 DEPTH_AWARE=1 AXIS=0
+0xb0554a77 ps blur.hlsl SAMPLES=32 ARRAY=1 DEPTH_AWARE=1 AXIS=0
+0xa992397b ps blur.hlsl SAMPLES=2 DEPTH_AWARE=1 AXIS=1
+0xfadb7423 ps blur.hlsl SAMPLES=2 ARRAY=1 DEPTH_AWARE=1 AXIS=1
+0x94763f85 ps blur.hlsl SAMPLES=4 DEPTH_AWARE=1 AXIS=1
+0xcc1d9d30 ps blur.hlsl SAMPLES=4 ARRAY=1 DEPTH_AWARE=1 AXIS=1
+0x2e775c66 ps blur.hlsl SAMPLES=8 DEPTH_AWARE=1 AXIS=1
+0xd55f77d1 ps blur.hlsl SAMPLES=8 ARRAY=1 DEPTH_AWARE=1 AXIS=1
+0xf696bae0 ps blur.hlsl SAMPLES=16 DEPTH_AWARE=1 AXIS=1
+0x1e856609 ps blur.hlsl SAMPLES=16 ARRAY=1 DEPTH_AWARE=1 AXIS=1
+0x4739bd93 ps blur.hlsl SAMPLES=32 DEPTH_AWARE=1 AXIS=1
+0xdbf74a82 ps blur.hlsl SAMPLES=32 ARRAY=1 DEPTH_AWARE=1 AXIS=1
+0x10f2dbc3 ps blur.hlsl SAMPLES=2 SCENE_MASK=1 DEPTH_AWARE=1 AXIS=0
+0xc6b54efc ps blur.hlsl SAMPLES=2 ARRAY=1 SCENE_MASK=1 DEPTH_AWARE=1 AXIS=0
+0x78b753e8 ps blur.hlsl SAMPLES=4 SCENE_MASK=1 DEPTH_AWARE=1 AXIS=0
+0xb9e50f ps blur.hlsl SAMPLES=4 ARRAY=1 SCENE_MASK=1 DEPTH_AWARE=1 AXIS=0
+0xf087e2ef ps blur.hlsl SAMPLES=8 SCENE_MASK=1 DEPTH_AWARE=1 AXIS=0
+0x787233c4 ps blur.hlsl SAMPLES=8 ARRAY=1 SCENE_MASK=1 DEPTH_AWARE=1 AXIS=0
+0x220c32c2 ps blur.hlsl SAMPLES=16 SCENE_MASK=1 DEPTH_AWARE=1 AXIS=0
+0x296ddc06 ps blur.hlsl SAMPLES=16 ARRAY=1 SCENE_MASK=1 DEPTH_AWARE=1 AXIS=0
+0xd4c23ec8 ps blur.hlsl SAMPLES=32 SCENE_MASK=1 DEPTH_AWARE=1 AXIS=0
+0x33dab92d ps blur.hlsl SAMPLES=32 ARRAY=1 SCENE_MASK=1 DEPTH_AWARE=1 AXIS=0
+0xae2d52c8 ps blur.hlsl SAMPLES=2 SCENE_MASK=1 DEPTH_AWARE=1 AXIS=1
+0x93670a5a ps blur.hlsl SAMPLES=2 ARRAY=1 SCENE_MASK=1 DEPTH_AWARE=1 AXIS=1
+0x744447c1 ps blur.hlsl SAMPLES=4 SCENE_MASK=1 DEPTH_AWARE=1 AXIS=1
+0xfbc48dc9 ps blur.hlsl SAMPLES=4 ARRAY=1 SCENE_MASK=1 DEPTH_AWARE=1 AXIS=1
+0x50978d3a ps blur.hlsl SAMPLES=8 SCENE_MASK=1 DEPTH_AWARE=1 AXIS=1
+0x6438926b ps blur.hlsl SAMPLES=8 ARRAY=1 SCENE_MASK=1 DEPTH_AWARE=1 AXIS=1
+0x4456ae82 ps blur.hlsl SAMPLES=16 SCENE_MASK=1 DEPTH_AWARE=1 AXIS=1
+0x48a85cc3 ps blur.hlsl SAMPLES=16 ARRAY=1 SCENE_MASK=1 DEPTH_AWARE=1 AXIS=1
+0x74efed14 ps blur.hlsl SAMPLES=32 SCENE_MASK=1 DEPTH_AWARE=1 AXIS=1
+0x189e3ed7 ps blur.hlsl SAMPLES=32 ARRAY=1 SCENE_MASK=1 DEPTH_AWARE=1 AXIS=1
+0x88787ec vs lightpoint.hlsl
+0x65625e1c ps lightpoint.hlsl
+0x238833e3 ps lightpoint.hlsl SOFTEN=1
+0x6009545b ps lightpoint.hlsl HALF_SIZE=1
+0x413089da ps lightpoint.hlsl SOFTEN=1 HALF_SIZE=1
+0xd53caa4c vs lightdirectional.hlsl
+0xe5fe09ed ps lightdirectional.hlsl CASCADES=1
+0xcbaa4ce1 ps lightdirectional.hlsl CASCADES=2
+0xba84cc9f ps lightdirectional.hlsl CASCADES=3
+0xc2b526d2 ps lightdirectional.hlsl CASCADES=4
+0xbba9d769 vs error.hlsl
+0xe44762c7 vs error.hlsl SKINNED=1
+0xa825dd76 ps error.hlsl
+0xcdf384f2 vs fxaa.hlsl
+0x9365eb50 ps fxaa.hlsl
+0x4910e477 cs linearizedepthcompute.hlsl ORTHOGRAPHIC=1
+0x1d17814f cs clearbuffer.hlsl CLEAR_UINT_2D=1
+0xd2c7e150 cs copybuffer.hlsl COPY_UINT=1
+0x8ded344a cs copybuffer.hlsl COPY_FLOAT4=1
+0x130f2271 cs copybuffer.hlsl COPY_UINT_2D=1
+0xf3913eab cs cmaa.hlsl PASS=0
+0x2aaa776e cs cmaa.hlsl PASS=1
+0x945898c5 cs cmaa.hlsl PASS=2
+0x28080e22 cs cmaa.hlsl PASS=3

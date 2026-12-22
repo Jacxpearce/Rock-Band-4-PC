@@ -1,0 +1,631 @@
+From e07dce131524f87c5d90ad4407af18a00a36dca0 Mon Sep 17 00:00:00 2001
+From: RB4Recomp <rb4@local>
+Date: Tue, 22 Dec 2026 04:01:08 -0500
+Subject: [PATCH] rb4: trace the renderer's calls to its PS4 backend (device,
+ context, meshes, textures, buffers, shaders), with rb4_gfxstats.txt
+
+---
+ CMakeLists.txt                 |   2 +
+ src/emulator.cpp               |   2 +
+ src/rb4/backend_trace.cpp      | 484 +++++++++++++++++++++++++++++++++
+ src/rb4/backend_trace.h        |  27 ++
+ src/rb4/gfx_stats.cpp          |   3 +
+ src/rb4native/host/runtime.cpp |   2 +
+ 6 files changed, 520 insertions(+)
+ create mode 100644 src/rb4/backend_trace.cpp
+ create mode 100644 src/rb4/backend_trace.h
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index d2e97faf..54b8e39c 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -1186,6 +1186,7 @@ set(SHADPS4_OBJECT_SOURCES
+     src/rb4/game_image.h
+     src/rb4/game_image_build.cpp
+     src/rb4/game_image_build.h
++    src/rb4/backend_trace.cpp
+     src/rb4/gfx_stats.cpp
+     src/rb4/trophy_list.cpp
+     src/rb4/controller_remap.cpp
+@@ -1195,6 +1196,7 @@ set(SHADPS4_OBJECT_SOURCES
+     src/rb4/native_materials_source.cpp
+     src/rb4/native_materials_source.h
+     src/rb4/trophy_list.h
++    src/rb4/backend_trace.h
+     src/rb4/gfx_stats.h
+     src/rb4/game_install.cpp
+     src/rb4/game_install.h
+diff --git a/src/emulator.cpp b/src/emulator.cpp
+index df38e5c4..f600cd08 100644
+--- a/src/emulator.cpp
++++ b/src/emulator.cpp
+@@ -49,6 +49,7 @@
+ #include "rb4/game_image_build.h"
+ #include "rb4/hooks.h"
+ #include "rb4/launcher_mode.h"
++#include "rb4/backend_trace.h"
+ #include "rb4/profiler.h"
+ #include "video_core/cache_storage.h"
+ #include "video_core/renderdoc.h"
+@@ -722,6 +723,7 @@ void Emulator::Run(std::filesystem::path file, std::vector<std::string> args,
+     if (!native && MemoryPatcher::g_eboot_address != 0) {
+         Rb4::Hooks::InstallAll(MemoryPatcher::g_eboot_address, mnt->GetHostPath(guest_eboot_path));
+         if (!Rb4::GameImage::Building()) {
++            Rb4::BackendTrace::Install(MemoryPatcher::g_eboot_address);
+             // The game's image is under 32 MB.
+             Rb4::Profiler::Start(MemoryPatcher::g_eboot_address, 32ull << 20);
+         }
+diff --git a/src/rb4/backend_trace.cpp b/src/rb4/backend_trace.cpp
+new file mode 100644
+index 00000000..af10f611
+--- /dev/null
++++ b/src/rb4/backend_trace.cpp
+@@ -0,0 +1,484 @@
++// SPDX-FileCopyrightText: Copyright 2026 shadPS4 Emulator Project
++// SPDX-License-Identifier: GPL-2.0-or-later
++
++#include "rb4/backend_trace.h"
++
++#include <algorithm>
++#include <atomic>
++#include <cstring>
++#include <fstream>
++#include <map>
++#include <string>
++#include <vector>
++#include <fmt/format.h>
++
++#ifdef _WIN32
++#include <windows.h>
++#else
++#include <sys/mman.h>
++#include <unistd.h>
++#endif
++
++#include "rb4/game_image.h"
++#include "rb4/gfx_stats.h"
++#include "rb4/hooks.h"
++
++namespace Rb4::BackendTrace {
++
++namespace {
++
++struct Vtable {
++    u64 address; // in eboot.bin (update 2.21), as loaded at base 0
++    u32 slots;
++    const char* object;
++};
++constexpr Vtable kVtables[] = {
++    {0x195ec80, 21, "Texture2D"},
++    {0x195ed38, 5, "back buffer helper"},
++    {0x195ed70, 17, "Device"},
++    {0x195ee08, 16, "Factory"},
++    {0x195ee98, 12, "Mesh_195EE98"},
++    {0x195ef30, 12, "Mesh_195EF30"},
++    {0x195efc8, 12, "Mesh_195EFC8"},
++    {0x195f060, 12, "Mesh_195F060"},
++    {0x195f0f8, 12, "Mesh_195F0F8"},
++    {0x195f190, 12, "Mesh_195F190"},
++    {0x195f228, 12, "Mesh_195F228"},
++    {0x195f2c0, 12, "Mesh_195F2C0"},
++    {0x195f358, 12, "Mesh_195F358"},
++    {0x195f3f0, 12, "Mesh_195F3F0"},
++    {0x195f488, 12, "Mesh_195F488"},
++    {0x195f520, 12, "Mesh_195F520"},
++    {0x195f5b8, 12, "Mesh_195F5B8"},
++    {0x195f650, 12, "Mesh_195F650"},
++    {0x195f6e8, 2, "Fence"},
++    {0x195f708, 7, "back buffer object"},
++    {0x195f750, 6, "OcclusionQuery"},
++    {0x195f790, 3, "ParticleBuffer"},
++    {0x195f7b8, 14, "ComputeBuffer"},
++    {0x195f838, 5, "ShaderCBuffer"},
++    {0x195f870, 6, "ShaderProgramCompute"},
++    {0x195f8b0, 6, "ShaderProgramGeometry"},
++    {0x195f8f0, 6, "ShaderProgramPixel"},
++    {0x195f930, 6, "ShaderProgramVertex"},
++    {0x195f970, 21, "Texture1D"},
++    {0x195fa28, 21, "Texture3D"},
++    {0x195fae0, 21, "TextureArray1D"},
++    {0x195fb98, 21, "TextureArray2D"},
++    {0x195fc50, 21, "TextureArrayCube"},
++    {0x195fd08, 21, "TextureCube"},
++    {0x195fdc0, 34, "Context"},
++    {0x195fee0, 13, "unk_195FEE0"},
++    {0x195ff58, 28, "unk_195FF58"},
++};
++
++// The functions' names, from rb4-decomp's description of the interface.
++struct Name {
++    u64 address;
++    const char* name;
++};
++constexpr Name kNames[] = {
++    {0x8d6310, "~PS4Texture2D"},
++    {0x8d6440, "~PS4Texture2D (deleting)"},
++    {0x8d6460, "_SyncStaticImpl"},
++    {0x8d6d10, "_SyncDynamicImpl"},
++    {0x8d6e20, "_SyncFromGpuImpl"},
++    {0x8d6e30, "_Slot20Impl"},
++    {0x8d6e40, "_SelectForVSImpl"},
++    {0x8d6f10, "_SelectForHSImpl"},
++    {0x8d6f80, "_SelectForDSImpl"},
++    {0x8d6ff0, "_SelectForGSImpl"},
++    {0x8d7060, "_SelectForPSImpl"},
++    {0x8d70d0, "_SelectForCSImpl"},
++    {0x8d7140, "_GpuCopyFromImpl"},
++    {0x8d79b0, "~PS4Device"},
++    {0x8d7b00, "~PS4Device (deleting)"},
++    {0x8d7b20, "_InitImpl"},
++    {0x8d8040, "_TerminateImpl"},
++    {0x8d8100, "_BeginFrameImpl"},
++    {0x8d8300, "_EndFrameImpl"},
++    {0x8d83e0, "_GetDeviceStatusImpl"},
++    {0x8d84b0, "_ProcessDeferredDeletion"},
++    {0x8d8580, "_PostInitImpl"},
++    {0x8d8590, "_GetGpuBlockingBehaviorImpl"},
++    {0x8d85c0, "CreateFence"},
++    {0x8d85f0, "CreateMesh"},
++    {0x8d8ad0, "CreateShaderCBuffer"},
++    {0x8d8b30, "CreateShaderProgram"},
++    {0x8d8bc0, "CreateComputeBuffer"},
++    {0x8d8bf0, "CreateParticleBuffer"},
++    {0x8d8c30, "CreateOcclusionQuery"},
++    {0x8e15f0, "~PS4Fence"},
++    {0x8e1680, "~PS4Fence (deleting)"},
++    {0x8e2860, "~PS4Window"},
++    {0x8e2870, "~PS4Window (deleting)"},
++    {0x8e28f0, "~PS4OcclusionQuery"},
++    {0x8e2900, "~PS4OcclusionQuery (deleting)"},
++    {0x8e2920, "_BeginQueryImpl"},
++    {0x8e29e0, "_EndQueryImpl"},
++    {0x8e2a30, "_BeginPredicationImpl"},
++    {0x8e2a60, "_EndPredicationImpl"},
++    {0x8e2d30, "~PS4ParticleBuffer"},
++    {0x8e2d80, "~PS4ParticleBuffer (deleting)"},
++    {0x8e2e10, "_DrawBatchImpl"},
++    {0x8e3290, "~PS4ComputeBuffer"},
++    {0x8e32f0, "~PS4ComputeBuffer (deleting)"},
++    {0x8e3830, "~PS4ShaderCBuffer"},
++    {0x8e38c0, "~PS4ShaderCBuffer (deleting)"},
++    {0x8e3900, "_CreateImpl"},
++    {0x8e3980, "_SyncImpl"},
++    {0x8e39c0, "_SelectImpl"},
++    {0x8e3d50, "~PS4ShaderProgramCompute"},
++    {0x8e3d80, "~PS4ShaderProgramCompute (deleting)"},
++    {0x8e3dc0, "_CreateImpl"},
++    {0x8e3f40, "_SelectImpl"},
++    {0x8e4030, "_FreeImpl"},
++    {0x8e4070, "_GetTypeImpl"},
++    {0x8e40d0, "~PS4ShaderProgramGeometry"},
++    {0x8e4100, "~PS4ShaderProgramGeometry (deleting)"},
++    {0x8e4140, "_CreateImpl"},
++    {0x8e4330, "_SelectImpl"},
++    {0x8e4350, "_FreeImpl"},
++    {0x8e43a0, "_GetTypeImpl"},
++    {0x8e4410, "~PS4ShaderProgramPixel"},
++    {0x8e4440, "~PS4ShaderProgramPixel (deleting)"},
++    {0x8e4480, "_CreateImpl"},
++    {0x8e4600, "_SelectImpl"},
++    {0x8e4670, "_FreeImpl"},
++    {0x8e46b0, "_GetTypeImpl"},
++    {0x8e4720, "~PS4ShaderProgramVertex"},
++    {0x8e4750, "~PS4ShaderProgramVertex (deleting)"},
++    {0x8e4790, "_CreateImpl"},
++    {0x8e4d80, "_SelectImpl"},
++    {0x8e4ed0, "_FreeImpl"},
++    {0x8e4f30, "_GetTypeImpl"},
++    {0x8e4f90, "~PS4Texture1D"},
++    {0x8e4ff0, "~PS4Texture1D (deleting)"},
++    {0x8e5050, "_SyncStaticImpl"},
++    {0x8e52a0, "_SyncDynamicImpl"},
++    {0x8e52b0, "_SyncFromGpuImpl"},
++    {0x8e52c0, "_Slot20Impl"},
++    {0x8e52d0, "_SelectForVSImpl"},
++    {0x8e52f0, "_SelectForHSImpl"},
++    {0x8e5310, "_SelectForDSImpl"},
++    {0x8e5330, "_SelectForGSImpl"},
++    {0x8e5350, "_SelectForPSImpl"},
++    {0x8e5370, "_SelectForCSImpl"},
++    {0x8e5390, "_GpuCopyFromImpl"},
++    {0x8e53f0, "~PS4Texture3D"},
++    {0x8e5450, "~PS4Texture3D (deleting)"},
++    {0x8e54b0, "_SyncStaticImpl"},
++    {0x8e5740, "_SyncDynamicImpl"},
++    {0x8e5750, "_SyncFromGpuImpl"},
++    {0x8e5760, "_Slot20Impl"},
++    {0x8e5770, "_SelectForVSImpl"},
++    {0x8e5790, "_SelectForHSImpl"},
++    {0x8e57b0, "_SelectForDSImpl"},
++    {0x8e57d0, "_SelectForGSImpl"},
++    {0x8e57f0, "_SelectForPSImpl"},
++    {0x8e5810, "_SelectForCSImpl"},
++    {0x8e5830, "_GpuCopyFromImpl"},
++    {0x8e58a0, "~PS4TextureArray1D"},
++    {0x8e5900, "~PS4TextureArray1D (deleting)"},
++    {0x8e5960, "_SyncStaticImpl"},
++    {0x8e5c20, "_SyncDynamicImpl"},
++    {0x8e5c30, "_SyncFromGpuImpl"},
++    {0x8e5c40, "_Slot20Impl"},
++    {0x8e5c50, "_SelectForVSImpl"},
++    {0x8e5c70, "_SelectForHSImpl"},
++    {0x8e5c90, "_SelectForDSImpl"},
++    {0x8e5cb0, "_SelectForGSImpl"},
++    {0x8e5cd0, "_SelectForPSImpl"},
++    {0x8e5cf0, "_SelectForCSImpl"},
++    {0x8e5d10, "_GpuCopyFromImpl"},
++    {0x8e5d80, "~PS4TextureArray2D"},
++    {0x8e5e50, "~PS4TextureArray2D (deleting)"},
++    {0x8e5e70, "_SyncStaticImpl"},
++    {0x8e6490, "_SyncDynamicImpl"},
++    {0x8e64a0, "_SyncFromGpuImpl"},
++    {0x8e64b0, "_Slot20Impl"},
++    {0x8e64c0, "_SelectForVSImpl"},
++    {0x8e64e0, "_SelectForHSImpl"},
++    {0x8e6500, "_SelectForDSImpl"},
++    {0x8e6520, "_SelectForGSImpl"},
++    {0x8e6540, "_SelectForPSImpl"},
++    {0x8e6560, "_SelectForCSImpl"},
++    {0x8e6580, "_GpuCopyFromImpl"},
++    {0x8e6670, "~PS4TextureArrayCube"},
++    {0x8e66d0, "~PS4TextureArrayCube (deleting)"},
++    {0x8e6730, "_SyncStaticImpl"},
++    {0x8e6a80, "_SyncDynamicImpl"},
++    {0x8e6a90, "_SyncFromGpuImpl"},
++    {0x8e6aa0, "_Slot20Impl"},
++    {0x8e6ab0, "_SelectForVSImpl"},
++    {0x8e6ad0, "_SelectForHSImpl"},
++    {0x8e6af0, "_SelectForDSImpl"},
++    {0x8e6b10, "_SelectForGSImpl"},
++    {0x8e6b30, "_SelectForPSImpl"},
++    {0x8e6b50, "_SelectForCSImpl"},
++    {0x8e6b70, "_GpuCopyFromImpl"},
++    {0x8e6be0, "~PS4TextureCube"},
++    {0x8e6cc0, "~PS4TextureCube (deleting)"},
++    {0x8e6ce0, "_SyncStaticImpl"},
++    {0x8e7170, "_SyncDynamicImpl"},
++    {0x8e7180, "_SyncFromGpuImpl"},
++    {0x8e7190, "_Slot20Impl"},
++    {0x8e71a0, "_SelectForVSImpl"},
++    {0x8e71c0, "_SelectForHSImpl"},
++    {0x8e71e0, "_SelectForDSImpl"},
++    {0x8e7200, "_SelectForGSImpl"},
++    {0x8e7220, "_SelectForPSImpl"},
++    {0x8e7240, "_SelectForCSImpl"},
++    {0x8e7260, "_GpuCopyFromImpl"},
++    {0x8e8070, "~PS4Context"},
++    {0x8e82b0, "~PS4Context (deleting)"},
++    {0x8e8850, "_BeginFrameImpl"},
++    {0x8e8d20, "_SetRenderTargetsImpl"},
++    {0x8e92d0, "_SetBlendModeImpl"},
++    {0x8e96f0, "_SetColorWriteMaskImpl"},
++    {0x8e9810, "_DeselectAllReadWriteTexturesImpl"},
++    {0x8e9940, "_DeselectAllSourceTexturesImpl"},
++    {0x8e9f60, "_SetDepthModeImpl"},
++    {0x8ea030, "_SetStencilModeImpl"},
++    {0x8ea150, "_SetFrontFaceImpl"},
++    {0x8ea1c0, "_SetCullModeImpl"},
++    {0x8ea230, "_SetFillModeImpl"},
++    {0x8ea2a0, "_SetDepthClipEnabledImpl"},
++    {0x8ea2b0, "_SetDepthBiasEnabledImpl"},
++    {0x8ea2c0, "_SetThickLinesImpl"},
++    {0x8ea2d0, "_DrawPrimitivesImpl"},
++    {0x8ea730, "_DrawIndirectImpl"},
++    {0x8ea740, "_CopyBufferCounter"},
++    {0x8ea830, "_SetSamplerImpl"},
++    {0x8ea920, "_DeactivateShaderProgramTypeImpl"},
++    {0x8eaa10, "_ResourceBarrierImpl"},
++    {0x8eb730, "_SignalFenceImpl"},
++    {0x8eb7f0, "_WaitFenceImpl"},
++    {0x8eb870, "_DispatchComputeImpl"},
++    {0x8eb970, "_PushMarkerImpl"},
++    {0x8eb9d0, "_PopMarkerImpl"},
++    {0x8eba20, "_BeginGpuStatsImpl"},
++    {0x8ebbb0, "_EndGpuStatsImpl"},
++    {0x8ebc70, "_EvalAndRetireGpuStatsImpl"},
++};
++
++// A call: the slot, the first six integer arguments (the object is the first, or the second after
++// the place of a returned struct) and where it returns to.
++struct Call {
++    u64 slot;
++    u64 args[6];
++    u64 caller;
++};
++static_assert(sizeof(Call) == 64);
++
++constexpr u64 kMaxCalls = 1 << 16;
++constexpr size_t kThunkSize = 128;
++
++struct Slot {
++    const Vtable* vtable;
++    u32 index;
++    u64 function; // in eboot.bin
++};
++
++std::vector<Slot> slots;
++std::vector<std::atomic<u64>> counts;
++std::vector<Call> calls;
++std::atomic<u64> next_call{kMaxCalls}; // below kMaxCalls: recording
++uintptr_t game_base = 0;
++bool want_frame = false;
++bool recording = false;
++u64 recorded = 0;
++
++const char* FunctionName(u64 address) {
++    const auto* found = std::ranges::find(kNames, address, &Name::address);
++    return found == std::end(kNames) ? nullptr : found->name;
++}
++
++std::string Describe(const Slot& slot) {
++    const char* name = FunctionName(slot.function);
++    return fmt::format("{}::{}", slot.vtable->object,
++                       name ? std::string{name}
++                            : fmt::format("slot{}_{:X}", slot.index, slot.function));
++}
++
++u8* AllocateCode(size_t size) {
++#ifdef _WIN32
++    return static_cast<u8*>(
++        VirtualAlloc(nullptr, size, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
++#else
++    void* memory = mmap(nullptr, size, PROT_READ | PROT_WRITE | PROT_EXEC,
++                        MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
++    return memory == MAP_FAILED ? nullptr : static_cast<u8*>(memory);
++#endif
++}
++
++bool WritePointer(u64* at, u64 value) {
++#ifdef _WIN32
++    DWORD old_protection;
++    if (!VirtualProtect(at, sizeof(value), PAGE_READWRITE, &old_protection)) {
++        return false;
++    }
++    std::memcpy(at, &value, sizeof(value));
++    VirtualProtect(at, sizeof(value), old_protection, &old_protection);
++#else
++    const uintptr_t page = uintptr_t(sysconf(_SC_PAGESIZE));
++    void* start = reinterpret_cast<void*>(uintptr_t(at) & ~(page - 1));
++    if (mprotect(start, page, PROT_READ | PROT_WRITE) != 0) {
++        return false;
++    }
++    std::memcpy(at, &value, sizeof(value));
++#endif
++    return true;
++}
++
++// Counts the call, records it while a frame is recorded, then goes on to the function. Only rax and
++// r11 change, which hold nothing at the start of a function (none of these takes varargs).
++void WriteThunk(u8* at, u32 slot, u64 function) {
++    const auto put = [&](std::initializer_list<u8> bytes) {
++        std::ranges::copy(bytes, at);
++        at += bytes.size();
++    };
++    const auto put32 = [&](u32 value) {
++        std::memcpy(at, &value, sizeof(value));
++        at += sizeof(value);
++    };
++    const auto put64 = [&](u64 value) {
++        std::memcpy(at, &value, sizeof(value));
++        at += sizeof(value);
++    };
++    put({0x49, 0xBB}); // mov r11, &counts[slot]
++    put64(reinterpret_cast<u64>(&counts[slot]));
++    put({0xF0, 0x49, 0xFF, 0x03}); // lock inc qword [r11]
++    put({0x49, 0xBB});             // mov r11, &next_call
++    put64(reinterpret_cast<u64>(&next_call));
++    put({0xB8}); // mov eax, 1
++    put32(1);
++    put({0xF0, 0x49, 0x0F, 0xC1, 0x03}); // lock xadd [r11], rax
++    put({0x48, 0x3D});                   // cmp rax, kMaxCalls
++    put32(u32(kMaxCalls));
++    put({0x73, 0}); // jae go
++    u8* const jump = at;
++    put({0x48, 0xC1, 0xE0, 0x06}); // shl rax, 6 (a Call)
++    put({0x49, 0xBB});             // mov r11, calls
++    put64(reinterpret_cast<u64>(calls.data()));
++    put({0x49, 0x01, 0xC3});       // add r11, rax
++    put({0x49, 0xC7, 0x03});       // mov qword [r11], slot
++    put32(slot);
++    put({0x49, 0x89, 0x7B, 0x08}); // mov [r11 + 8], rdi
++    put({0x49, 0x89, 0x73, 0x10}); // rsi
++    put({0x49, 0x89, 0x53, 0x18}); // rdx
++    put({0x49, 0x89, 0x4B, 0x20}); // rcx
++    put({0x4D, 0x89, 0x43, 0x28}); // r8
++    put({0x4D, 0x89, 0x4B, 0x30}); // r9
++    put({0x48, 0x8B, 0x04, 0x24}); // mov rax, [rsp]
++    put({0x49, 0x89, 0x43, 0x38}); // mov [r11 + 56], rax
++    jump[-1] = u8(at - jump);
++    put({0x49, 0xBB}); // go: mov r11, function
++    put64(function);
++    put({0x41, 0xFF, 0xE3}); // jmp r11
++}
++
++void WriteFrame() {
++    const auto path = GameImage::ImagePath().parent_path() / "rb4_backend_frame.txt";
++    std::ofstream file{path, std::ios::trunc};
++    file << fmt::format("One frame's calls to the render backend: {}{}\n"
++                        "function (object, arguments) from the caller's address in eboot.bin\n",
++                        recorded, recorded == kMaxCalls ? " (more were not recorded)" : "");
++    // Objects by the order they are first called in: Texture2D#3.
++    std::map<u64, std::string> objects;
++    std::map<std::string, u32> numbers;
++    for (u64 i = 0; i < recorded; ++i) {
++        const auto& slot = slots[calls[i].slot];
++        const std::string kind = slot.vtable->object;
++        auto& name = objects[calls[i].args[0]];
++        if (name.empty()) {
++            name = fmt::format("{}#{}", kind, ++numbers[kind]);
++        }
++    }
++    for (u64 i = 0; i < recorded; ++i) {
++        const auto& call = calls[i];
++        file << fmt::format("{:5} {} (", i, Describe(slots[call.slot]));
++        for (int k = 0; k < 6; ++k) {
++            const auto object = objects.find(call.args[k]);
++            file << (k ? ", " : "")
++                 << (object != objects.end() ? object->second : fmt::format("{:#x}", call.args[k]));
++        }
++        file << fmt::format(") from {:#x}\n", call.caller - game_base);
++    }
++}
++
++} // namespace
++
++void Install(uintptr_t eboot_base) {
++    if (!GfxStats::Enabled()) {
++        return;
++    }
++    game_base = eboot_base;
++    for (const auto& vtable : kVtables) {
++        for (u32 i = 0; i < vtable.slots; ++i) {
++            const u64 pointer = *reinterpret_cast<u64*>(eboot_base + vtable.address + i * 8);
++            slots.push_back({&vtable, i, pointer - eboot_base});
++        }
++    }
++    counts = std::vector<std::atomic<u64>>(slots.size());
++    calls.resize(kMaxCalls);
++    u8* code = AllocateCode(slots.size() * kThunkSize);
++    size_t installed = 0;
++    for (u32 i = 0; code && i < slots.size(); ++i) {
++        const auto& slot = slots[i];
++        // The game's code comes before its vtables. Anything else is not the version the tables
++        // describe.
++        if (slot.function == 0 || slot.function >= kVtables[0].address) {
++            continue;
++        }
++        u8* thunk = code + i * kThunkSize;
++        WriteThunk(thunk, i, eboot_base + slot.function);
++        installed += WritePointer(
++            reinterpret_cast<u64*>(eboot_base + slot.vtable->address + slot.index * 8),
++            reinterpret_cast<u64>(thunk));
++    }
++    Hooks::Log(fmt::format("backend trace: {} of {} functions in {} vtables", installed,
++                           slots.size(), std::size(kVtables)));
++}
++
++void Frame() {
++    if (recording) {
++        recorded = std::min(next_call.exchange(kMaxCalls), kMaxCalls);
++        recording = false;
++    } else if (want_frame) {
++        want_frame = false;
++        recording = true;
++        next_call = 0;
++    }
++}
++
++void Report(double frames) {
++    if (slots.empty()) {
++        return;
++    }
++    // A function several slots share (a base class's) counts for each object.
++    std::vector<std::pair<u64, u32>> order;
++    u64 total = 0;
++    for (u32 i = 0; i < slots.size(); ++i) {
++        if (const u64 count = counts[i].exchange(0)) {
++            order.push_back({count, i});
++            total += count;
++        }
++    }
++    std::ranges::sort(order, std::greater{});
++    std::string text = fmt::format("backend calls per frame: {:.1f}, {} functions\n",
++                                   double(total) / frames, order.size());
++    for (const auto& [count, i] : order) {
++        text += fmt::format("    {:>9.2f}  {}\n", double(count) / frames, Describe(slots[i]));
++    }
++    Hooks::Log(text);
++    if (!recording) {
++        if (recorded) {
++            WriteFrame();
++            recorded = 0;
++        }
++        want_frame = true;
++    }
++}
++
++} // namespace Rb4::BackendTrace
+diff --git a/src/rb4/backend_trace.h b/src/rb4/backend_trace.h
+new file mode 100644
+index 00000000..f775eb19
+--- /dev/null
++++ b/src/rb4/backend_trace.h
+@@ -0,0 +1,27 @@
++// SPDX-FileCopyrightText: Copyright 2026 shadPS4 Emulator Project
++// SPDX-License-Identifier: GPL-2.0-or-later
++
++// Traces the calls Rock Band 4's renderer makes to its PS4 backend: the virtual functions of the
++// device, context, resource factory, meshes, textures, buffers and shaders. That interface is what
++// a renderer of this project's own is to take the place of, so that the game no longer builds GPU
++// command buffers. On with rb4_gfxstats.txt (gfx_stats.h). With its report every 300 frames go the
++// calls per frame of each function; every call of one of those frames, in order, goes to
++// rb4_backend_frame.txt beside it.
++
++#pragma once
++
++#include "common/types.h"
++
++namespace Rb4::BackendTrace {
++
++/// Puts a counting thunk in every slot of the backend's vtables. Before the game runs.
++void Install(uintptr_t eboot_base);
++
++/// The calls per frame since the last report. Writes the recorded frame, if there is one, and
++/// records the next.
++void Report(double frames);
++
++/// A frame was submitted for display: a recording starts or ends.
++void Frame();
++
++} // namespace Rb4::BackendTrace
+diff --git a/src/rb4/gfx_stats.cpp b/src/rb4/gfx_stats.cpp
+index e4fdc498..07c6c0ed 100644
+--- a/src/rb4/gfx_stats.cpp
++++ b/src/rb4/gfx_stats.cpp
+@@ -15,6 +15,7 @@
+ #include <fmt/format.h>
+ 
+ #include "common/memory_patcher.h"
++#include "rb4/backend_trace.h"
+ #include "rb4/game_image.h"
+ #include "rb4/hooks.h"
+ 
+@@ -169,6 +170,7 @@ void Report(State& s) {
+         s.shader_sets[0] / frames, s.shader_sets[1] / frames, in_code[0], elsewhere[0], in_code[1],
+         elsewhere[1]);
+     Hooks::Log(text);
++    BackendTrace::Report(frames);
+ 
+     s.driver.clear();
+     s.packets = {};
+@@ -227,6 +229,7 @@ void Frame() {
+     }
+     auto& s = GetState();
+     std::scoped_lock lock{s.mutex};
++    BackendTrace::Frame();
+     if (++s.frames >= kFramesPerReport) {
+         Report(s);
+     }
+diff --git a/src/rb4native/host/runtime.cpp b/src/rb4native/host/runtime.cpp
+index f5dc886f..719b6416 100644
+--- a/src/rb4native/host/runtime.cpp
++++ b/src/rb4native/host/runtime.cpp
+@@ -19,6 +19,7 @@
+ #include "core/linker.h"
+ #include "core/loader/symbols_resolver.h"
+ #include "core/memory.h"
++#include "rb4/backend_trace.h"
+ #include "rb4/game_image.h"
+ #include "rb4/launcher_mode.h"
+ #include "rb4/native_hooks.h"
+@@ -652,6 +653,7 @@ void RunGame(Core::Loader::SymbolsResolver& hle, const std::vector<std::string>&
+                           g_image.end - g_image.base);
+     g_image.memory.clear();
+     g_image.memory.shrink_to_fit();
++    Rb4::BackendTrace::Install(g_image.base);
+ 
+     HANDLE thread = CreateThread(nullptr, 16 << 20, GameThread, nullptr,
+                                  STACK_SIZE_PARAM_IS_A_RESERVATION, nullptr);
+-- 
+2.43.0
+

@@ -6,6 +6,11 @@ RB4Recomp's own shader code for the native renderer. Nothing here comes from the
   (`Common.hlsl`, `CameraUtl.hlsl`, `VsInput.hlsl`, `DeferredUtl.hlsl`, `TiledFwdLightingUtl.hlsl`...). They are
   written from what the material sources use. Anything marked `shortcut:` is provisional: its layout or behaviour
   is checked against the game's frame dumps before the runtime uses it (`../notes/forge_renderer.md`, M2 and M3).
+- `include/engine/`: our versions of the engine's own programs (post-processing, shadows, tiled lighting, fog,
+  antialiasing), and
+  `map.txt`, which PS4 program each one stands for (`<hash> <vs|ps|cs> <source> [NAME=value]`).
+- `include/pipelines.txt`: the pipelines RB4.exe builds while the game starts, so that a first song does not stutter
+  (`../notes/render_backend.md`).
 - `tools/extract_materials.py`: copies the generated material shaders (`*.sgraph_ps4ps4.hlsl`) out of the
   player's own archives. They stay on the player's PC.
 - `tools/compile_materials.py`: compiles each material to SPIR-V with glslang, against `include/`, in every
@@ -15,7 +20,7 @@ RB4Recomp's own shader code for the native renderer. Nothing here comes from the
   SGPRs) and its reflection (constant buffers and their layouts, textures, samplers, inputs, outputs), as JSON.
 - `tools/build_native_map.py`: builds `user\native_materials\` for RB4.exe: the chosen materials' pixel programs
   the game draws (each also as `.clip.spv`, for NVIDIA's emulated clip distances), and `map.txt` (where each
-  program's resources come from). Vertex programs stay translated. See M3 in `../notes/forge_renderer.md`.
+  program's resources come from). This tool builds pixel programs only; RB4.exe builds the vertex programs too. See M3 in `../notes/forge_renderer.md`.
 
 ## Checking that every material compiles
 
@@ -39,7 +44,8 @@ Result on 2026-12-21: 484 materials, 10,041 programs, all compiled; 4,330 distin
 
 RB4.exe does all of this itself: it reads the chosen materials from the player's archives and compiles their pixel
 shaders with glslang, against `include/` (shipped as `native_shaders\include` beside RB4.exe), when the game first
-draws them. `rb4_native_materials` in the launcher's options picks them: `track` (the default), `all` or `off`.
+draws them. `rb4_native_materials` in the launcher's options picks them: `track`, `all` (the engine's
+own programs too) or `off` (the default).
 
 ## Drawing a material with its own shaders by hand (M3, a developer's override)
 

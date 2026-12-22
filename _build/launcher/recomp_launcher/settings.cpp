@@ -33,6 +33,8 @@
 #include <functional>
 #include <initializer_list>
 #include <iterator>
+#include <sstream>
+#include <thread>
 
 namespace launcher {
 
@@ -113,7 +115,7 @@ void ResetGraphics(Options& o) {
   o.ambient_occlusion = defaults.ambient_occlusion;
   o.texture_detail = defaults.texture_detail;
   o.upscaler_texture_detail = defaults.upscaler_texture_detail;
-  ResetToggles(o, {game::ToggleGroup::kUpscaling});
+  ResetToggles(o, {game::ToggleGroup::kUpscaling, game::ToggleGroup::kRenderer, game::ToggleGroup::kQuality});
 }
 
 void ResetEffects(Options& o) { ResetToggles(o, {game::ToggleGroup::kScreenEffects}); }
@@ -664,6 +666,23 @@ void ReadToml(const std::filesystem::path& path, Config& config) {
   }
 }
 
+#ifdef GAME_PS4_TITLE_ID
+constexpr const char* kInstrumentKeys[3] = {"vocals_", "guitarist_", "drummer_"};
+
+// What the keyboard's player plays: 0 vocals (a controller), 1 guitar, 2 drums (game.h's kInstrumentValues).
+int KeyboardInstrument(const Options& o) {
+  int player = 1;
+  for (size_t i = 0; i < game::kChoices.size(); ++i) {
+    if (std::string_view(game::kChoices[i].cvar) == "rb4_keyboard_player") player = o.choices[i] + 1;
+  }
+  const std::string instrument = "rb4_player" + std::to_string(player) + "_instrument";
+  for (size_t i = 0; i < game::kChoices.size(); ++i) {
+    if (instrument == game::kChoices[i].cvar) return std::clamp(o.choices[i], 0, 2);
+  }
+  return 0;
+}
+#endif
+
 Options OptionsFromConfig(const Config& c, unsigned primary_dpi) {
   Options o;
   o.monitor = std::max(1, GetInt(c, "monitor", 1));
@@ -858,6 +877,17 @@ Options OptionsFromConfig(const Config& c, unsigned primary_dpi) {
   // GXNova: Auto strum off is "strum" (the SDK's buttons for songs strummed); "guitar" before it.
   if (game::kHasGh3PadLayout && GetString(c, "gamepad_guitar_layout") == "strum") o.gh3_pad = false;
 
+#ifdef GAME_PS4_TITLE_ID
+  // Each instrument's keys: its own, or (an options file before 0.9.101) the ones all of them shared.
+  o.binds_instrument = KeyboardInstrument(o);
+  for (int n = 0; n < 3; ++n) {
+    for (int i = 0; i < int(Bind::kCount); ++i) {
+      auto it = c.find(std::string("launcher_") + kInstrumentKeys[n] + kBinds[i].cvar);
+      o.instrument_binds[size_t(n)][size_t(i)] =
+          n != o.binds_instrument && it != c.end() ? it->second : std::string(o.binds[i]);
+    }
+  }
+#endif
   o.gamepad_remap = GetString(c, "gamepad_remap");
   o.device_remap = GetEscapedString(c, "gamepad_device_remap");
   if (game::kHasGh3PadLayout) {
@@ -878,6 +908,7 @@ Options OptionsFromConfig(const Config& c, unsigned primary_dpi) {
   o.midi_device = GetEscapedString(c, "midi_drums_device");
   o.midi_min_velocity = std::clamp(GetInt(c, "midi_drums_min_velocity", 10), 1, 127);
   o.midi_notes = GetEscapedString(c, "midi_drums_notes");
+  o.midi_menu_notes = GetEscapedString(c, "midi_drums_menu_notes");
 #endif
   if (game::kHasMicrophones) {
     for (int i = 0; i < 2; ++i) {
@@ -918,6 +949,12 @@ Options OptionsFromConfig(const Config& c, unsigned primary_dpi) {
   if (c.find("keybind_drum_red") != c.end()) {
     for (int i = 0; i < kDrumKeys; ++i) o.drum_keys[size_t(i)] = GetString(c, std::string("keybind_drum_") + kDrumKeyNames[i]);
   }
+
+  for (std::string* keys : {&o.device_remap, &o.song_binds, &o.strum_song_binds, &o.drum_song_binds, &o.guitar_layouts,
+                            &o.whammy_calibration, &o.tilt_calibration, &o.device_subtypes}) {
+    *keys = StableGuids(std::move(*keys));
+  }
+  for (std::string& key : o.player_controllers) key = StableGuids(std::move(key));
 
   o.any_frame_rate = GetBool(c, "launcher_any_frame_rate", false);
   o.launcher_language = uint32_t(std::max(GetInt(c, "launcher_language", 0), 0));
@@ -1350,6 +1387,54 @@ void Settings::FitFrameRate() {
   }
 }
 
+std::string StableGuids(std::string text) {
+  auto hex = [&text](size_t i) { return i < text.size() && std::isxdigit(static_cast<unsigned char>(text[i])); };
+  for (size_t start = 0; start < text.size();) {
+    size_t end = start;
+    while (hex(end)) ++end;
+    if (end - start == 32 && text.compare(start + 8, 4, "0000") != 0 && text.compare(start + 12, 4, "0000") == 0 &&
+        text.compare(start + 20, 4, "0000") == 0) {
+      text.replace(start + 4, 4, "0000");
+    }
+    start = end + 1;
+  }
+  return text;
+}
+
+#ifdef GAME_PS4_TITLE_ID
+void FitKeyboardInstrument(Options& o) {
+  const int now = KeyboardInstrument(o);
+  if (now == o.binds_instrument) return;
+  auto copy = [](const auto& from, auto& to) { std::copy(std::begin(from), std::end(from), std::begin(to)); };
+  copy(o.binds, o.instrument_binds[size_t(o.binds_instrument)]);
+  copy(o.instrument_binds[size_t(now)], o.binds);
+  o.binds_instrument = now;
+}
+#endif
+
+// Writes the whole file beside the old one, then puts it in its place: a launcher closed or a disk full midway leaves
+// the old file, and one held for a moment (OneDrive, an antivirus) is tried again.
+static bool WriteOptionsFile(const std::filesystem::path& path, const std::string& text) {
+  std::filesystem::path fresh = path;
+  fresh += L".new";
+  auto write = [&text](const std::filesystem::path& to) {
+    std::ofstream f(to, std::ios::trunc);
+    f << text;
+    f.close();
+    return bool(f);
+  };
+  std::error_code ec;
+  if (write(fresh)) {
+    for (int tries = 0; tries < 10; ++tries) {
+      std::filesystem::rename(fresh, path, ec);
+      if (!ec) return true;
+      std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+  }
+  std::filesystem::remove(fresh, ec);
+  return write(path);  // a folder that takes no new files, or a file that cannot be replaced
+}
+
 Settings LoadSettings(const std::filesystem::path& exe_dir) {
   Settings s;
   s.exe_dir = exe_dir;
@@ -1467,6 +1552,9 @@ void ReloadGameRows(Settings& s) {
   const Options read = OptionsFromConfig(config, s.primary_dpi);
   s.o.toggles = read.toggles;
   s.o.choices = read.choices;
+#ifdef GAME_PS4_TITLE_ID
+  FitKeyboardInstrument(s.o);
+#endif
   // The module's own (Guitar Hero: the highway's picture and its darkening, which GH Warriors of Rock's menu changes).
   LoadModuleOptions(config, s.exe_dir);
 }
@@ -1476,10 +1564,7 @@ bool SaveOptions(const Settings& s) {
   if (const auto followed = s.FollowedWindow()) o_copy.window = *followed;  // the window follows the render resolution
   const Options& o = o_copy;
   Size scale = s.EffectiveScale();
-  std::ofstream f(s.options_path, std::ios::trunc);
-  if (!f) {
-    return false;
-  }
+  std::ostringstream f;
   auto boolean = [](bool value) { return value ? "true" : "false"; };
   f << "# " << game::kLauncherName << " options (\"" << game::kLauncherExecutable << "\"): written whenever a\n"
        "# setting changes. " << game::kRecompExecutable << " loads them at startup, after " << game::kConfigFile
@@ -1806,6 +1891,15 @@ bool SaveOptions(const Settings& s) {
       f << "launcher_guitar_" << kBinds[i].cvar << " = \"" << o.binds[i] << "\"\n";
     }
   }
+#ifdef GAME_PS4_TITLE_ID
+  // Each instrument's keys, the ones keybind_* has now among them.
+  for (int n = 0; n < 3; ++n) {
+    for (int i = 0; i < int(Bind::kCount); ++i) {
+      f << "launcher_" << kInstrumentKeys[n] << kBinds[i].cvar << " = \""
+        << (n == o.binds_instrument ? std::string(o.binds[i]) : o.instrument_binds[size_t(n)][size_t(i)]) << "\"\n";
+    }
+  }
+#endif
   // The controllers' layouts: per SDL gamepad type, which button presses each Xbox 360 control
   // ("ps5:a=east,b=south"), then per controller (its serial number or GUID: "<GUID>:x=north,y=west"); empty: the
   // standard layout.
@@ -1834,11 +1928,13 @@ bool SaveOptions(const Settings& s) {
   f << "# A MIDI drum kit: midi_drums_player the player it plays drums for (1 to 4, 0 = none), midi_drums_device its\n"
        "# MIDI input's name (empty = every one), midi_drums_min_velocity the lightest hit that counts (1 to 127),\n"
        "# midi_drums_notes the notes given to a pad (\"38=Snare,49=Crash\"; Kick, Snare, HiTom, LowTom, FloorTom,\n"
-       "# Hihat, Ride, Crash or None).\n";
+       "# Hihat, Ride, Crash or None), midi_drums_menu_notes what a pad does in the menus (\"36=Cross,49=Up\"; Cross,\n"
+       "# Circle, Square, Triangle, L1, R1, Up, Down, Left, Right or Options).\n";
   f << "midi_drums_player = " << o.midi_player << "\n";
   f << "midi_drums_device = \"" << Escaped(o.midi_device) << "\"\n";
   f << "midi_drums_min_velocity = " << o.midi_min_velocity << "\n";
   f << "midi_drums_notes = \"" << Escaped(o.midi_notes) << "\"\n";
+  f << "midi_drums_menu_notes = \"" << Escaped(o.midi_menu_notes) << "\"\n";
 #endif
   if (game::kHasMicrophones) {
     f << "# Singing: usb_microphone_1/2 are the recording devices of the game's two microphones (\"default\" = the\n"
@@ -1871,7 +1967,7 @@ bool SaveOptions(const Settings& s) {
     f << "launcher_ui_width = " << o.ui_size.first << "\n";
     f << "launcher_ui_height = " << o.ui_size.second << "\n";
   }
-  return bool(f);
+  return WriteOptionsFile(s.options_path, f.str());
 }
 
 }  // namespace launcher

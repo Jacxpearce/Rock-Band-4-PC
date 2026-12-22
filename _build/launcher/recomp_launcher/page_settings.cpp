@@ -458,15 +458,20 @@ void App::SettingsRowsOf(Page page, Options& o, std::vector<OptionRow>& rows) {
     return choice.values[size_t(std::clamp(o.choices[size_t(c)], 0, int(choice.values.size()) - 1))];
   };
   auto choice_shown = [&](const game::Choice& choice) {
-    const int c = choice_index(choice.shown_row);
-    if (c < 0) return true;
-    const std::string_view value = choice_value(c);
-    for (std::string_view left = choice.shown_values; !left.empty();) {
-      const size_t end = left.find('|');
-      if (left.substr(0, end) == value) return true;
-      left = end == std::string_view::npos ? std::string_view() : left.substr(end + 1);
+    // Up to a row that needs none: Rock Band 4's HDR rows need HDR on, which needs its own renderer.
+    for (const game::Choice* row = &choice;;) {
+      const int c = choice_index(row->shown_row);
+      if (c < 0) return true;
+      const std::string_view value = choice_value(c);
+      bool shown = false;
+      for (std::string_view left = row->shown_values; !left.empty() && !shown;) {
+        const size_t end = left.find('|');
+        shown = left.substr(0, end) == value;
+        left = end == std::string_view::npos ? std::string_view() : left.substr(end + 1);
+      }
+      if (!shown) return false;
+      row = &game::kChoices[size_t(c)];
     }
-    return false;
   };
   auto switch_rows = [&](game::ToggleGroup toggle_group, bool children = false) {
     for (size_t i = 0; i < game::kToggles.size(); ++i) {
@@ -858,9 +863,14 @@ void App::SettingsRowsOf(Page page, Options& o, std::vector<OptionRow>& rows) {
     toggle_rows(game::ToggleGroup::kSmoothness);
 #ifdef GAME_PS4_TITLE_ID
   } else if (category == kCategoryGraphics && !o.native) {
-    // A PlayStation 4 game draws with the emulator's renderer, which none of the Xbox renderers' rows below apply to
-    // (API, graphics card, internal resolution, upscaling): its own picture rows (game.h's kUpscaling: AMD FSR 1,
-    // sharpening, brightness, texture filtering), then Anisotropic filtering, which it reads too.
+    // A PlayStation 4 game draws with its own renderer or the emulator's, which none of the Xbox renderers' rows below
+    // apply to (API, graphics card, internal resolution, upscaling): which one, the quality rows of its own, and its
+    // picture rows (game.h's kUpscaling: AMD FSR 1, sharpening, brightness, texture filtering), then Anisotropic
+    // filtering, which it reads too.
+    group(t_.renderer_title);
+    toggle_rows(game::ToggleGroup::kRenderer);
+    group("Quality");
+    toggle_rows(game::ToggleGroup::kQuality);
     group(t_.group_image);
     toggle_rows(game::ToggleGroup::kUpscaling);
     {

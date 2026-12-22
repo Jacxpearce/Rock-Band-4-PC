@@ -10,10 +10,11 @@ Nothing in this folder is game data or game code. The tools here read the player
 |---|---|---|
 | Game code (eboot.bin, libc, Fios2, NpToolkit2, FMOD) | Built into `RB4Game.dll` at setup (runtime patch 0019). Windows maps it at fixed addresses, and the x86-64 code runs directly on the CPU. 5 functions are replaced by C++. | Yes |
 | PS4 system libraries (kernel, pad, audio, save data, trophies, NP...) | Reimplemented by the runtime (shadPS4's HLE libraries). This is the same role as ReXGlue's kernel in the 360 recomps. | Reimplemented, which is normal for a recomp |
-| GPU | The game builds PM4 command buffers with `libSceGnmDriver` and submits them. The runtime parses every packet (Liverpool), keeps the GPU's register state, and translates each GCN shader to SPIR-V when first seen. | **No, this is the emulated part** |
+| GPU, Renderer: Native (the default) | The game's renderer calls our Vulkan backend directly (patch 0144). No GPU commands, no translated shaders. | **Yes** |
+| GPU, Renderer: Emulated (the way back) | The game builds PM4 command buffers with `libSceGnmDriver` and submits them. The runtime parses every packet (Liverpool), keeps the GPU's register state, and translates each GCN shader to SPIR-V when first seen. | **No** |
 | Video out / flip | `sceVideoOut*` reimplemented and presented with Vulkan | Reimplemented |
 
-The black boxes, the GPU-side stalls and most visual bugs live in the GPU row. That is what this project replaces.
+The black boxes, the GPU-side stalls and most visual bugs live in the Emulated row. That is what this project replaces.
 
 ## How the game drives the GPU
 
@@ -82,11 +83,11 @@ This is the same pattern the HD remaster community uses on other consoles. It al
 
 **Phase 5: geometry passes** (pre-pass, G-buffer, transparents, highway). These use the material shaders. Instead of a native equivalent per shader, each material's own generated HLSL (in the player's archives) is compiled at setup with DXC against our own versions of Forge's 20 shader headers; see `notes/forge_renderer.md`, steps M1 to M3 (M1, every material compiling against our headers, and M2, the game's compiled shaders mapped to materials, modes and resource slots, are done: `shaders/`). Each is checked by diffing.
 
-**Phase 6: drop translation for known passes.** Unknown shaders go through translation until every shader the game, its DLC and mods use has a native one.
+**Phase 6: drop translation for known passes (done, the default since 0.9.101).** Unknown shaders go through translation until every shader the game, its DLC and mods use has a native one.
 
-**Phase 7: no GPU commands.** The game's own renderer (Forge's `Rnd` classes) calls ours directly, so it no longer builds PM4 command buffers and nothing parses them.
+**Phase 7: no GPU commands (done, the default since 0.9.101).** The game's own renderer (Forge's `Rnd` classes) calls ours directly, so for drawing it no longer builds PM4 command buffers and nothing parses them. Settings > Graphics > Renderer: Native; the shaders have no switch of their own since 0.9.102. Not yet run on an AMD card. See `notes/render_backend.md`.
 
-**Phase 8: no emulator.** The translator and the PM4 parser leave the build, and the PS4 system libraries still taken from shadPS4 (pad, audio, save data, trophies, video out...) are replaced by our own PC versions.
+**Phase 8: no emulator (started).** With Renderer: Native, shadPS4's rasterizer and its caches are never created. Still to do: once Native has been the default for a release or two and has run on AMD, take the translator and the PM4 parser out of the build, then replace the PS4 system libraries still taken from shadPS4 (kernel, pad, audio, save data, trophies, video out...) with our own PC versions.
 
 ## Rules
 

@@ -235,3 +235,36 @@ What it found, all in our headers and all fixed: a decal was projected at twice 
 **Offline:** 1880 of 2318 programs compile (the other 438 are developer views), all valid for spirv-val, all reading only what their PS4 program binds. 1868 give the PS4's result in every one of 60 trials. The 12 left are 4 materials, in few trials each: outfit_beatlevels (a power of a negative number: the PS4 takes |x| for a constant whole exponent), and season_progress_bar, ui_panel_unlit and bodysuit_lightsuit (a division by 0, or an edge exactly on a step). With 250 trials about ten more show one or two such cases.
 
 **Result (0.9.7, `all`, bass and pro drums):** 90 programs native, none kept, skin and hair close-ups and Overdrive looking right. The default is still `track`.
+
+## Vertex programs, preloading (2026-12-22, patches 0139 to 0141, 0.8.7)
+
+The build numbers went back: 0.8.6 is 0.9.9's code, 0.8.7 follows it.
+
+**Preloading (0139).** Native programs are built with the pipelines the emulator preloads at the start, and their SPIR-V is kept in `user\cache\native_materials`. Before, native mode skipped the preload and mixed two numberings of the shader permutations in the cache ("stale", "conflicts with index"). The pipeline cache has a new version, so the first start after the update compiles everything once more.
+
+**Vertex programs (0140).** Every material's vertex program is native too, static and skinned. `dt.cpp` runs them as it does the pixel programs (a lane is a vertex; `vcfg.py`, `vrun.sh`): all 208 that are not a developer view's give the PS4's position, clip distances and parameters (tolerance 0.0005, billboards and vertex textures included). Nothing in our headers had to change.
+
+- Positions: a depth pass and the colour pass after it are two programs. Their arithmetic is `NoContraction` and the position `Invariant`, so both get the same bits, as long as both are native. This is why vertex programs were left translated in M3.
+- Clip distances: `RB4_VS_CLIP_OUTPUT` puts them in the clip distances, at the emulator's location 0 (NVIDIA), or nowhere, as the draw takes them.
+- Inputs: the V#'s component order is applied after the read, as the translation does. Nothing is read from the game's memory: a preloaded pipeline is built before the game runs.
+- 0141: a program a developer view shares is taken from the mode that draws it (sprite_crowd's 0x2f1d3b93 was refused in 0.8.7's test).
+
+**Result (0.8.7, `all`, pro drums):** 133 programs native (vertex and pixel), one kept (fixed by 0141); venue, crowd, band, hair and highway looked right. First start: 1.5 s getting all 133, spread over the menus and the song. Second start: 252 pipelines preloaded, none stale, no conflicts, 43 ms getting the programs, 2 compiles at run time instead of 571.
+
+Not native yet: programs with several render target slices (geometry programs). The engine's own shaders are the next section.
+
+## The engine's own shaders (2026-12-22, patch 0142, 0.9.0 and 0.9.1)
+
+The game's `system/data/shaders` programs (not made from materials) have versions of ours in `shaders/include/engine`: movies, bloom, blur, downsampling, tonemapping, output conversion, scene masks, occlusion queries, spot shadows, buffer clears and copies, linear depth, tile depth ranges, ambient occlusion, depth of field and the tiled deferred lighting. `map.txt` says which PS4 program each file and set of defines stands for: 28 programs, compute included. They follow `rb4_native_materials = "all"`.
+
+- Where a program's resources come from is read from its own header in the player's files: slots at sb+0x4c for pixel programs, sb+0x38 for vertex programs, before the code for compute programs. 0.8.9 read the pixel ones in the wrong place and drew a black screen; checked since against 4,298 programs.
+- UAVs are bound as `register(u100 + n)` so they cannot collide with the textures. Storage images are declared `RWTexture2D<float4>`; the runtime gives them the format unknown. 1D textures are 2D arrays, as the emulator's views are.
+- `dt.cpp` runs compute groups too (shared memory, barriers, writes compared); `ecfg.py`, `erun.sh [trials] [hash]`. All 28 give the PS4's result in 60 trials, the integer lists of `tiledlightscull` bit for bit.
+
+**Tiled lighting.** `tiledlightscull`: a group does 4x2 tiles; 8 threads share out the lights against the tile's frustum (4 sides, then an axis from each edge to a sphere's center; cones also against the axes square to their slant), sort the list, then each takes one depth slice. `tiledlightsapplication`: 32x32 pixels sorted by slice; a flat 2x2 (same environment, inverse depth within 0.0005, normals within 0.8) is lit once and left for `tiledlightsinterpolation`. The light model is the forward materials' one, except that the specular probes are sampled along the normal and not the reflection: the PS4's program does so.
+
+**Result (`all`, pro drums, menus and a song):** 163 programs native, none kept; two venues, band, crowd, shadows and highway looked right. The shader cache of 20 hours of play holds 163 vertex, pixel and compute programs of the game's: 135 from materials and 28 of the engine's, all covered.
+
+**Guitar and vocals (0.9.1, `all`, one song each, partly played):** guitar 169 programs native, harmony vocals 196, none kept in either; sustains, Overdrive notes, the solo highway, lyrics and the three parts' notes looked right. A whole guitar song on Expert, results screen included: 205 native, none kept; Overdrive, solo and tremolo lanes looked right, and the title and part screens match the translated picture by eye. At 2560x1080 with the frame rate limit at 240, in the song: 234 to 240 frames a second native, 239 to 240 translated. Not seen: a sung pitch arrow (no singer), an AMD card.
+
+Without a version of ours, and in no cache seen so far: volumetric scattering (`vscat*`), deferred fog, sprite depth of field, FXAA and CMAA, `compresstexture`, light probe filtering, the per-light deferred programs and the engine's debug displays. The emulator translates these if they are ever drawn.

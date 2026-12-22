@@ -493,6 +493,9 @@ void App::GameLogo(const ImRect& rect, float mark_size) {
 
 void App::Changed() {
   static bool reported = false;
+#ifdef GAME_PS4_TITLE_ID
+  FitKeyboardInstrument(settings_.o);
+#endif
   if (!SaveOptions(settings_) && !reported) {
     reported = true;
     char text[512];

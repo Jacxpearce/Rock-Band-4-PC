@@ -1,0 +1,573 @@
+From 27fd127fd19440e7b45c55daaeb55cc4dbd735f0 Mon Sep 17 00:00:00 2001
+From: RB4Recomp <rb4@local>
+Date: Tue, 22 Dec 2026 02:17:34 -0500
+Subject: [PATCH] rb4: native materials: the engine's own programs
+ (post-processing, blur, SSAO, depth of field, light volumes, scene mask,
+ clears) from include\engine, compute included
+
+---
+ src/rb4/native_materials.cpp                  | 108 ++++++++---
+ src/rb4/native_materials_source.cpp           | 174 ++++++++++++------
+ src/rb4/native_materials_source.h             |  14 +-
+ .../renderer_vulkan/vk_pipeline_cache.cpp     |   7 +
+ .../renderer_vulkan/vk_pipeline_cache.h       |   1 +
+ .../vk_pipeline_serialization.cpp             |   1 +
+ 6 files changed, 225 insertions(+), 80 deletions(-)
+
+diff --git a/src/rb4/native_materials.cpp b/src/rb4/native_materials.cpp
+index 543b07b1..dc16ec02 100644
+--- a/src/rb4/native_materials.cpp
++++ b/src/rb4/native_materials.cpp
+@@ -35,7 +35,7 @@ namespace {
+ //   input <semantic> <vgpr>            (a vertex program's inputs)
+ 
+ struct Program {
+-    bool vertex = false;
++    Stage stage = Stage::Pixel;
+     std::string material;
+     std::vector<Slot> slots;
+     std::unordered_map<u32, u32> input_vgpr; // Forge's semantic (our input location) to its VGPR
+@@ -64,11 +64,15 @@ void Index() {
+         LOG_WARNING(Render_Vulkan, "native materials: off, {} is missing", headers.string());
+         return;
+     }
+-    for (auto& [hash, source] : IndexPrograms(g_game_folder / "assets", filters)) {
++    auto programs = IndexPrograms(g_game_folder / "assets", filters);
++    if (g_choice == "all") {
++        programs.merge(IndexEnginePrograms(g_game_folder / "assets", headers));
++    }
++    for (auto& [hash, source] : programs) {
+         Program p;
+         p.material = source.material + " " + source.mode;
+         p.slots = source.slots;
+-        p.vertex = source.vertex;
++        p.stage = source.stage;
+         p.input_vgpr.insert(source.inputs.begin(), source.inputs.end());
+         p.source = std::move(source);
+         g_programs.emplace(hash, std::move(p));
+@@ -97,7 +101,7 @@ void Load() {
+             std::string hash, stage, file;
+             in >> hash >> stage >> file >> std::ws;
+             Program p;
+-            p.vertex = stage == "vs";
++            p.stage = stage == "vs" ? Stage::Vertex : Stage::Pixel;
+             std::getline(in, p.material);
+             const auto read = [&dir](const std::string& name, std::vector<u32>& words) {
+                 std::ifstream spv(dir / name, std::ios::binary);
+@@ -114,7 +118,7 @@ void Load() {
+                 program = nullptr;
+                 continue;
+             }
+-            if (!p.vertex && file.ends_with(".spv")) {
++            if (p.stage == Stage::Pixel && file.ends_with(".spv")) {
+                 read(file.substr(0, file.size() - 4) + ".clip.spv", p.spv[1]);
+             }
+             program = &(g_programs[std::strtoull(hash.c_str(), nullptr, 16)] = std::move(p));
+@@ -144,14 +148,17 @@ void Note(u64 pgm_hash, const Program& p, fmt::format_string<Args...> format, Ar
+     std::scoped_lock lock{g_log_mutex};
+     if (g_logged.insert(pgm_hash).second) {
+         LOG_INFO(Render_Vulkan, "native materials: {:#x} ({} {}): {}", pgm_hash, p.material,
+-                 p.vertex ? "vs" : "ps", fmt::format(format, std::forward<Args>(args)...));
++                 p.stage == Stage::Vertex  ? "vs"
++                 : p.stage == Stage::Pixel ? "ps"
++                                           : "cs",
++                 fmt::format(format, std::forward<Args>(args)...));
+     }
+ }
+ 
+ // --- SPIR-V ---
+ 
+ namespace Op {
+-constexpr u32 TypeInt = 21, TypeFloat = 22, TypeVector = 23, TypeImage = 25, TypeSampler = 26,
++constexpr u32 EntryPoint = 15, ExecutionMode = 16, Capability = 17, TypeInt = 21, TypeFloat = 22, TypeVector = 23, TypeImage = 25, TypeSampler = 26,
+               TypeSampledImage = 27, TypeArray = 28, TypeRuntimeArray = 29, TypeStruct = 30,
+               TypePointer = 32, Constant = 43, ConstantComposite = 44, Function = 54, FunctionCall = 57, Variable = 59,
+               ImageTexelPointer = 60, Load = 61, Store = 62, CopyMemory = 63, AccessChain = 65,
+@@ -257,24 +264,42 @@ struct Module {
+ // The flattened dword an HLSL register is read from: its own user SGPR, or its entry in a table
+ // whose pointer is in one (Info::flat_sources).
+ std::optional<u32> FlatIndex(const Program& p, const Shader::Info& info, char kind, u32 slot) {
+-    const char* direct = kind == 'b' ? "const_buffer" : kind == 't' ? "resource" : "sampler";
++    const char* direct = kind == 'b'   ? "const_buffer"
++                         : kind == 't' ? "resource"
++                         : kind == 'u' ? "rw_resource"
++                                       : "sampler";
+     const char* table = kind == 'b'   ? "const_buffer_table"
++                        : kind == 'u' ? "rw_resource_table"
+                         : kind == 't' ? "resource_table"
+                                       : "sampler_table";
+-    const u32 entry_dwords = kind == 't' ? 8 : 4;
++    const u32 entry_dwords = kind == 't' || kind == 'u' ? 8 : 4;
++    const auto flattened = [&](u32 pointer_sgpr, u32 dword) -> std::optional<u32> {
++        const u32 source = (pointer_sgpr << 16) | dword;
++        for (size_t i = 0; i < info.flat_sources.size(); ++i) {
++            if (info.flat_sources[i] == source) {
++                return u32(Shader::NUM_USER_DATA_REGS + i);
++            }
++        }
++        return std::nullopt;
++    };
+     for (const Slot& s : p.slots) {
+-        if (s.usage == direct && s.api_slot == slot) {
++        if (s.usage != direct || s.api_slot != slot) {
++            continue;
++        }
++        if (s.sgpr < Shader::NUM_USER_DATA_REGS) {
+             return s.sgpr;
+         }
++        // Past the user SGPRs: in the memory the extended user data's pointer gives.
++        for (const Slot& extended : p.slots) {
++            if (extended.usage == "extended_user_data") {
++                return flattened(extended.sgpr, s.sgpr - Shader::NUM_USER_DATA_REGS);
++            }
++        }
+     }
+     for (const Slot& s : p.slots) {
+-        if (s.usage != table) {
+-            continue;
+-        }
+-        const u32 source = (s.sgpr << 16) | (slot * entry_dwords);
+-        for (size_t i = 0; i < info.flat_sources.size(); ++i) {
+-            if (info.flat_sources[i] == source) {
+-                return u32(Shader::NUM_USER_DATA_REGS + i);
++        if (s.usage == table) {
++            if (const auto found = flattened(s.sgpr, slot * entry_dwords)) {
++                return found;
+             }
+         }
+     }
+@@ -307,14 +332,16 @@ std::optional<std::vector<u32>> Build(const Shader::StageSpecialization& spec,
+     }
+     Program& p = *found;
+     const u64 hash = info.pgm_hash;
+-    const bool vertex = info.sw_stage == Shader::SwStage::Vertex;
+-    if (vertex != p.vertex ||
+-        info.hw_stage != (vertex ? Shader::HwStage::Vertex : Shader::HwStage::Fragment)) {
++    const bool vertex = p.stage == Stage::Vertex, pixel = p.stage == Stage::Pixel;
++    if (info.hw_stage != (vertex  ? Shader::HwStage::Vertex
++                          : pixel ? Shader::HwStage::Fragment
++                                  : Shader::HwStage::Compute) ||
++        (vertex && info.sw_stage != Shader::SwStage::Vertex)) {
+         Note(hash, p, "kept: the pipeline uses it as another stage");
+         return std::nullopt;
+     }
+ 
+-    u32 clip = !vertex && runtime_info.hw.fs.clip_distance_emulation;
++    u32 clip = pixel && runtime_info.hw.fs.clip_distance_emulation;
+     if (vertex) {
+         const auto& vs = runtime_info.hw.vs;
+         if (vs.clip_disable || vs.emulate_depth_negative_one_to_one || vs.user_clip_plane_mask) {
+@@ -365,7 +392,7 @@ std::optional<std::vector<u32>> Build(const Shader::StageSpecialization& spec,
+     Module m(spv);
+ 
+     // What the translation does that ours does not.
+-    if (!vertex) {
++    if (pixel) {
+         const auto& fs = runtime_info.hw.fs;
+         if (fs.dual_source_blending) {
+             Note(hash, p, "kept: dual source blending");
+@@ -432,7 +459,12 @@ std::optional<std::vector<u32>> Build(const Shader::StageSpecialization& spec,
+             Note(hash, p, "kept: resource {} of an unknown kind", id);
+             return std::nullopt;
+         }
+-        const u32 slot = *binding;
++        // Our sources bind u<n> as u10<n>: the registers' kinds share the bindings.
++        u32 slot = *binding;
++        if (kind == 't' && slot >= 100) {
++            kind = 'u';
++            slot -= 100;
++        }
+         const auto flat = FlatIndex(p, info, kind, slot);
+         if (!flat) {
+             Note(hash, p, "kept: {}{} has no source in the PS4 header", kind, slot);
+@@ -472,6 +504,15 @@ std::optional<std::vector<u32>> Build(const Shader::StageSpecialization& spec,
+         }
+     }
+ 
++    // Storage images without a format: ours are declared float4, the game's textures are what they are.
++    bool storage_image = false;
++    for (const auto& [id, at] : m.types) {
++        if (m.Op(at) == Op::TypeImage && spv[at + 7] == 2) {
++            spv[at + 8] = 0;
++            storage_image = true;
++        }
++    }
++
+     // Constant buffers as the storage buffers the pipeline binds (SPIR-V 1.3: the StorageBuffer
+     // storage class, Block). Every Uniform pointer type and variable changes: our modules have no
+     // other Uniform storage.
+@@ -614,7 +655,7 @@ std::optional<std::vector<u32>> Build(const Shader::StageSpecialization& spec,
+             out[3] = bound;
+             spv = std::move(out);
+         }
+-    } else {
++    } else if (pixel) {
+         // Render targets: the translation exports component swizzle.Map(i) to component i
+         // (frontend/translate/export.cpp); ours does too, by a shuffle before each store. One the
+         // translation converts stays translated.
+@@ -682,6 +723,25 @@ std::optional<std::vector<u32>> Build(const Shader::StageSpecialization& spec,
+         }
+     }
+ 
++    if (pixel && runtime_info.hw.fs.depth_before_shader) { // as the translation does
++        u32 entry = 0;
++        for (size_t i = 5; i < spv.size(); i += spv[i] >> 16) {
++            const u32 op = spv[i] & 0xFFFF;
++            if (op == Op::EntryPoint) {
++                entry = spv[i + 2];
++            } else if (op == Op::ExecutionMode) {
++                constexpr u32 kEarlyFragmentTests = 9;
++                spv.insert(spv.begin() + std::ptrdiff_t(i),
++                           {(3u << 16) | Op::ExecutionMode, entry, kEarlyFragmentTests});
++                break;
++            }
++        }
++    }
++    if (storage_image) { // StorageImageReadWithoutFormat and StorageImageWriteWithoutFormat
++        constexpr u32 kCapability = (2u << 16) | Op::Capability;
++        spv.insert(spv.begin() + 5, {kCapability, 55u, kCapability, 56u});
++    }
++
+     Note(hash, p, "native ({} resources rebound; {:.0f} ms getting all programs so far)", rebound,
+          g_compile_ms);
+     return spv;
+diff --git a/src/rb4/native_materials_source.cpp b/src/rb4/native_materials_source.cpp
+index 6e93ec4c..f8a9984e 100644
+--- a/src/rb4/native_materials_source.cpp
++++ b/src/rb4/native_materials_source.cpp
+@@ -162,6 +162,7 @@ const char* Usage(u8 usage) {
+     case 0x15: return "sampler_table";
+     case 0x16: return "const_buffer_table";
+     case 0x17: return "vertex_buffer_table";
++    case 0x19: return "rw_resource_table";
+     case 0x1b: return "extended_user_data";
+     default: return "unknown";
+     }
+@@ -1019,6 +1020,51 @@ void EliminateDeadCode(std::vector<u32>& spv) {
+     spv = std::move(out);
+ }
+ 
++namespace {
++// Each permutation's record before its PS4 shader file ("Shdr", at `sb`): its key
++// ((mode << 4) | (slices << 1) | variant), stage (0 vertex, 1 pixel, 2 compute) and hash.
++struct Record {
++    u32 key;
++    u8 stage;
++    u32 hash;
++    size_t sb;
++};
++
++std::vector<Record> Records(const std::string& d) {
++    std::vector<Record> records;
++    for (size_t h = d.find("Shdr"); h != std::string::npos; h = d.find("Shdr", h + 4)) {
++        if (h < 0x34 || d.compare(h - 0x24, 4, "\x00\x04\x03\x8d", 4) != 0) {
++            continue;
++        }
++        records.push_back({At<u32>(d, h - 0x30), u8(d[h - 0x18]), At<u32>(d, h - 0x20), h});
++    }
++    return records;
++}
++
++// Its input usage slots, and a vertex program's inputs. The slots follow the registers; a vertex or
++// pixel program's inputs come after them, a compute program has none before its code.
++void ReadHeader(const std::string& d, const Record& r, SourceProgram& p) {
++    const u32 slots = At<u32>(d, r.sb + 0x10) >> 24;
++    const size_t code = r.sb + 0x10 + 4 * size_t(At<u8>(d, r.sb + 9));
++    const size_t first = r.stage == 0   ? r.sb + 0x38
++                         : r.stage == 1 ? r.sb + 0x4c
++                                        : code - 4 * size_t(slots);
++    for (u32 i = 0; i < slots; ++i) {
++        const size_t at = first + 4 * i;
++        p.slots.push_back({Usage(At<u8>(d, at)), At<u8>(d, at + 1), At<u8>(d, at + 2)});
++    }
++    p.stage = r.stage == 0 ? Stage::Vertex : r.stage == 1 ? Stage::Pixel : Stage::Compute;
++    if (r.stage == 0) {
++        p.skinned = At<u32>(d, r.sb - 0x34) != 0;
++        const u32 count = At<u8>(d, r.sb + 0x34);
++        for (u32 i = 0; i < count; ++i) {
++            const size_t at = first + 4 * (slots + i);
++            p.inputs.emplace_back(At<u8>(d, at), At<u8>(d, at + 1));
++        }
++    }
++}
++} // namespace
++
+ std::unordered_map<u64, SourceProgram> IndexPrograms(const fs::path& assets,
+                                                      const std::vector<std::string>& filters) {
+     std::unordered_map<u64, SourceProgram> programs;
+@@ -1034,21 +1080,7 @@ std::unordered_map<u64, SourceProgram> IndexPrograms(const fs::path& assets,
+             continue;
+         }
+         const std::string d = Read(compiled);
+-        // Each permutation's record before its PS4 shader file ("Shdr"): its key
+-        // ((mode << 4) | (slices << 1) | variant), stage and hash.
+-        struct Record {
+-            u32 key;
+-            u8 stage;
+-            u32 hash;
+-            size_t sb;
+-        };
+-        std::vector<Record> records;
+-        for (size_t h = d.find("Shdr"); h != std::string::npos; h = d.find("Shdr", h + 4)) {
+-            if (h < 0x34 || d.compare(h - 0x24, 4, "\x00\x04\x03\x8d", 4) != 0) {
+-                continue;
+-            }
+-            records.push_back({At<u32>(d, h - 0x30), u8(d[h - 0x18]), At<u32>(d, h - 0x20), h});
+-        }
++        const std::vector<Record> records = Records(d);
+         std::set<u32> ids;
+         for (const auto& r : records) {
+             ids.insert(r.key >> 4);
+@@ -1073,20 +1105,43 @@ std::unordered_map<u64, SourceProgram> IndexPrograms(const fs::path& assets,
+                 continue;
+             }
+             p.hlsl = source->second;
+-            const u32 slots = At<u32>(d, h + 0x10) >> 24;
+-            for (u32 i = 0; i < slots; ++i) {
+-                const size_t at = h + (r.stage == 0 ? 0x38 : 0x4c) + 4 * i;
+-                p.slots.push_back({Usage(At<u8>(d, at)), At<u8>(d, at + 1), At<u8>(d, at + 2)});
+-            }
+-            if (r.stage == 0) {
+-                p.vertex = true;
+-                p.skinned = At<u32>(d, h - 0x34) != 0;
+-                const u32 count = At<u8>(d, h + 0x34);
+-                for (u32 i = 0; i < count; ++i) {
+-                    const size_t at = h + 0x38 + 4 * slots + 4 * i;
+-                    p.inputs.emplace_back(At<u8>(d, at), At<u8>(d, at + 1));
+-                }
++            ReadHeader(d, r, p);
++            programs.emplace(r.hash, std::move(p));
++        }
++    }
++    return programs;
++}
++
++std::unordered_map<u64, SourceProgram> IndexEnginePrograms(const fs::path& assets,
++                                                           const fs::path& headers) {
++    // <hash> <vs|ps|cs> <source> [NAME=value]...
++    std::unordered_map<u64, SourceProgram> ours;
++    std::istringstream map{ReadFile(headers / "include" / "engine" / "map.txt")};
++    for (std::string line; std::getline(map, line);) {
++        std::istringstream in{line};
++        std::string hash, stage, define;
++        SourceProgram p;
++        if (line.starts_with('#') || !(in >> hash >> stage >> p.engine)) {
++            continue;
++        }
++        while (in >> define) {
++            p.defines += "#define " + define.replace(define.find('='), 1, " ") + "\n";
++        }
++        ours[std::strtoull(hash.c_str(), nullptr, 16)] = std::move(p);
++    }
++    std::unordered_map<u64, SourceProgram> programs;
++    for (const auto& [path, compiled] : ListArchive(assets, {".hlsl_ps4ps4"})) {
++        const std::string d = Read(compiled);
++        for (const auto& r : Records(d)) {
++            const auto found = ours.find(r.hash);
++            if (found == ours.end() || programs.contains(r.hash)) {
++                continue;
+             }
++            SourceProgram p = found->second;
++            p.material = path;
++            p.mode = p.defines.empty() ? p.engine : p.engine + " " + p.defines.substr(8);
++            std::erase(p.mode, '\n');
++            ReadHeader(d, r, p);
+             programs.emplace(r.hash, std::move(p));
+         }
+     }
+@@ -1134,8 +1189,10 @@ u64 HeadersKey(const fs::path& headers) {
+     static const u64 key = [&] {
+         std::vector<fs::path> files;
+         std::error_code ec;
+-        for (const auto& entry : fs::directory_iterator{headers / "include", ec}) {
+-            files.push_back(entry.path());
++        for (const auto& entry : fs::recursive_directory_iterator{headers / "include", ec}) {
++            if (entry.is_regular_file(ec)) {
++                files.push_back(entry.path());
++            }
+         }
+         std::ranges::sort(files);
+         u64 hash = Fnv(std::to_string(kCacheVersion));
+@@ -1184,50 +1241,59 @@ void SaveCached(const fs::path& file, u64 key, const std::vector<u32>& spv) {
+ std::optional<std::vector<u32>> CompileProgram(const SourceProgram& program,
+                                                const fs::path& headers, u32 clip,
+                                                std::string& error, const fs::path& cache) {
+-    const auto mode = ModeNumber(headers, program.mode);
+-    if (!mode) {
+-        error = "shading mode " + program.mode + " is not in Common.hlsl";
+-        return std::nullopt;
+-    }
+-    const std::string source = Read(program.hlsl);
+-    // The vertex inputs the PS4 program reads (VsInput.hlsl's RB4_VS_INPUTS).
+-    u32 inputs = 0;
+-    for (const auto& [semantic, vgpr] : program.inputs) {
+-        inputs |= 1u << semantic;
++    std::string preamble;
++    if (program.engine.empty()) {
++        const auto mode = ModeNumber(headers, program.mode);
++        if (!mode) {
++            error = "shading mode " + program.mode + " is not in Common.hlsl";
++            return std::nullopt;
++        }
++        // The vertex inputs the PS4 program reads (VsInput.hlsl's RB4_VS_INPUTS).
++        u32 inputs = 0;
++        for (const auto& [semantic, vgpr] : program.inputs) {
++            inputs |= 1u << semantic;
++        }
++        preamble = fmt::format("#define HX_SHADING_MODE {}\n#define RB4_VS_SKINNED {}\n"
++                               "#define RB4_VS_INPUTS {}\n",
++                               *mode, program.skinned ? 1 : 0, inputs);
+     }
+-    const std::string preamble =
+-        program.vertex ? fmt::format("#define HX_PROGRAM_TYPE 1\n#define HX_SHADING_MODE {}\n"
+-                                     "#define RB4_VS_SKINNED {}\n#define RB4_VS_INPUTS {}\n"
+-                                     "#define RB4_VS_CLIP_OUTPUT {}\n",
+-                                     *mode, program.skinned ? 1 : 0, inputs, clip)
+-                       : fmt::format("#define HX_PROGRAM_TYPE 2\n#define HX_SHADING_MODE {}\n"
+-                                     "#define RB4_VS_SKINNED 0\n#define RB4_PS_CLIP_INPUT {}\n",
+-                                     *mode, clip);
++    preamble += fmt::format("#define HX_PROGRAM_TYPE {}\n#define {} {}\n{}",
++                            int(program.stage) + 1,
++                            program.stage == Stage::Vertex ? "RB4_VS_CLIP_OUTPUT"
++                                                           : "RB4_PS_CLIP_INPUT",
++                            clip, program.defines);
++    const fs::path engine = headers / "include" / "engine" / program.engine;
++    const std::string source = program.engine.empty() ? Read(program.hlsl) : ReadFile(engine);
+     const u64 key = Fnv(source, Fnv(program.material + preamble, HeadersKey(headers)));
+     if (!cache.empty()) {
+         if (auto kept = LoadCached(cache, key); !kept.empty()) {
+             return kept;
+         }
+     }
+-    const std::string text = Prepare(source);
++    const std::string text = program.engine.empty() ? Prepare(source) : source;
+     if (text.empty()) {
+-        error = "its source could not be read from the archives";
++        error = "its source could not be read";
+         return std::nullopt;
+     }
+     static std::once_flag init;
+     std::call_once(init, [] { glslang::InitializeProcess(); });
+ 
+     // Named as if it sat in the headers' folder, for its #include "include/...".
+-    const std::string name = (headers / program.material).string();
++    const std::string name =
++        (program.engine.empty() ? headers / program.material : engine).string();
+     const char* strings[] = {text.c_str()};
+     const char* names[] = {name.c_str()};
+-    const EShLanguage stage = program.vertex ? EShLangVertex : EShLangFragment;
++    const EShLanguage stage = program.stage == Stage::Vertex  ? EShLangVertex
++                              : program.stage == Stage::Pixel ? EShLangFragment
++                                                              : EShLangCompute;
+     glslang::TShader shader{stage};
+     shader.setStringsWithLengthsAndNames(strings, nullptr, names, 1);
+     shader.setPreamble(preamble.c_str());
+     // The pipeline's entry point is "main" (vk_graphics_pipeline.cpp), not the source's function.
+     shader.setEntryPoint("main");
+-    shader.setSourceEntryPoint(program.vertex ? "vshader" : "pshader");
++    shader.setSourceEntryPoint(program.stage == Stage::Vertex  ? "vshader"
++                                : program.stage == Stage::Pixel ? "pshader"
++                                                                : "cshader");
+     shader.setEnvInput(glslang::EShSourceHlsl, stage, glslang::EShClientVulkan, 100);
+     shader.setEnvClient(glslang::EShClientVulkan, glslang::EShTargetVulkan_1_1);
+     shader.setEnvTarget(glslang::EShTargetSpv, glslang::EShTargetSpv_1_3);
+@@ -1256,7 +1322,7 @@ std::optional<std::vector<u32>> CompileProgram(const SourceProgram& program,
+         error = "a buffer passed to a function, which needs variable pointers";
+         return std::nullopt;
+     }
+-    if (program.vertex) {
++    if (program.stage == Stage::Vertex) {
+         MakeExact(spv);
+     }
+     if (!cache.empty()) {
+diff --git a/src/rb4/native_materials_source.h b/src/rb4/native_materials_source.h
+index 4b63b8f6..f8992fd3 100644
+--- a/src/rb4/native_materials_source.h
++++ b/src/rb4/native_materials_source.h
+@@ -34,15 +34,20 @@ struct ArchiveFile {
+     u32 size = 0;
+ };
+ 
+-// A material's vertex or pixel program, as its compiled material (.sgraph_ps4ps4) records it.
++enum class Stage { Vertex, Pixel, Compute };
++
++// A material's vertex or pixel program, as its compiled material (.sgraph_ps4ps4) records it, or one
++// of the engine's own (.hlsl_ps4ps4), whose source is ours.
+ struct SourceProgram {
+     std::string material; // e.g. "ps4/track/guitar/gem_unlit.sgraph_ps4ps4"
+     std::string mode;     // its shading mode, e.g. "STANDARD"
+     std::vector<Slot> slots;
+-    bool vertex = false;
++    Stage stage = Stage::Pixel;
+     bool skinned = false; // a vertex program's skinned permutation
+     std::vector<std::pair<u32, u32>> inputs; // a vertex program's: Forge's semantic, its VGPR
+     ArchiveFile hlsl; // the material's generated source (.sgraph_ps4ps4.hlsl)
++    std::string engine;  // an engine program's source: a file in our headers' include\engine\...
++    std::string defines; // ...and the lines that pick its variant
+ };
+ 
+ // The programs (variant 0, one render target slice: the ones the game draws) of the materials
+@@ -50,6 +55,11 @@ struct SourceProgram {
+ std::unordered_map<u64, SourceProgram> IndexPrograms(const std::filesystem::path& assets,
+                                                      const std::vector<std::string>& filters);
+ 
++// The engine's built-in programs we have a source for (include\engine\map.txt under `headers`), by
++// program hash: those the player's archives have, with their slots.
++std::unordered_map<u64, SourceProgram> IndexEnginePrograms(const std::filesystem::path& assets,
++                                                           const std::filesystem::path& headers);
++
+ // The program's SPIR-V, compiled against `headers` (the folder holding include\): for a pixel
+ // program, `clip` 1 is the variant reading the emulator's clip distances first; for a vertex program
+ // it is where its clip distances go (Common.hlsl's RB4_VS_CLIP_OUTPUT). Empty, with `error`, when
+diff --git a/src/video_core/renderer_vulkan/vk_pipeline_cache.cpp b/src/video_core/renderer_vulkan/vk_pipeline_cache.cpp
+index 4a48f16b..ee94509a 100644
+--- a/src/video_core/renderer_vulkan/vk_pipeline_cache.cpp
++++ b/src/video_core/renderer_vulkan/vk_pipeline_cache.cpp
+@@ -625,6 +625,12 @@ void PipelineCache::BuildNativeModule(vk::ShaderModule module,
+     }
+ }
+ 
++void PipelineCache::UseNativeComputeModule() {
++    if (const auto native = native_modules.find(modules[0]); native != native_modules.end()) {
++        modules[0] = native->second;
++    }
++}
++
+ void PipelineCache::UseNativeModules() {
+     // RB4 (rb4/native_materials.h): native programs and translated ones pass each other the PS4's
+     // parameters, so each is used where there is one. A pipeline with other stages stays translated.
+@@ -665,6 +671,7 @@ bool PipelineCache::RefreshComputeKey() {
+     const auto cs_params = AmdGpu::GetParams(cs_pgm);
+     std::tie(infos[0], modules[0], compute_key.value) =
+         GetProgram(HwStage::Compute, SwStage::Compute, cs_params, binding);
++    UseNativeComputeModule();
+     return true;
+ }
+ 
+diff --git a/src/video_core/renderer_vulkan/vk_pipeline_cache.h b/src/video_core/renderer_vulkan/vk_pipeline_cache.h
+index a43d4e46..3feaa5cb 100644
+--- a/src/video_core/renderer_vulkan/vk_pipeline_cache.h
++++ b/src/video_core/renderer_vulkan/vk_pipeline_cache.h
+@@ -105,6 +105,7 @@ public:
+ 
+ private:
+     void BuildNativeModule(vk::ShaderModule module, const Shader::StageSpecialization& spec);
++    void UseNativeComputeModule();
+     void UseNativeModules();
+     bool RefreshGraphicsKey();
+     bool RefreshGraphicsStages();
+diff --git a/src/video_core/renderer_vulkan/vk_pipeline_serialization.cpp b/src/video_core/renderer_vulkan/vk_pipeline_serialization.cpp
+index 79c4f3e6..e7444da3 100644
+--- a/src/video_core/renderer_vulkan/vk_pipeline_serialization.cpp
++++ b/src/video_core/renderer_vulkan/vk_pipeline_serialization.cpp
+@@ -167,6 +167,7 @@ bool PipelineCache::LoadComputePipeline(Serialization::Archive& ar) {
+     if (!LoadPipelineStage(meta_ar, 0)) {
+         return false;
+     }
++    UseNativeComputeModule();
+ 
+     const auto [it, is_new] = compute_pipelines.try_emplace(compute_key);
+     if (!is_new) {
+-- 
+2.43.0
+

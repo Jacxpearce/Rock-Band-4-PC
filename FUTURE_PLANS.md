@@ -53,9 +53,21 @@ Then Rivals crews, then Online Quickplay.
 
 Not checked: the official server address (encrypted archives), whether Harmonix's servers are up now, and how the RakNet sessions connect.
 
-## Native renderer (in progress)
+## Native renderer (the default since 0.9.101)
 
-See `NativeRenderer/PLAN.md` and `NativeRenderer/notes/forge_renderer.md`. M1 (all 484 material sources compile) and M2 (programs mapped to materials, modes and bindings) are done. M3 is done (patches 0128 to 0131, tested in 0.9.0): the highway's materials (`ps4/track/`) draw with their own pixel shaders when `user\native_materials\` is next to RB4.exe, the vertex shaders staying translated. M4 is done too (patch 0132, tested in 0.9.1): RB4.exe reads those materials from the game's archives and compiles them itself with glslang when first drawn (`rb4_native_materials`: `track` by default, `all`, `off`); our headers ship in `native_shaders\include`. Patch 0133 makes each program read no more than its PS4 program (the PS4 compiler's x * 0 folding and dead code removal, which glslang does not do): offline, 2147 of 2163 compiling pixel programs now read only what the PS4 program binds (1976 before), the rails' SCENE_MASK and the highway surface among them. Tested in 0.9.2 on pro drums: all 21 track programs drawn were native. 0.9.4: the G-buffer packing read from the PS4 programs, and `all` (Settings > Developer Settings > Native shaders: Everything) draws 88 programs native in a guitar song, venue and crowd looking right. 0.9.5/0.9.6: the forward lighting, fog and scattering read from the PS4 programs (`TiledFwdLightingImpl.hlsl`); forward-lit materials draw native too. 0.9.7 (patch 0137): every pixel program compared with the PS4's in two interpreters on the same inputs, which found and fixed a dozen wrong helpers (decals and movies among them), and skin and hair lighting written; with `all`, 90 programs draw native in a song and none is kept translated. Next: decide whether `all` becomes the default (its compile time at the first draws is not measured), then the vertex shaders, which are still translated. The shader stutter after updates belongs here too.
+Settings > Graphics > Renderer: Native. The game draws with our own Vulkan renderer: no PS4 GPU commands, no translated shaders, no shadPS4 rasterizer (`NativeRenderer/PLAN.md`, `NativeRenderer/notes/render_backend.md`). Every material and every engine program the game uses has a version of ours.
+
+Left, in order:
+
+1. An AMD card (Steam Deck), once with Native and once with Emulated.
+2. A release or two with Emulated as the way back.
+3. Take the emulated renderer and the shader translator out of the build.
+4. Replace shadPS4's system libraries one by one: pad, audio, save data, trophies, video out, then the kernel parts.
+
+Graphics settings still to add, for the native renderer only:
+
+- **DLSS and FSR 3** (upscaling, perhaps frame generation). Both need how far each pixel moved since the last frame, and a small shift of the camera each frame.
+- **Ray tracing** (shadows, reflections). Needs the scene's meshes in acceleration structures, skinned characters rebuilt each frame.
 
 ## Done since the last revision
 

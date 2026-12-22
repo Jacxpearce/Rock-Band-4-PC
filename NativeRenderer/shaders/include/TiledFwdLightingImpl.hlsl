@@ -16,37 +16,6 @@ uint Rb4LightId(uint i)
    return (gLightIds[i >> 1].data >> ((i & 1u) * 16u)) & 0xffffu;
 }
 
-// A cube map array's texel position as the PS4 program computes it (v_cubeid, v_cubesc, v_cubetc, v_cubema), in the
-// 2D array the cube faces are drawn as (6 a cube: shadPS4's layout).
-float3 Rb4CubeArrayCoord(float3 d, float index)
-{
-   float3 a = abs(d);
-   float face, sc, tc, ma;
-   if (a.z >= a.x && a.z >= a.y)
-   {
-      face = d.z < 0.0f ? 5.0f : 4.0f;
-      sc = d.z < 0.0f ? -d.x : d.x;
-      tc = -d.y;
-      ma = d.z;
-   }
-   else if (a.y >= a.x)
-   {
-      face = d.y < 0.0f ? 3.0f : 2.0f;
-      sc = d.x;
-      tc = d.y < 0.0f ? -d.z : d.z;
-      ma = d.y;
-   }
-   else
-   {
-      face = d.x < 0.0f ? 1.0f : 0.0f;
-      sc = d.x < 0.0f ? d.z : -d.z;
-      tc = -d.y;
-      ma = d.x;
-   }
-   float r = 1.0f / abs(2.0f * ma);
-   return float3(sc * r + 0.5f, tc * r + 0.5f, round(index) * 6.0f + face);
-}
-
 // One row of the function table (falloff curves), at u.
 float Rb4FunctionTable(float row, float u)
 {

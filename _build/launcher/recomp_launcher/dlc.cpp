@@ -848,6 +848,100 @@ std::string AddonName(const std::map<std::string, std::string>& sfo, const std::
   auto title = sfo.find("TITLE");
   return title != sfo.end() && !title->second.empty() ? title->second : folder;
 }
+
+// What reading an add-on folder gave (its name, its size, its previews checked), kept in dlc_cache.txt beside
+// dlc_library.txt, so that only new and changed ones are read again: minutes for a large folder on a hard drive.
+// Deleting the file reads everything again.
+struct AddonInfo {
+  std::string stamp;
+  uint64_t bytes = 0;
+  bool fits = false;
+  std::string name;
+};
+
+// When the add-on last changed: its param.sfo, its folder and its list of songs. Empty: not an add-on.
+// shortcut: a file replaced inside a song's own folder is not seen, add the song folders' times if that is reported.
+std::string AddonStamp(const std::filesystem::path& addon) {
+  std::error_code ec;
+  const std::filesystem::path sfo = addon / "sce_sys" / "param.sfo";
+  const uint64_t size = std::filesystem::file_size(sfo, ec);
+  if (ec) return {};
+  std::string stamp = std::to_string(size);
+  for (const std::filesystem::path& path : {sfo, addon, addon / "songs"}) {
+    const auto time = std::filesystem::last_write_time(path, ec);
+    stamp += ":" + (ec ? std::string("0") : std::to_string(time.time_since_epoch().count()));
+  }
+  return stamp;
+}
+
+// The installed add-ons and the DLC folder's are read on two threads at once.
+class AddonCache {
+ public:
+  explicit AddonCache(const std::filesystem::path& file) : file_(file) {
+    std::ifstream in(file_, std::ios::binary);
+    std::string line;
+    if (!std::getline(in, line) || line != kFirstLine) return;
+    while (std::getline(in, line)) {
+      std::istringstream fields(line);
+      std::string path, bytes, fits;
+      AddonInfo info;
+      if (std::getline(fields, path, '\t') && std::getline(fields, info.stamp, '\t') &&
+          std::getline(fields, bytes, '\t') && std::getline(fields, fits, '\t') && std::getline(fields, info.name)) {
+        info.bytes = std::strtoull(bytes.c_str(), nullptr, 10);
+        info.fits = fits == "1";
+        addons_[path] = std::move(info);
+      }
+    }
+  }
+
+  bool Find(const std::filesystem::path& addon, const std::string& stamp, AddonInfo& out) {
+    std::lock_guard lock(mutex_);
+    auto it = addons_.find(Utf8(addon.wstring()));
+    if (it == addons_.end() || it->second.stamp != stamp) return false;
+    out = it->second;
+    return true;
+  }
+
+  void Put(const std::filesystem::path& addon, AddonInfo info) {
+    const std::string path = Utf8(addon.wstring());
+    if ((path + info.name).find_first_of("\t\r\n") != std::string::npos) return;
+    std::lock_guard lock(mutex_);
+    addons_[path] = std::move(info);
+    changed_ = true;
+  }
+
+  void Save() {
+    std::lock_guard lock(mutex_);
+    if (!changed_) return;
+    std::filesystem::path fresh = file_;
+    fresh += L".new";
+    {
+      std::ofstream out(fresh, std::ios::binary | std::ios::trunc);
+      out << kFirstLine << "\n";
+      for (const auto& [path, info] : addons_) {
+        out << path << "\t" << info.stamp << "\t" << info.bytes << "\t" << (info.fits ? 1 : 0) << "\t" << info.name << "\n";
+      }
+      out.close();
+      if (!out) return;
+    }
+    std::error_code ec;
+    std::filesystem::rename(fresh, file_, ec);
+    changed_ = static_cast<bool>(ec);
+  }
+
+ private:
+  // Its number goes up when RepairPreviews checks something more, so that every add-on is read once again.
+  static constexpr const char* kFirstLine = "# RB4PC DLC cache 1";
+  std::filesystem::path file_;
+  std::mutex mutex_;
+  std::map<std::string, AddonInfo> addons_;
+  bool changed_ = false;
+};
+
+AddonCache& Addons(const std::filesystem::path& exe_dir) {
+  static AddonCache cache(DlcFolder(exe_dir).parent_path() / L"dlc_cache.txt");
+  return cache;
+}
 #endif
 
 // The rule for a package file of the DLC folder: its songs (game::DlcRule::song_origin), or its names.
@@ -1303,17 +1397,25 @@ std::vector<InstalledDlc> ListInstalledDlc(const std::filesystem::path& exe_dir)
     for (bool folder_on : {true, false}) {
       std::error_code ec;
       auto add = [&](const std::filesystem::path& path, const std::wstring& group) {
-        RepairPreviews(path);
-        auto sfo = ReadParamSfo(path);
+        AddonInfo info;
+        info.stamp = AddonStamp(path);
+        if (info.stamp.empty() || !Addons(exe_dir).Find(path, info.stamp, info)) {
+          RepairPreviews(path);
+          auto sfo = ReadParamSfo(path);
+          info.name = AddonName(sfo, Utf8(path.filename().wstring()));
+          info.fits = IsGameAddon(sfo);
+          info.bytes = FolderBytes(path);
+          if (!info.stamp.empty() && !g_dlc_stop) Addons(exe_dir).Put(path, info);
+        }
         InstalledDlc dlc;
         const std::wstring name = path.filename().wstring();
         dlc.folder = Utf8(group.empty() ? name : group + L"/" + name);
-        dlc.display_name = AddonName(sfo, Utf8(name));
+        dlc.display_name = info.name;
         // In a song source's folder (the Convert tab's): the source first, so that its songs are listed together.
         if (!group.empty()) dlc.display_name = Utf8(group) + " \xC2\xB7 " + dlc.display_name;
         dlc.on = folder_on;
-        dlc.fits = IsGameAddon(sfo);
-        dlc.bytes = FolderBytes(path);
+        dlc.fits = info.fits;
+        dlc.bytes = info.bytes;
         list.push_back(std::move(dlc));
       };
       for (const auto& entry :
@@ -1332,6 +1434,7 @@ std::vector<InstalledDlc> ListInstalledDlc(const std::filesystem::path& exe_dir)
         add(entry.path(), L"");
       }
     }
+    Addons(exe_dir).Save();
     std::sort(list.begin(), list.end(),
               [](const InstalledDlc& a, const InstalledDlc& b) { return a.display_name < b.display_name; });
     return list;
@@ -1473,6 +1576,7 @@ DlcLibrary ScanDlcLibrary(const std::filesystem::path& exe_dir) {
   // folders of those), each a folder with sce_sys\param.sfo; nothing inside one is looked at.
   {
     int ps4_entries = 0;
+    std::map<std::filesystem::path, std::string> unread;  // the new and changed ones, with their stamps
     for (auto it = std::filesystem::recursive_directory_iterator(
              library.folder, std::filesystem::directory_options::skip_permission_denied, ec);
          !ec && it != std::filesystem::recursive_directory_iterator() && ps4_entries < 200000; it.increment(ec)) {
@@ -1480,15 +1584,23 @@ DlcLibrary ScanDlcLibrary(const std::filesystem::path& exe_dir) {
       std::error_code dir_ec;
       if (!it->is_directory(dir_ec)) continue;
       if (it.depth() >= 3) it.disable_recursion_pending();
-      if (!std::filesystem::is_regular_file(it->path() / "sce_sys" / "param.sfo", dir_ec)) continue;
+      AddonInfo info;
+      info.stamp = AddonStamp(it->path());
+      if (info.stamp.empty()) continue;
       it.disable_recursion_pending();
-      auto sfo = ReadParamSfo(it->path());
+      if (!Addons(exe_dir).Find(it->path(), info.stamp, info)) {
+        auto sfo = ReadParamSfo(it->path());
+        info.name = AddonName(sfo, Utf8(it->path().filename().wstring()));
+        info.fits = IsGameAddon(sfo);
+        unread[it->path()] = info.stamp;
+      }
       LibraryDlc addon;
       addon.path = it->path();
       addon.relative = Utf8(it->path().lexically_relative(library.folder).wstring());
-      addon.display_name = AddonName(sfo, Utf8(it->path().filename().wstring()));
+      addon.display_name = info.name;
+      addon.bytes = info.bytes;
       addon.title_name = "Rock Band 4";
-      addon.fits = IsGameAddon(sfo);
+      addon.fits = info.fits;
       addon.on = addon.fits ? !settings.off.count(addon.relative) : settings.on.count(addon.relative) != 0;
       library.packages.push_back(std::move(addon));
     }
@@ -1499,9 +1611,14 @@ DlcLibrary ScanDlcLibrary(const std::filesystem::path& exe_dir) {
     WriteContentPackages(exe_dir, library);
     for (LibraryDlc& addon : library.packages) {
       if (g_dlc_stop) break;  // StopDlcScans: the list is written, the sizes wait for the next reading
+      const auto it = unread.find(addon.path);
+      if (it == unread.end()) continue;
       RepairPreviews(addon.path);
       addon.bytes = FolderBytes(addon.path);
+      if (!g_dlc_stop) Addons(exe_dir).Put(addon.path, {it->second, addon.bytes, addon.fits, addon.display_name});
     }
+    Addons(exe_dir).Save();
+    Log("DLC folder: %d add-ons, %d new or changed since the last time", int(library.packages.size()), int(unread.size()));
     return library;
   }
 #endif

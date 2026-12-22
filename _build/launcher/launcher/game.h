@@ -166,11 +166,20 @@ inline constexpr std::array<const char*, 2> kTextureFilteringValues{"game", "tri
 inline constexpr std::array<const char*, 4> kBotPartValues{"all", "guitar", "bass", "drums"};
 // The keyboard's player (Controls > Keyboard > Player; RB4.exe's pad library gives it the keyboard).
 inline constexpr std::array<const char*, 4> kKeyboardPlayerValues{"1", "2", "3", "4"};
-// Settings > Developer Settings > Native shaders (RB4.exe's rb4/native_materials.cpp): the materials drawn with
-// shaders compiled from the game's own material sources instead of translated: the highway's, every material's, or
-// none.
-inline constexpr std::array<const char*, 3> kNativeMaterialsValues{"track", "all", "off"};
-inline constexpr std::array<Choice, 16> kChoices{{
+// Settings > Graphics > Renderer (RB4.exe's rb4/renderer and rb4/native_materials.cpp): RB4.exe's own renderer with its
+// own shaders, or the PS4's GPU emulated with its shaders translated. Older launchers wrote "emulated" when it was only
+// the default, so that value is not listed: it reads as native.
+inline constexpr std::array<const char*, 2> kRendererValues{"native", "ps4_gpu"};
+// Settings > Graphics > Quality (RB4.exe's LauncherPicture), which only the native renderer has.
+inline constexpr std::array<const char*, 4> kQualityLevelValues{"game", "low", "medium", "high"};
+inline constexpr std::array<const char*, 5> kShadowValues{"off", "low", "medium", "high", "ultra"};
+inline constexpr std::array<const char*, 2> kOnOffValues{"on", "off"};
+inline constexpr std::array<const char*, 3> kAntialiasingValues{"off", "fxaa", "cmaa"};
+inline constexpr std::array<const char*, 3> kTextureSharpnessValues{"game", "sharper", "sharpest"};
+inline constexpr std::array<const char*, 2> kHdrValues{"off", "on"};
+inline constexpr std::array<const char*, 5> kHdrWhiteValues{"100", "150", "200", "250", "300"};
+inline constexpr std::array<const char*, 6> kHdrPeakValues{"400", "600", "800", "1000", "1500", "2000"};
+inline constexpr std::array<Choice, 27> kChoices{{
     {.cvar = "rb4_player1_instrument", .values = kInstrumentValues, .default_value = "controller", .group = ToggleGroup::kControlsGlyphs, .quoted = true},
     {.cvar = "rb4_player2_instrument", .values = kInstrumentValues, .default_value = "controller", .group = ToggleGroup::kControlsGlyphs, .quoted = true},
     {.cvar = "rb4_player3_instrument", .values = kInstrumentValues, .default_value = "controller", .group = ToggleGroup::kControlsGlyphs, .quoted = true},
@@ -186,7 +195,18 @@ inline constexpr std::array<Choice, 16> kChoices{{
     {.cvar = "rb4_texture_filtering", .values = kTextureFilteringValues, .default_value = "game", .group = ToggleGroup::kUpscaling, .quoted = true},
     {.cvar = "rb4_bot_part", .values = kBotPartValues, .default_value = "all", .group = ToggleGroup::kDeveloper, .quoted = true, .needs = "rb4_bot"},
     {.cvar = "rb4_keyboard_player", .values = kKeyboardPlayerValues, .default_value = "1", .group = ToggleGroup::kControlsGlyphs, .quoted = true},
-    {.cvar = "rb4_native_materials", .values = kNativeMaterialsValues, .default_value = "off", .group = ToggleGroup::kDeveloper, .quoted = true},
+    {.cvar = "rb4_renderer", .values = kRendererValues, .default_value = "native", .group = ToggleGroup::kRenderer, .quoted = true},
+    {.cvar = "rb4_quality_level", .values = kQualityLevelValues, .default_value = "game", .group = ToggleGroup::kQuality, .quoted = true, .shown_row = "rb4_renderer", .shown_values = "native"},
+    {.cvar = "rb4_shadows", .values = kShadowValues, .default_value = "high", .group = ToggleGroup::kQuality, .quoted = true, .shown_row = "rb4_renderer", .shown_values = "native"},
+    {.cvar = "rb4_ambient_occlusion", .values = kOnOffValues, .default_value = "on", .group = ToggleGroup::kQuality, .quoted = true, .shown_row = "rb4_renderer", .shown_values = "native"},
+    {.cvar = "rb4_volumetric_fog", .values = kOnOffValues, .default_value = "on", .group = ToggleGroup::kQuality, .quoted = true, .shown_row = "rb4_renderer", .shown_values = "native"},
+    {.cvar = "rb4_bloom", .values = kOnOffValues, .default_value = "on", .group = ToggleGroup::kQuality, .quoted = true, .shown_row = "rb4_renderer", .shown_values = "native"},
+    {.cvar = "rb4_depth_of_field", .values = kOnOffValues, .default_value = "on", .group = ToggleGroup::kQuality, .quoted = true, .shown_row = "rb4_renderer", .shown_values = "native"},
+    {.cvar = "rb4_antialiasing", .values = kAntialiasingValues, .default_value = "cmaa", .group = ToggleGroup::kQuality, .quoted = true, .shown_row = "rb4_renderer", .shown_values = "native"},
+    {.cvar = "rb4_texture_sharpness", .values = kTextureSharpnessValues, .default_value = "game", .group = ToggleGroup::kQuality, .quoted = true, .shown_row = "rb4_renderer", .shown_values = "native"},
+    {.cvar = "rb4_hdr", .values = kHdrValues, .default_value = "off", .group = ToggleGroup::kQuality, .quoted = true, .shown_row = "rb4_renderer", .shown_values = "native"},
+    {.cvar = "rb4_hdr_white", .values = kHdrWhiteValues, .default_value = "200", .group = ToggleGroup::kQuality, .shown_row = "rb4_hdr", .shown_values = "on"},
+    {.cvar = "rb4_hdr_peak", .values = kHdrPeakValues, .default_value = "1000", .group = ToggleGroup::kQuality, .shown_row = "rb4_hdr", .shown_values = "on"},
 }};
 inline constexpr bool kHighwayPreview = false;
 inline constexpr HighwayGallery kHighwayGallery{};

@@ -1,0 +1,4122 @@
+From 7127b9b4563805e16278bf924346048c413fed88 Mon Sep 17 00:00:00 2001
+From: RB4Recomp <rb4@local>
+Date: Tue, 22 Dec 2026 05:03:15 -0500
+Subject: [PATCH 144/146] rb4: our own renderer behind the game's rendering
+ interface (rb4_renderer = "native"): draws, dispatches, textures and buffers
+ in Vulkan, without PS4 command buffers or translated shaders
+
+---
+ CMakeLists.txt                                |    7 +
+ src/core/devtools/widget/shader_list.cpp      |    6 +-
+ src/core/memory.cpp                           |   68 +-
+ src/rb4/launcher_mode.cpp                     |   10 +-
+ src/rb4/native_materials.cpp                  |   60 +-
+ src/rb4/native_materials.h                    |    5 +
+ src/rb4/native_materials_source.cpp           |    2 +-
+ src/rb4/renderer/backend.cpp                  | 1082 ++++++++++
+ src/rb4/renderer/gpu.cpp                      | 1921 +++++++++++++++++
+ src/rb4/renderer/gpu.h                        |  150 ++
+ src/rb4/renderer/install.h                    |   18 +
+ src/rb4/renderer/programs.cpp                 |  128 ++
+ src/rb4/renderer/programs.h                   |   45 +
+ src/rb4/renderer/renderer.h                   |   49 +
+ src/rb4native/host/runtime.cpp                |    2 +
+ src/video_core/amdgpu/liverpool.cpp           |    6 +-
+ .../renderer_vulkan/vk_instance.cpp           |    3 +
+ .../vk_pipeline_serialization.cpp             |    4 +-
+ .../renderer_vulkan/vk_presenter.cpp          |   79 +-
+ src/video_core/renderer_vulkan/vk_presenter.h |   18 +-
+ 20 files changed, 3592 insertions(+), 71 deletions(-)
+ create mode 100644 src/rb4/renderer/backend.cpp
+ create mode 100644 src/rb4/renderer/gpu.cpp
+ create mode 100644 src/rb4/renderer/gpu.h
+ create mode 100644 src/rb4/renderer/install.h
+ create mode 100644 src/rb4/renderer/programs.cpp
+ create mode 100644 src/rb4/renderer/programs.h
+ create mode 100644 src/rb4/renderer/renderer.h
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 54b8e39c..a8767c7d 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -1187,6 +1187,9 @@ set(SHADPS4_OBJECT_SOURCES
+     src/rb4/game_image_build.cpp
+     src/rb4/game_image_build.h
+     src/rb4/backend_trace.cpp
++    src/rb4/renderer/backend.cpp
++    src/rb4/renderer/gpu.cpp
++    src/rb4/renderer/programs.cpp
+     src/rb4/gfx_stats.cpp
+     src/rb4/trophy_list.cpp
+     src/rb4/controller_remap.cpp
+@@ -1197,6 +1200,10 @@ set(SHADPS4_OBJECT_SOURCES
+     src/rb4/native_materials_source.h
+     src/rb4/trophy_list.h
+     src/rb4/backend_trace.h
++    src/rb4/renderer/gpu.h
++    src/rb4/renderer/install.h
++    src/rb4/renderer/programs.h
++    src/rb4/renderer/renderer.h
+     src/rb4/gfx_stats.h
+     src/rb4/game_install.cpp
+     src/rb4/game_install.h
+diff --git a/src/core/devtools/widget/shader_list.cpp b/src/core/devtools/widget/shader_list.cpp
+index ae6a83f1..ed60f4ec 100644
+--- a/src/core/devtools/widget/shader_list.cpp
++++ b/src/core/devtools/widget/shader_list.cpp
+@@ -58,7 +58,11 @@ void ShaderList::Selection::ReloadShader(DebugStateType::ShaderDump& value) {
+     if (spv.empty()) {
+         return;
+     }
+-    auto& cache = presenter->GetRasterizer().GetPipelineCache();
++    auto* const rasterizer = presenter->GetRasterizer();
++    if (!rasterizer) {
++        return;
++    }
++    auto& cache = rasterizer->GetPipelineCache();
+     if (const auto m = cache.ReplaceShader(value.module, spv); m) {
+         value.module = *m;
+     }
+diff --git a/src/core/memory.cpp b/src/core/memory.cpp
+index 26b03afe..339b4734 100644
+--- a/src/core/memory.cpp
++++ b/src/core/memory.cpp
+@@ -145,7 +145,9 @@ u64 MemoryManager::ClampRangeSize(VAddr virtual_addr, u64 size) {
+ void MemoryManager::SetPrtArea(u32 id, VAddr address, u64 size) {
+     PrtArea& area = prt_areas[id];
+     if (area.mapped) {
+-        rasterizer->UnmapMemory(area.start, area.end - area.start);
++        if (rasterizer) {
++            rasterizer->UnmapMemory(area.start, area.end - area.start);
++        }
+     }
+ 
+     area.start = address;
+@@ -154,7 +156,9 @@ void MemoryManager::SetPrtArea(u32 id, VAddr address, u64 size) {
+ 
+     // Pretend the entire PRT area is mapped to avoid GPU tracking errors.
+     // The caches will use CopySparseMemory to fetch data which avoids unmapped areas.
+-    rasterizer->MapMemory(address, size);
++    if (rasterizer) {
++        rasterizer->MapMemory(address, size);
++    }
+ }
+ 
+ void MemoryManager::CopySparseMemory(VAddr virtual_addr, u8* dest, u64 size) {
+@@ -361,7 +365,9 @@ s32 MemoryManager::Free(PAddr phys_addr, u64 size, bool is_checked) {
+     // Early unmap from GPU to avoid deadlocking.
+     for (auto& [addr, unmap_size] : remove_list) {
+         if (IsValidGpuMapping(addr, unmap_size)) {
+-            rasterizer->UnmapMemory(addr, unmap_size);
++            if (rasterizer) {
++                rasterizer->UnmapMemory(addr, unmap_size);
++            }
+         }
+     }
+ 
+@@ -462,7 +468,9 @@ s32 MemoryManager::PoolCommit(VAddr virtual_addr, u64 size, MemoryProt prot, s32
+ 
+         // Perform an address space mapping for each physical area
+         void* out_addr = impl.Map(current_addr, size_to_map, new_dmem_area.base);
+-        rasterizer->RegisterMemory(current_addr, size_to_map);
++        if (rasterizer) {
++            rasterizer->RegisterMemory(current_addr, size_to_map);
++        }
+ 
+         // Tracy memory tracking breaks from merging memory areas. Disabled for now.
+         // TRACK_ALLOC(out_addr, size_to_map, "VMEM");
+@@ -479,7 +487,9 @@ s32 MemoryManager::PoolCommit(VAddr virtual_addr, u64 size, MemoryProt prot, s32
+ 
+     lk2.unlock();
+     if (IsValidGpuMapping(mapped_addr, size)) {
+-        rasterizer->MapMemory(mapped_addr, size);
++        if (rasterizer) {
++            rasterizer->MapMemory(mapped_addr, size);
++        }
+     }
+ 
+     return ORBIS_OK;
+@@ -597,7 +607,9 @@ s32 MemoryManager::MapMemory(void** out_addr, VAddr virtual_addr, u64 size, Memo
+ 
+     // Perform early GPU unmap to avoid potential deadlocks
+     if (IsValidGpuMapping(virtual_addr, size)) {
+-        rasterizer->UnmapMemory(virtual_addr, size);
++        if (rasterizer) {
++            rasterizer->UnmapMemory(virtual_addr, size);
++        }
+     }
+ 
+     // Acquire writer lock.
+@@ -637,7 +649,9 @@ s32 MemoryManager::MapMemory(void** out_addr, VAddr virtual_addr, u64 size, Memo
+ 
+             // Perform an address space mapping for each physical area
+             void* out_addr = impl.Map(current_addr, size_to_map, new_fmem_area.base, is_exec);
+-            rasterizer->RegisterMemory(current_addr, size_to_map);
++            if (rasterizer) {
++                rasterizer->RegisterMemory(current_addr, size_to_map);
++            }
+ 
+             // Tracy memory tracking breaks from merging memory areas. Disabled for now.
+             // TRACK_ALLOC(out_addr, size_to_map, "VMEM");
+@@ -695,7 +709,9 @@ s32 MemoryManager::MapMemory(void** out_addr, VAddr virtual_addr, u64 size, Memo
+         // Flexible address space mappings were performed while finding direct memory areas.
+         if (type != VMAType::Flexible) {
+             impl.Map(mapped_addr, size, phys_addr, is_exec);
+-            rasterizer->RegisterMemory(mapped_addr, size);
++            if (rasterizer) {
++                rasterizer->RegisterMemory(mapped_addr, size);
++            }
+             // Tracy memory tracking breaks from merging memory areas. Disabled for now.
+             // TRACK_ALLOC(mapped_addr, size, "VMEM");
+         }
+@@ -704,7 +720,9 @@ s32 MemoryManager::MapMemory(void** out_addr, VAddr virtual_addr, u64 size, Memo
+ 
+         // If this is not a reservation, then map to GPU and address space
+         if (IsValidGpuMapping(mapped_addr, size)) {
+-            rasterizer->MapMemory(mapped_addr, size);
++            if (rasterizer) {
++                rasterizer->MapMemory(mapped_addr, size);
++            }
+         }
+     }
+ 
+@@ -786,7 +804,9 @@ s32 MemoryManager::MapFile(void** out_addr, VAddr virtual_addr, u64 size, Memory
+ 
+     // Perform early GPU unmap to avoid potential deadlocks
+     if (IsValidGpuMapping(virtual_addr, size)) {
+-        rasterizer->UnmapMemory(virtual_addr, size);
++        if (rasterizer) {
++            rasterizer->UnmapMemory(virtual_addr, size);
++        }
+     }
+ 
+     // Aquire writer lock
+@@ -830,7 +850,9 @@ s32 MemoryManager::MapFile(void** out_addr, VAddr virtual_addr, u64 size, Memory
+                       map_ctx);
+     if (prot != Core::MemoryProt::CpuRead) {
+         // read-only mappings cannot be registered with userfaultfd in writeprotect mode
+-        rasterizer->RegisterMemory(mapped_addr, size);
++        if (rasterizer) {
++            rasterizer->RegisterMemory(mapped_addr, size);
++        }
+     }
+ 
+     *out_addr = std::bit_cast<void*>(mapped_addr);
+@@ -854,7 +876,9 @@ s32 MemoryManager::PoolDecommit(VAddr virtual_addr, u64 size) {
+ 
+     // Perform early GPU unmap to avoid potential deadlocks
+     if (IsValidGpuMapping(virtual_addr, size)) {
+-        rasterizer->UnmapMemory(virtual_addr, size);
++        if (rasterizer) {
++            rasterizer->UnmapMemory(virtual_addr, size);
++        }
+     }
+ 
+     // Aquire writer mutex
+@@ -915,7 +939,9 @@ s32 MemoryManager::PoolDecommit(VAddr virtual_addr, u64 size) {
+     // Unmap from address space
+     u64 size_to_unmap = size;
+     VAddr unmapped_addr = impl.Unmap(virtual_addr, &size_to_unmap);
+-    rasterizer->RegisterMemory(unmapped_addr, size_to_unmap);
++    if (rasterizer) {
++        rasterizer->RegisterMemory(unmapped_addr, size_to_unmap);
++    }
+ 
+     // Tracy memory tracking breaks from merging memory areas. Disabled for now.
+     // TRACK_FREE(virtual_addr, "VMEM");
+@@ -940,7 +966,9 @@ s32 MemoryManager::UnmapMemory(VAddr virtual_addr, u64 size) {
+ 
+     // If the requested range has GPU access, unmap from GPU.
+     if (IsValidGpuMapping(virtual_addr, size)) {
+-        rasterizer->UnmapMemory(virtual_addr, size);
++        if (rasterizer) {
++            rasterizer->UnmapMemory(virtual_addr, size);
++        }
+     }
+ 
+     // Acquire writer lock.
+@@ -1012,7 +1040,9 @@ u64 MemoryManager::UnmapBytesFromEntry(VAddr virtual_addr, VirtualMemoryArea vma
+         // Unmap the memory region.
+         u64 size_to_unmap = size_in_vma;
+         VAddr unmapped_addr = impl.Unmap(virtual_addr, &size_to_unmap);
+-        rasterizer->RegisterMemory(unmapped_addr, size_to_unmap);
++        if (rasterizer) {
++            rasterizer->RegisterMemory(unmapped_addr, size_to_unmap);
++        }
+ 
+         // Tracy memory tracking breaks from merging memory areas. Disabled for now.
+         // TRACK_FREE(virtual_addr, "VMEM");
+@@ -1478,9 +1508,13 @@ void MemoryManager::AdoptPrebuiltAreas(std::span<const Rb4::GameImage::Area> are
+     }
+     for (const auto& area : areas) {
+         if (rasterizer && static_cast<MemoryProt>(area.prot) != MemoryProt::NoAccess) {
+-            rasterizer->RegisterMemory(area.base, area.size);
++            if (rasterizer) {
++                rasterizer->RegisterMemory(area.base, area.size);
++            }
+             if (IsValidGpuMapping(area.base, area.size)) {
+-                rasterizer->MapMemory(area.base, area.size);
++                if (rasterizer) {
++                    rasterizer->MapMemory(area.base, area.size);
++                }
+             }
+         }
+     }
+diff --git a/src/rb4/launcher_mode.cpp b/src/rb4/launcher_mode.cpp
+index 9eb4e9cf..b9e355d6 100644
+--- a/src/rb4/launcher_mode.cpp
++++ b/src/rb4/launcher_mode.cpp
+@@ -3,6 +3,7 @@
+ 
+ #include "rb4/launcher_mode.h"
+ #include "rb4/native_materials.h"
++#include "rb4/renderer/install.h"
+ #include "rb4/controller_remap.h"
+ 
+ #include <algorithm>
+@@ -519,8 +520,15 @@ void ApplyLauncherOptions() {
+     // highway's, the default), "all" or "off".
+     {
+         const auto* value = get("rb4_native_materials");
+-        const std::string choice =
++        std::string choice =
+             value && (*value == "all" || *value == "off") ? *value : std::string{"track"};
++        // rb4_renderer = "native": the game draws through our own renderer (rb4/renderer), whose
++        // programs are the native ones, all of them.
++        const auto* renderer = get("rb4_renderer");
++        if (renderer && *renderer == "native") {
++            choice = "all";
++            Renderer::Enable(true);
++        }
+         NativeMaterials::UseGameArchives(ExecutableFolder(), choice);
+     }
+     // Compiled shaders are kept between runs (user\cache\CUSA02084), so a shader stalls the
+diff --git a/src/rb4/native_materials.cpp b/src/rb4/native_materials.cpp
+index dc16ec02..58f848b7 100644
+--- a/src/rb4/native_materials.cpp
++++ b/src/rb4/native_materials.cpp
+@@ -306,6 +306,32 @@ std::optional<u32> FlatIndex(const Program& p, const Shader::Info& info, char ki
+     return std::nullopt;
+ }
+ 
++// The program's SPIR-V for `clip`, compiled when it is not yet. False when it does not compile.
++bool CompileVariant(Program& p, u64 hash, u32 clip) {
++    if (p.source) {
++        std::scoped_lock lock{g_compile_mutex};
++        auto& compiled = p.spv[clip];
++        if (compiled.empty()) {
++            std::string error;
++            const auto start_time = std::chrono::steady_clock::now();
++            const auto cache = Common::FS::GetUserPath(Common::FS::PathType::CacheDir) /
++                               "native_materials" /
++                               fmt::format("{:016x}_{}.spv", hash, clip);
++            auto spv = CompileProgram(*p.source, g_game_folder / "native_shaders", clip, error,
++                                      cache);
++            g_compile_ms += std::chrono::duration<double, std::milli>(
++                                std::chrono::steady_clock::now() - start_time)
++                                .count();
++            if (!spv) {
++                Note(hash, p, "kept: it does not compile: {}", error.substr(0, error.find('\n')));
++                return false;
++            }
++            compiled = std::move(*spv);
++        }
++    }
++    return true;
++}
++
+ template <typename T>
+ bool ReadFrom(const T& fetch, u32 flat) {
+     return fetch.summary == T::Summary::SingleLoad && fetch.offsets[0] == flat;
+@@ -360,26 +386,8 @@ std::optional<std::vector<u32>> Build(const Shader::StageSpecialization& spec,
+         }
+         clip = vs.outputs[0] == none ? 0 : clip_emulation ? 2 : 1;
+     }
+-    if (p.source) {
+-        std::scoped_lock lock{g_compile_mutex};
+-        auto& compiled = p.spv[clip];
+-        if (compiled.empty()) {
+-            std::string error;
+-            const auto start_time = std::chrono::steady_clock::now();
+-            const auto cache = Common::FS::GetUserPath(Common::FS::PathType::CacheDir) /
+-                               "native_materials" /
+-                               fmt::format("{:016x}_{}.spv", hash, clip);
+-            auto spv = CompileProgram(*p.source, g_game_folder / "native_shaders", clip, error,
+-                                      cache);
+-            g_compile_ms += std::chrono::duration<double, std::milli>(
+-                                std::chrono::steady_clock::now() - start_time)
+-                                .count();
+-            if (!spv) {
+-                Note(hash, p, "kept: it does not compile: {}", error.substr(0, error.find('\n')));
+-                return std::nullopt;
+-            }
+-            compiled = std::move(*spv);
+-        }
++    if (!CompileVariant(p, hash, clip)) {
++        return std::nullopt;
+     }
+     if (p.spv[clip].empty()) {
+         Note(hash, p, "kept: no variant for the draw's clip distances");
+@@ -747,4 +755,16 @@ std::optional<std::vector<u32>> Build(const Shader::StageSpecialization& spec,
+     return spv;
+ }
+ 
++std::optional<std::vector<u32>> Compile(u64 pgm_hash, bool clip_distances) {
++    Program* p = Find(pgm_hash);
++    const u32 clip = clip_distances ? 1 : 0;
++    if (!p || !CompileVariant(*p, pgm_hash, clip) || p->spv[clip].empty()) {
++        return std::nullopt;
++    }
++    std::vector<u32> spv = p->spv[clip];
++    FoldZeros(spv);
++    EliminateDeadCode(spv);
++    return spv;
++}
++
+ } // namespace Rb4::NativeMaterials
+diff --git a/src/rb4/native_materials.h b/src/rb4/native_materials.h
+index defc81b9..8d677e42 100644
+--- a/src/rb4/native_materials.h
++++ b/src/rb4/native_materials.h
+@@ -47,4 +47,9 @@ bool Has(u64 pgm_hash);
+ std::optional<std::vector<u32>> Build(const Shader::StageSpecialization& spec,
+                                       bool clip_emulation);
+ 
++// The native program for the PS4 program `pgm_hash`, as our headers number its resources
++// (native_materials_source.h), or nothing. `clip_distances`: a vertex program gives its own. For the
++// native renderer (rb4/renderer).
++std::optional<std::vector<u32>> Compile(u64 pgm_hash, bool clip_distances);
++
+ } // namespace Rb4::NativeMaterials
+diff --git a/src/rb4/native_materials_source.cpp b/src/rb4/native_materials_source.cpp
+index f8a9984e..ffefb89a 100644
+--- a/src/rb4/native_materials_source.cpp
++++ b/src/rb4/native_materials_source.cpp
+@@ -1190,7 +1190,7 @@ u64 HeadersKey(const fs::path& headers) {
+         std::vector<fs::path> files;
+         std::error_code ec;
+         for (const auto& entry : fs::recursive_directory_iterator{headers / "include", ec}) {
+-            if (entry.is_regular_file(ec)) {
++            if (entry.is_regular_file(ec) && entry.path().extension() == ".hlsl") {
+                 files.push_back(entry.path());
+             }
+         }
+diff --git a/src/rb4/renderer/backend.cpp b/src/rb4/renderer/backend.cpp
+new file mode 100644
+index 00000000..72194c84
+--- /dev/null
++++ b/src/rb4/renderer/backend.cpp
+@@ -0,0 +1,1082 @@
++// SPDX-FileCopyrightText: Copyright 2026 shadPS4 Emulator Project
++// SPDX-License-Identifier: GPL-2.0-or-later
++
++// The engine's side of the renderer: the PS4 backend's functions in the game (update 2.21),
++// replaced by ours. What each does is described in NativeRenderer/notes/render_backend.md; the
++// addresses and the objects' layouts are rb4-decomp's. The functions that make or free an object
++// still run: they are the engine's bookkeeping, and only ours reach the GPU.
++
++#include <chrono>
++#include <cmath>
++#include <bit>
++#include <algorithm>
++#include <condition_variable>
++#include <cstring>
++#include <mutex>
++#include <unordered_map>
++#include <unordered_set>
++#include <fmt/format.h>
++#include "common/logging/log.h"
++#include "common/types.h"
++#include "rb4/hooks.h"
++#include "rb4/renderer/gpu.h"
++#include "rb4/renderer/install.h"
++#ifdef _WIN32
++#include <windows.h>
++#else
++#include <sys/mman.h>
++#endif
++#ifndef RB4_RENDERER_TEST
++#include "core/platform.h"
++#endif
++
++namespace Rb4::Renderer {
++
++namespace {
++
++bool g_enabled = false;
++u64 g_frames_begun = 1;
++uintptr_t g_base = 0;
++
++template <typename T = u64>
++T& At(const void* object, size_t offset) {
++    return *reinterpret_cast<T*>(reinterpret_cast<uintptr_t>(object) + offset);
++}
++
++// --- The engine's objects ---
++
++// PS4Device, by the pointer the game keeps to it, and its window's current back buffer.
++constexpr u64 kDevicePointer = 0x1adef38;
++u32 ActiveBackBuffer() {
++    const void* device = At<void*>(reinterpret_cast<void*>(g_base), kDevicePointer);
++    const void* window = device ? At<void*>(device, 112) : nullptr;
++    return window ? u32(At<u64>(window, 32) & 1) : 0;
++}
++
++// RndPixelData: one mip's pixels, without padding, and the next mip.
++struct PixelData {
++    void* vtable;
++    s32 width, height, depth, format;
++    void* buffer;
++    u64 buffer_size;
++    PixelData* mip;
++    u8 rest[80 - 48];
++};
++static_assert(sizeof(PixelData) == 80);
++
++// RndTextureBase and what its classes add.
++enum class Kind { Texture1D, Texture2D, Texture3D, Cube, Array1D, Array2D, ArrayCube };
++constexpr u32 kFormatDynamic = 0x1, kFormatTarget = 0x2, kFormatWritable = 0x10;
++constexpr s32 kUsageDepth = 2;
++struct TextureObject {
++    const void* object;
++    s32 Usage() const { return At<s32>(object, 64); }
++    u32 Wrap() const { return At<u32>(object, 96); }
++    u32 Filter() const { return At<u32>(object, 100); }
++    u32 Flags() const { return At<u32>(object, 104); }
++    u32 Width() const { return At<u32>(object, 112); }
++    u32 Height() const { return At<u32>(object, 116); }
++    u32 Depth() const { return At<u32>(object, 120); }
++    const char* Name() const { return At<const char*>(object, 152); }
++    PixelData* Data() const { return &At<PixelData>(object, 312); }
++    // PS4Texture2D's.
++    u32 ActiveStorage() const { return u32(At<u64>(object, 456) & 1); }
++    void* const* Storage() const { return At<void* const*>(object, 464); }
++    bool IsTarget() const { return At<void*>(object, 488) != nullptr; }
++    bool IsBackBuffer() const { return At<void*>(object, 512) != nullptr; }
++};
++
++vk::Format FormatOf(s32 format) {
++    using F = vk::Format;
++    switch (format) {
++    case 0: return F::eR8Unorm;
++    case 1: return F::eR8G8Unorm;
++    case 6: return F::eR8G8B8A8Unorm;
++    case 7: return F::eR8G8B8A8Srgb;
++    case 10: return F::eR8G8B8A8Uint;
++    case 11: case 13: return F::eB8G8R8A8Unorm;
++    case 12: case 14: return F::eB8G8R8A8Srgb;
++    case 15: return F::eR16Unorm;
++    case 16: return F::eR16Sfloat;
++    case 17: return F::eR16G16Unorm;
++    case 18: return F::eR16G16Sfloat;
++    case 20: return F::eR16G16B16A16Unorm;
++    case 21: return F::eR16G16B16A16Sfloat;
++    case 22: return F::eR32Sfloat;
++    case 23: return F::eR32G32Sfloat;
++    case 24: return F::eR32G32B32A32Sfloat;
++    case 25: return F::eA2B10G10R10UnormPack32;
++    case 26: return F::eB10G11R11UfloatPack32;
++    case 27: case 29: return F::eBc1RgbaUnormBlock;
++    case 28: case 30: return F::eBc1RgbaSrgbBlock;
++    case 31: return F::eBc2UnormBlock;
++    case 32: return F::eBc2SrgbBlock;
++    case 33: return F::eBc3UnormBlock;
++    case 34: return F::eBc3SrgbBlock;
++    case 35: return F::eBc4UnormBlock;
++    case 36: return F::eBc4SnormBlock;
++    case 37: return F::eBc5UnormBlock;
++    case 38: return F::eBc5SnormBlock;
++    case 39: return F::eBc6HUfloatBlock;
++    case 40: return F::eBc6HSfloatBlock;
++    case 41: case 43: return F::eBc7UnormBlock;
++    case 42: case 44: return F::eBc7SrgbBlock;
++    case 53: return F::eD16Unorm;
++    case 54: case 56: return F::eD32SfloatS8Uint; // not every GPU has 16-bit depth with stencil
++    default: return F::eUndefined;
++    }
++}
++
++struct Texture {
++    Gpu::ImageRef banks[2]; // the second: a dynamic texture's or the window's other buffer
++    const void* memory = nullptr; // what a picture drawn or written to is known by
++};
++struct Mesh {
++    Gpu::BufferRef vertices, indices;
++    u64 vertex_count = 0, index_count = 0;
++    bool wide_indices = false;
++    bool stale_vertices = true, stale_indices = true;
++};
++struct Storage {
++    Gpu::BufferRef banks[2];
++};
++std::mutex g_objects_mutex;
++std::unordered_map<const void*, Texture> g_textures;
++std::unordered_map<const void*, Mesh> g_meshes;
++std::unordered_map<const void*, Storage> g_storages;
++
++// The window's back buffers, as the presenter finds them.
++struct Shown {
++    Picture picture;
++    bool waiting = false; // drawn, and not yet taken by the presenter
++};
++std::mutex g_shown_mutex;
++std::condition_variable g_shown_changed;
++std::unordered_map<VAddr, Shown> g_shown;
++
++template <typename... Args>
++void NoteOnce(const void* key, fmt::format_string<Args...> format, Args&&... args) {
++    static std::mutex mutex;
++    static std::unordered_set<const void*> noted;
++    std::scoped_lock lock{mutex};
++    if (noted.insert(key).second) {
++        LOG_WARNING(Render_Vulkan, "rb4 renderer: {}",
++                    fmt::format(format, std::forward<Args>(args)...));
++    }
++}
++
++// --- Textures ---
++
++void AddPixels(std::vector<Gpu::Pixels>& pixels, const PixelData* data, u32 layer, u32 mips,
++               vk::Format format, const char* name) {
++    for (u32 mip = 0; mip < mips && data; ++mip, data = data->mip) {
++        if (!data->buffer) {
++            continue;
++        }
++        const size_t needed = Gpu::MipBytes(format, u32(data->width), u32(data->height),
++                                            u32(std::max(data->depth, 1)), 0);
++        if (data->buffer_size < needed) {
++            NoteOnce(data->buffer, "{}: mip {} has {} bytes of {}", name, mip, data->buffer_size,
++                     needed);
++            continue;
++        }
++        pixels.push_back({data->buffer, layer, mip});
++    }
++}
++
++void MakeTexture(const void* object, Kind kind) {
++    const TextureObject t{object};
++    // Each layer's pixels: arrays keep them in a vector, cubes six in a row.
++    std::vector<const PixelData*> layers;
++    const u32 faces = kind == Kind::Cube || kind == Kind::ArrayCube ? 6 : 1;
++    if (kind == Kind::Array1D || kind == Kind::Array2D || kind == Kind::ArrayCube) {
++        const auto* begin = At<const PixelData*>(object, 312);
++        const auto* end = At<const PixelData*>(object, 320);
++        for (auto* p = begin; p != end; ++p) {
++            layers.push_back(p);
++        }
++    } else {
++        for (u32 face = 0; face < faces; ++face) {
++            layers.push_back(t.Data() + face);
++        }
++    }
++    const char* name = t.Name() ? t.Name() : "";
++    if (layers.empty()) {
++        return;
++    }
++    Gpu::ImageDesc desc{.name = name};
++    desc.format = FormatOf(layers[0]->format);
++    if (desc.format == vk::Format::eUndefined) {
++        NoteOnce(object, "{} has data format {}, which is not supported", name, layers[0]->format);
++        return;
++    }
++    // Our programs read one-dimensional textures (the engine's curves and tables) as 2D, one row high.
++    const bool row = kind == Kind::Texture1D || kind == Kind::Array1D;
++    desc.type = kind == Kind::Texture3D ? vk::ImageType::e3D : vk::ImageType::e2D;
++    desc.width = std::max(t.Width(), 1u);
++    desc.height = row ? 1 : std::max(t.Height(), 1u);
++    desc.depth = kind == Kind::Texture3D ? std::max(t.Depth(), 1u) : 1;
++    desc.layers = u32(layers.size());
++    desc.cube = faces == 6;
++    desc.writable = t.Flags() & kFormatWritable;
++    // (What one object writes, another may draw to: below.)
++    desc.target = t.Usage() == kUsageDepth || (t.Flags() & kFormatTarget) ||
++                  (desc.writable && kind == Kind::Texture2D);
++    desc.opaque = layers[0]->format == 13;
++    desc.mips = 0;
++    for (auto* data = layers[0]; data; data = data->mip) {
++        ++desc.mips;
++    }
++    desc.mips = std::min(desc.mips, u32(std::bit_width(std::max({desc.width, desc.height,
++                                                                 desc.depth}))));
++    // Two objects over one memory are one picture: the engine makes one to write from compute
++    // programs and one to draw to.
++    const void* memory =
++        kind == Kind::Texture2D && desc.target && t.Storage() ? t.Storage()[0] : nullptr;
++    if (memory) {
++        std::scoped_lock lock{g_objects_mutex};
++        for (const auto& [other, texture] : g_textures) {
++            if (other == object || texture.memory != memory) {
++                continue;
++            }
++            const Texture shared = texture;
++            if (Gpu::SameShape(shared.banks[0], desc)) {
++                g_textures[object] = shared;
++                return;
++            }
++            NoteOnce(object, "{} shares its memory with a texture of another shape", name);
++        }
++    }
++    std::vector<Gpu::Pixels> pixels;
++    if (!Gpu::IsDepth(desc.format)) {
++        for (u32 layer = 0; layer < layers.size(); ++layer) {
++            AddPixels(pixels, layers[layer], layer, desc.mips, desc.format, name);
++        }
++    }
++    Texture texture{.memory = memory};
++    texture.banks[0] = Gpu::CreateImage(desc, pixels);
++    if (kind == Kind::Texture2D && (t.Flags() & kFormatDynamic)) {
++        texture.banks[1] = Gpu::CreateImage(desc, pixels);
++    }
++    std::scoped_lock lock{g_objects_mutex};
++    g_textures[object] = std::move(texture);
++}
++
++// The window's back buffer is made without a call we replace: found when it is first used. The
++// memory the game gives it is never drawn to; its addresses name its pictures to the presenter.
++Texture MakeBackBuffer(const void* object) {
++    const TextureObject t{object};
++    Texture texture;
++    for (u32 i = 0; i < 2; ++i) {
++        texture.banks[i] = Gpu::CreateImage({.name = "BackBuffer",
++                                             .format = vk::Format::eB8G8R8A8Srgb,
++                                             .width = t.Width(),
++                                             .height = t.Height(),
++                                             .target = true},
++                                            {});
++        std::scoped_lock lock{g_shown_mutex};
++        g_shown[reinterpret_cast<VAddr>(t.Storage()[i])] = {Gpu::PictureOf(texture.banks[i])};
++    }
++    LOG_INFO(Render_Vulkan, "rb4 renderer: the window's pictures are {}x{}", t.Width(), t.Height());
++    return texture;
++}
++
++Gpu::ImageRef ImageOf(const void* object, bool stencil = false) {
++    const TextureObject t{object};
++    std::scoped_lock lock{g_objects_mutex};
++    auto it = g_textures.find(object);
++    if (it == g_textures.end()) {
++        const uintptr_t vtable = At<uintptr_t>(object, 0) - g_base;
++        if (vtable != 0x195ec80 || !t.IsBackBuffer()) {
++            NoteOnce(object, "a texture was never given its pixels ({})", t.Name() ? t.Name() : "");
++            return nullptr;
++        }
++        it = g_textures.emplace(object, MakeBackBuffer(object)).first;
++    }
++    const Texture& texture = it->second;
++    if (!texture.banks[1] || stencil) {
++        return texture.banks[0];
++    }
++    return texture.banks[t.IsTarget() ? ActiveBackBuffer() : t.ActiveStorage()];
++}
++
++template <u64 Address>
++struct Original {
++    static inline void* function = nullptr;
++};
++template <u64 Address, typename Function>
++Function OriginalOf() {
++    return reinterpret_cast<Function>(Original<Address>::function);
++}
++
++template <u64 Address>
++void PS4_SYSV_ABI TextureDestructor(void* object) {
++    {
++        std::unique_lock lock{g_objects_mutex};
++        const auto node = g_textures.extract(object);
++        lock.unlock();
++    }
++    OriginalOf<Address, void(PS4_SYSV_ABI*)(void*)>()(object);
++}
++template <u64 Address, Kind kind>
++void PS4_SYSV_ABI TextureSyncStatic(void* object, const void* reuse) {
++    OriginalOf<Address, void(PS4_SYSV_ABI*)(void*, const void*)>()(object, reuse);
++    MakeTexture(object, kind);
++}
++void PS4_SYSV_ABI TextureSyncDynamic(void* object, void* context) {
++    OriginalOf<0x8d6d10, void(PS4_SYSV_ABI*)(void*, void*)>()(object, context);
++    const TextureObject t{object};
++    const auto image = ImageOf(object);
++    if (!image) {
++        return;
++    }
++    u32 mips = 0;
++    for (auto* data = t.Data(); data; data = data->mip) {
++        ++mips;
++    }
++    std::vector<Gpu::Pixels> pixels;
++    AddPixels(pixels, t.Data(), 0, mips, FormatOf(t.Data()->format), t.Name() ? t.Name() : "");
++    Gpu::UpdateImage(image, pixels);
++}
++
++constexpr u32 kSelectWritable = 1, kSelectStencil = 4, kSelectNoSampler = 0x10;
++
++template <Gpu::StageIndex stage>
++void PS4_SYSV_ABI SelectTexture(void* object, void*, u64 slot, u32 flags) {
++    if (stage == Gpu::kVertex) {
++        flags &= ~(kSelectWritable | kSelectNoSampler);
++    }
++    const TextureObject t{object};
++    const bool stencil = flags & kSelectStencil;
++    Gpu::Resource resource{.image = ImageOf(object, stencil), .stencil = stencil};
++    if (flags & kSelectWritable) {
++        Gpu::SetWritable(stage, u32(slot), std::move(resource));
++        return;
++    }
++    if (slot < Gpu::kMaxSamplers && !(flags & kSelectNoSampler)) {
++        Gpu::SetSampler(stage, u32(slot), t.Wrap(), t.Filter());
++    }
++    Gpu::SetTexture(stage, u32(slot), std::move(resource));
++}
++
++// --- Buffers ---
++
++// RndComputeBuffer's description (element size, count, initial data, GPU memory at 16 to 40, flags at 52), and
++// PS4ComputeBuffer's active bank.
++template <u64 Address>
++void PS4_SYSV_ABI StorageDestructor(void* object) {
++    {
++        std::unique_lock lock{g_objects_mutex};
++        const auto node = g_storages.extract(object);
++        lock.unlock();
++    }
++    OriginalOf<Address, void(PS4_SYSV_ABI*)(void*)>()(object);
++}
++bool PS4_SYSV_ABI StorageSyncStatic(void* object) {
++    const bool result = OriginalOf<0x8e3350, bool(PS4_SYSV_ABI*)(void*)>()(object);
++    const size_t size = At<u64>(object, 16) * At<u64>(object, 24);
++    const void* memory = At<void*>(object, 40);
++    if (memory) {
++        NoteOnce(object, "a compute buffer of {} bytes is in memory of its own", size);
++    } else {
++        memory = At<void*>(object, 32);
++    }
++    Storage storage;
++    storage.banks[0] = Gpu::CreateBuffer(Gpu::BufferUse::Storage, memory, size);
++    if (At<u32>(object, 52) & 0x10) {
++        storage.banks[1] = Gpu::CreateBuffer(Gpu::BufferUse::Storage, memory, size);
++    }
++    std::scoped_lock lock{g_objects_mutex};
++    g_storages[object] = std::move(storage);
++    return result;
++}
++Gpu::BufferRef StorageOf(const void* object) {
++    std::scoped_lock lock{g_objects_mutex};
++    const auto it = g_storages.find(object);
++    if (it == g_storages.end()) {
++        return nullptr;
++    }
++    const auto& active = it->second.banks[At<u64>(object, 128) & 1];
++    return active ? active : it->second.banks[0];
++}
++void PS4_SYSV_ABI StorageSyncDynamic(void* object, void* context) {
++    OriginalOf<0x8e3510, void(PS4_SYSV_ABI*)(void*, void*)>()(object, context);
++    if (const auto buffer = StorageOf(object)) {
++        Gpu::UpdateBuffer(buffer, At<void*>(object, 64), At<u64>(object, 72));
++    }
++}
++template <Gpu::StageIndex stage>
++void PS4_SYSV_ABI SelectStorage(void* object, void*, u64 slot, u32 flags) {
++    Gpu::Resource resource{.buffer = StorageOf(object)};
++    if (stage != Gpu::kVertex && (flags & kSelectWritable)) {
++        Gpu::SetWritable(stage, u32(slot), std::move(resource));
++    } else {
++        Gpu::SetTexture(stage, u32(slot), std::move(resource));
++    }
++}
++
++// PS4ShaderCBuffer: its contents are copied for the GPU once a frame, and again after a change
++// (which clears the copy's pointer at 80).
++void PS4_SYSV_ABI SelectConstants(void* object, void*) {
++    struct Copy {
++        Gpu::Transient memory;
++        u64 frame = 0;
++    };
++    static std::unordered_map<const void*, Copy> copies;
++    const u32 slot = At<u32>(object, 20), stages = At<u32>(object, 24);
++    const u64 size = At<u64>(object, 96);
++    Copy& copy = copies[object];
++    if (copy.frame != g_frames_begun || At<void*>(object, 80) != copy.memory.data) {
++        copy.memory = Gpu::Allocate(size);
++        copy.frame = g_frames_begun;
++        At<void*>(object, 80) = copy.memory.data;
++        std::memcpy(copy.memory.data, At<void*>(object, 88), size);
++    }
++    const auto set = [&](Gpu::StageIndex stage) {
++        Gpu::SetConstants(stage, slot, copy.memory.buffer, copy.memory.offset, size);
++    };
++    if (stages & 1) {
++        set(Gpu::kVertex);
++    }
++    if (stages & 8) {
++        set(Gpu::kPixel);
++    }
++    if (stages & 0x10) {
++        set(Gpu::kCompute);
++    }
++}
++
++// --- Programs ---
++
++void PS4_SYSV_ABI SelectVertexProgram(void* object, void*) {
++    // The program's registers follow its header's 8 bytes; the seventh says which clip distances it
++    // gives.
++    const void* header = At<void*>(object, 40);
++    const u32 position_outputs = header ? At<u32>(header, 8 + 6 * 4) : 0;
++    Gpu::SetProgram(Gpu::kVertex, Gpu::FindProgram(At<const u32*>(object, 72), Gpu::kVertex,
++                                                   (position_outputs & 0xFF) != 0));
++}
++void PS4_SYSV_ABI SelectPixelProgram(void* object, void*) {
++    Gpu::SetProgram(Gpu::kPixel,
++                    Gpu::FindProgram(At<const u32*>(object, 56), Gpu::kPixel, false));
++}
++void PS4_SYSV_ABI SelectComputeProgram(void* object, void*) {
++    Gpu::SetProgram(Gpu::kCompute,
++                    Gpu::FindProgram(At<const u32*>(object, 56), Gpu::kCompute, false));
++}
++void PS4_SYSV_ABI SelectGeometryProgram(void* object, void*) {
++    NoteOnce(reinterpret_cast<void*>(1), "a geometry program was selected ({:#x})",
++             reinterpret_cast<uintptr_t>(object));
++    Gpu::SetProgram(Gpu::kVertex, nullptr);
++}
++
++// --- Meshes ---
++
++// RndMesh and PS4MeshTyped: faces' count at 64, the frame it was last drawn in at 112, its vertices
++// for the GPU at 416 (two banks, the active one at 432) and their count at 440, its indices' format,
++// memory and count at 452 to 464.
++template <u64 Address>
++void PS4_SYSV_ABI MeshDestructor(void* object) {
++    {
++        std::unique_lock lock{g_objects_mutex};
++        const auto node = g_meshes.extract(object);
++        lock.unlock();
++    }
++    OriginalOf<Address, void(PS4_SYSV_ABI*)(void*)>()(object);
++}
++template <u64 Address>
++void PS4_SYSV_ABI MeshSyncStatic(void* object) {
++    OriginalOf<Address, void(PS4_SYSV_ABI*)(void*)>()(object);
++    std::scoped_lock lock{g_objects_mutex};
++    auto& mesh = g_meshes[object];
++    mesh.stale_vertices = mesh.stale_indices = true;
++}
++template <u64 Address>
++void PS4_SYSV_ABI MeshSyncDynamic(void* object, void* context, u32 flags) {
++    OriginalOf<Address, void(PS4_SYSV_ABI*)(void*, void*, u32)>()(object, context, flags);
++    if (flags & 1) {
++        std::scoped_lock lock{g_objects_mutex};
++        g_meshes[object].stale_vertices = true;
++    }
++}
++
++struct Instances {
++    const u8* data;
++    u64 count;
++};
++struct FaceRange {
++    u64 first, count;
++};
++
++template <u32 vertex_type>
++void PS4_SYSV_ABI DrawMesh(void* object, void*, const Instances* instances,
++                           const FaceRange* range) {
++    Mesh mesh;
++    {
++        std::scoped_lock lock{g_objects_mutex};
++        auto& m = g_meshes[object];
++        if (std::exchange(m.stale_vertices, false)) {
++            m.vertex_count = At<u64>(object, 440);
++            const void* data = At<void*>(object, 416 + 8 * (At<u64>(object, 432) & 1));
++            m.vertices = data ? Gpu::CreateBuffer(Gpu::BufferUse::Vertex, data,
++                                                  m.vertex_count * Gpu::VertexStride(vertex_type))
++                              : nullptr;
++        }
++        if (std::exchange(m.stale_indices, false)) {
++            m.wide_indices = At<u32>(object, 452) != 0;
++            // The game leaves the count at 0 when the indices are 32-bit.
++            m.index_count = At<u64>(object, 464) ? At<u64>(object, 464) : At<u64>(object, 64) * 3;
++            const void* data = At<void*>(object, 456);
++            m.indices = data ? Gpu::CreateBuffer(Gpu::BufferUse::Index, data,
++                                                 m.index_count * (m.wide_indices ? 4 : 2))
++                             : nullptr;
++        }
++        mesh = m;
++    }
++    if (!mesh.vertices) {
++        return;
++    }
++    Gpu::Draw draw{.vertex_type = vertex_type,
++                   .vertices = Gpu::HandleOf(mesh.vertices),
++                   .vertex_count = u32(mesh.vertex_count),
++                   .instances = instances->data,
++                   .instance_count = u32(instances->count)};
++    if (mesh.indices) {
++        draw.indices = Gpu::HandleOf(mesh.indices);
++        draw.wide_indices = mesh.wide_indices;
++        const u64 faces = range->count == ~0ULL ? At<u64>(object, 64) : range->count;
++        draw.first_index = u32(std::min(range->first * 3, mesh.index_count));
++        draw.index_count = u32(std::min(faces * 3, mesh.index_count - draw.first_index));
++    }
++    if (Gpu::Dumping()) {
++        // The mesh in the game's memory: its buffer descriptions, first vertices and indices.
++        const u64 bank = At<u64>(object, 432) & 1;
++        std::string line = fmt::format("  mesh {} vertices {} faces, indices {} of format {}; streams",
++                                       At<u64>(object, 440), At<u64>(object, 64),
++                                       At<u64>(object, 464), At<u32>(object, 452));
++        for (u32 i = 0; i < 8; ++i) {
++            const auto* v = &At<u32>(object, 160 + bank * 128 + i * 16);
++            line += fmt::format(" {:x}:{:x}:{:x}:{:x}", v[0], v[1], v[2], v[3]);
++        }
++        const auto* data = At<const u8*>(object, 416 + 8 * bank);
++        line += fmt::format("; memory {}; vertices", static_cast<const void*>(data));
++        for (u32 i = 0; data && i < 3; ++i) {
++            const auto* p = reinterpret_cast<const float*>(data + i * Gpu::VertexStride(vertex_type));
++            line += fmt::format(" ({:.5g} {:.5g} {:.5g})", p[0], p[1], p[2]);
++        }
++        if (const auto* index = At<const u16*>(object, 456)) {
++            line += "; indices";
++            for (u32 i = 0; i < 12; ++i) {
++                line += fmt::format(" {}", index[i]);
++            }
++        }
++        Gpu::NoteLine(line);
++    }
++    Gpu::DrawMesh(draw);
++    const void* device = At<void*>(reinterpret_cast<void*>(g_base), kDevicePointer);
++    At<u64>(object, 112) = device ? At<u64>(device, 160) : 0;
++}
++
++// RndParticleBuffer: the drawn particles' count at 16; PS4ParticleBuffer: two banks of four vertices
++// a particle at 320, the active one at 336, and the indices at 352.
++constexpr u32 kParticleVertex = 5;
++void PS4_SYSV_ABI DrawParticles(void* object, void* context, const Instances* instances) {
++    const u64 bank = At<u64>(object, 336) ^ 1;
++    At<u64>(object, 336) = bank & 1;
++    void* vertices = At<void*>(object, 320 + 8 * (bank & 1));
++    // The engine's own: the particles' corners for the first camera.
++    reinterpret_cast<void(PS4_SYSV_ABI*)(void*, void*, const void*, void*)>(g_base + 0x6ebd70)(
++        object, context, &At<u8>(context, 144), vertices);
++    const u64 count = At<u64>(object, 16);
++    if (count == 0) {
++        return;
++    }
++    const size_t vertex_bytes = count * 4 * Gpu::VertexStride(kParticleVertex);
++    const auto v = Gpu::Allocate(vertex_bytes);
++    std::memcpy(v.data, vertices, vertex_bytes);
++    const auto i = Gpu::Allocate(count * 12);
++    std::memcpy(i.data, At<void*>(object, 352), count * 12);
++    // They carry their own positions: an identity instance with the first instance's parameters.
++    std::array<float, 30> instance{};
++    instance[0] = instance[5] = instance[10] = 1.0f;
++    instance[12] = instance[16] = instance[20] = 1.0f;
++    std::memcpy(&instance[22], instances->data + 88, 16);
++    Gpu::DrawMesh({.vertex_type = kParticleVertex,
++                   .vertices = v.buffer,
++                   .vertices_offset = v.offset,
++                   .vertex_count = u32(count * 4),
++                   .indices = i.buffer,
++                   .indices_offset = i.offset,
++                   .index_count = u32(count * 6),
++                   .instances = instance.data()});
++}
++
++void PS4_SYSV_ABI DrawPrimitives(void*, u32 primitive, u32 vertex_type, const void* vertices,
++                                 u64 count) {
++    const size_t bytes = count * Gpu::VertexStride(vertex_type);
++    const auto memory = Gpu::Allocate(bytes);
++    std::memcpy(memory.data, vertices, bytes);
++    Gpu::DrawMesh({.primitive = primitive,
++                   .vertex_type = vertex_type,
++                   .vertices = memory.buffer,
++                   .vertices_offset = memory.offset,
++                   .vertex_count = u32(count)});
++}
++
++// --- The context ---
++
++void PS4_SYSV_ABI BeginContext(void*, u32) {
++    Gpu::ResetState();
++}
++
++// RndContext::RenderTargetParams.
++struct TargetParams {
++    std::array<float, 4> clear_color;
++    float clear_depth;
++    u8 clear_stencil;
++    bool viewport_set;
++    float x, y, width, height, min_depth, max_depth;
++    struct Color {
++        void* texture;
++        s32 clear;
++        s64 slice;
++    };
++    Color* colors;
++    u64 num_colors, capacity;
++    Color storage[8];
++    void* depth;
++    s32 clear_depth_target;
++    s64 depth_slice;
++};
++static_assert(offsetof(TargetParams, viewport_set) == 21 && offsetof(TargetParams, x) == 24 &&
++              offsetof(TargetParams, colors) == 48 && offsetof(TargetParams, depth) == 264);
++
++bool g_drew_window = false; // this frame has the window's back buffer as a target
++
++void PS4_SYSV_ABI SetRenderTargets(void*, s32 mode, const TargetParams* params) {
++    Gpu::Targets targets{.clear_color = params->clear_color,
++                         .clear_depth = params->clear_depth,
++                         .clear_stencil = params->clear_stencil,
++                         .x = std::floor(params->x),
++                         .y = std::floor(params->y),
++                         .width = std::max(1.0f, params->width),
++                         .height = std::max(1.0f, params->height)};
++    if (mode == 0 || mode == 2) {
++        for (u64 i = 0; i < params->num_colors; ++i) {
++            const auto& color = params->colors[i];
++            targets.colors.push_back({ImageOf(color.texture), color.slice, color.clear == 1});
++            g_drew_window |= At<uintptr_t>(color.texture, 0) - g_base == 0x195ec80 &&
++                             TextureObject{color.texture}.IsBackBuffer();
++        }
++        if (params->depth) {
++            targets.depth = {ImageOf(params->depth), params->depth_slice,
++                             params->clear_depth_target == 1};
++        }
++    }
++    std::erase_if(targets.colors, [](const Gpu::Target& t) { return !t.image; });
++    Gpu::SetTargets(targets);
++}
++
++void PS4_SYSV_ABI SetBlendMode(void*, u32 mode, const void*) {
++    Gpu::SetBlend(mode);
++}
++void PS4_SYSV_ABI SetDepthMode(void*, u32 mode) {
++    Gpu::SetDepth(mode);
++}
++void PS4_SYSV_ABI SetStencilMode(void*, u32 mode, u8 reference, u32 read_mask, u32 write_mask) {
++    constexpr u8 masks[] = {0xFF, 0x07, 0x08, 0x10, 0x0F, 0x1F, 0x20, 0x28, 0x30, 0xC0};
++    const auto mask = [&](u32 i) { return i < std::size(masks) ? masks[i] : u8(0); };
++    Gpu::SetStencil(mode, reference, mask(read_mask), mask(write_mask));
++}
++void PS4_SYSV_ABI SetFrontFace(void*, bool counter_clockwise) {
++    Gpu::SetFrontFace(counter_clockwise);
++}
++void PS4_SYSV_ABI SetCullMode(void*, u32 mode) {
++    Gpu::SetCull(mode);
++}
++void PS4_SYSV_ABI SetFillMode(void*, bool solid) {
++    Gpu::SetFill(solid);
++}
++void PS4_SYSV_ABI SetColorWriteMask(void*, u8 targets, u32 channels) {
++    Gpu::SetColorWrites(targets, channels);
++}
++void PS4_SYSV_ABI DispatchCompute(void*, u32 x, u32 y, u32 z) {
++    Gpu::Dispatch(x, y, z);
++}
++
++// Bits of the engine's program types: vertex 0, pixel 4, compute 5.
++template <typename Function>
++void ForStages(u32 stages, Function function) {
++    if (stages & 1) {
++        function(Gpu::kVertex);
++    }
++    if (stages & 0x10) {
++        function(Gpu::kPixel);
++    }
++    if (stages & 0x20) {
++        function(Gpu::kCompute);
++    }
++}
++void PS4_SYSV_ABI DeselectWritables(void*, u32 stages) {
++    ForStages(stages, [](Gpu::StageIndex stage) { Gpu::DeselectWritables(stage); });
++}
++void PS4_SYSV_ABI DeselectTextures(void*, u32 stages) {
++    ForStages(stages, [](Gpu::StageIndex stage) { Gpu::DeselectTextures(stage, 16); });
++}
++void PS4_SYSV_ABI SetSampler(void*, u32 type, u32 slot, u32 wrap, u32 filter) {
++    if (type == 0 || type == 4 || type == 5) {
++        ForStages(1u << type, [&](Gpu::StageIndex stage) {
++            Gpu::SetSampler(stage, slot, wrap, filter);
++        });
++    }
++}
++void PS4_SYSV_ABI DeactivateProgram(void*, u32 type) {
++    if (type == 0 || type == 4 || type == 5) {
++        ForStages(1u << type, [](Gpu::StageIndex stage) { Gpu::SetProgram(stage, nullptr); });
++    }
++}
++
++// Barriers, fences, markers and what only the PS4's GPU needs: the Vulkan side orders its own
++// passes, and one queue runs everything in the order it is recorded.
++// shortcut: an occlusion query's draws are made whether it saw anything or not; real queries when
++// their cost shows.
++u64 PS4_SYSV_ABI Nothing() {
++    return 0;
++}
++
++// --- Frames ---
++
++void PS4_SYSV_ABI ResetFrame(void*) {
++    Gpu::BeginFrame();
++    ++g_frames_begun;
++    Gpu::ResetState();
++}
++
++void PS4_SYSV_ABI SubmitFrame(void*) {
++    // This frame's back buffer, if it has one. The presenter must have taken the last picture in it.
++    Gpu::ImageRef picture;
++    Shown* shown = nullptr;
++    if (std::exchange(g_drew_window, false)) {
++        std::scoped_lock lock{g_objects_mutex};
++        for (const auto& [object, texture] : g_textures) {
++            if (At<uintptr_t>(object, 0) - g_base == 0x195ec80 &&
++                TextureObject{object}.IsBackBuffer()) {
++                const u32 active = ActiveBackBuffer();
++                picture = texture.banks[active];
++                std::scoped_lock shown_lock{g_shown_mutex};
++                shown = &g_shown[reinterpret_cast<VAddr>(TextureObject{object}.Storage()[active])];
++                break;
++            }
++        }
++    }
++    if (shown) {
++        std::unique_lock lock{g_shown_mutex};
++        g_shown_changed.wait_for(lock, std::chrono::milliseconds(100),
++                                 [&] { return !shown->waiting; });
++        shown->waiting = true;
++    }
++    Gpu::EndFrame(picture);
++#ifndef RB4_RENDERER_TEST
++    // The game's own thread flips when the PS4's GPU says the frame is done; the picture's commands
++    // are queued before the presenter's, which is enough.
++    Platform::IrqC::Instance()->Signal(Platform::InterruptId::GfxEop);
++#endif
++}
++
++// --- Installation ---
++
++struct Replacement {
++    u64 address;
++    void* function;
++    void** original; // null: the game's own function is not called
++};
++// (With the template arguments' commas.)
++#define ORIGINAL(address, ...)                                                                     \
++    Replacement {                                                                                  \
++        address, reinterpret_cast<void*>(&__VA_ARGS__), &Original<address>::function               \
++    }
++#define REPLACE(address, ...)                                                                      \
++    Replacement {                                                                                  \
++        address, reinterpret_cast<void*>(&__VA_ARGS__), nullptr                                    \
++    }
++const Replacement kReplacements[] = {
++    // Texture2D
++    ORIGINAL(0x8d6310, TextureDestructor<0x8d6310>),
++    ORIGINAL(0x8d6440, TextureDestructor<0x8d6440>),
++    ORIGINAL(0x8d6460, TextureSyncStatic<0x8d6460, Kind::Texture2D>),
++    REPLACE(0x8d6e40, SelectTexture<Gpu::kVertex>),
++    REPLACE(0x8d6f10, Nothing),
++    REPLACE(0x8d6f80, Nothing),
++    REPLACE(0x8d6ff0, Nothing),
++    REPLACE(0x8d7060, SelectTexture<Gpu::kPixel>),
++    REPLACE(0x8d70d0, SelectTexture<Gpu::kCompute>),
++    // Texture1D
++    ORIGINAL(0x8e4f90, TextureDestructor<0x8e4f90>),
++    ORIGINAL(0x8e4ff0, TextureDestructor<0x8e4ff0>),
++    ORIGINAL(0x8e5050, TextureSyncStatic<0x8e5050, Kind::Texture1D>),
++    REPLACE(0x8e52d0, SelectTexture<Gpu::kVertex>),
++    REPLACE(0x8e52f0, Nothing),
++    REPLACE(0x8e5310, Nothing),
++    REPLACE(0x8e5330, Nothing),
++    REPLACE(0x8e5350, SelectTexture<Gpu::kPixel>),
++    REPLACE(0x8e5370, SelectTexture<Gpu::kCompute>),
++    // Texture3D
++    ORIGINAL(0x8e53f0, TextureDestructor<0x8e53f0>),
++    ORIGINAL(0x8e5450, TextureDestructor<0x8e5450>),
++    ORIGINAL(0x8e54b0, TextureSyncStatic<0x8e54b0, Kind::Texture3D>),
++    REPLACE(0x8e5770, SelectTexture<Gpu::kVertex>),
++    REPLACE(0x8e5790, Nothing),
++    REPLACE(0x8e57b0, Nothing),
++    REPLACE(0x8e57d0, Nothing),
++    REPLACE(0x8e57f0, SelectTexture<Gpu::kPixel>),
++    REPLACE(0x8e5810, SelectTexture<Gpu::kCompute>),
++    // Array1D
++    ORIGINAL(0x8e58a0, TextureDestructor<0x8e58a0>),
++    ORIGINAL(0x8e5900, TextureDestructor<0x8e5900>),
++    ORIGINAL(0x8e5960, TextureSyncStatic<0x8e5960, Kind::Array1D>),
++    REPLACE(0x8e5c50, SelectTexture<Gpu::kVertex>),
++    REPLACE(0x8e5c70, Nothing),
++    REPLACE(0x8e5c90, Nothing),
++    REPLACE(0x8e5cb0, Nothing),
++    REPLACE(0x8e5cd0, SelectTexture<Gpu::kPixel>),
++    REPLACE(0x8e5cf0, SelectTexture<Gpu::kCompute>),
++    // Array2D
++    ORIGINAL(0x8e5d80, TextureDestructor<0x8e5d80>),
++    ORIGINAL(0x8e5e50, TextureDestructor<0x8e5e50>),
++    ORIGINAL(0x8e5e70, TextureSyncStatic<0x8e5e70, Kind::Array2D>),
++    REPLACE(0x8e64c0, SelectTexture<Gpu::kVertex>),
++    REPLACE(0x8e64e0, Nothing),
++    REPLACE(0x8e6500, Nothing),
++    REPLACE(0x8e6520, Nothing),
++    REPLACE(0x8e6540, SelectTexture<Gpu::kPixel>),
++    REPLACE(0x8e6560, SelectTexture<Gpu::kCompute>),
++    // ArrayCube
++    ORIGINAL(0x8e6670, TextureDestructor<0x8e6670>),
++    ORIGINAL(0x8e66d0, TextureDestructor<0x8e66d0>),
++    ORIGINAL(0x8e6730, TextureSyncStatic<0x8e6730, Kind::ArrayCube>),
++    REPLACE(0x8e6ab0, SelectTexture<Gpu::kVertex>),
++    REPLACE(0x8e6ad0, Nothing),
++    REPLACE(0x8e6af0, Nothing),
++    REPLACE(0x8e6b10, Nothing),
++    REPLACE(0x8e6b30, SelectTexture<Gpu::kPixel>),
++    REPLACE(0x8e6b50, SelectTexture<Gpu::kCompute>),
++    // Cube
++    ORIGINAL(0x8e6be0, TextureDestructor<0x8e6be0>),
++    ORIGINAL(0x8e6cc0, TextureDestructor<0x8e6cc0>),
++    ORIGINAL(0x8e6ce0, TextureSyncStatic<0x8e6ce0, Kind::Cube>),
++    REPLACE(0x8e71a0, SelectTexture<Gpu::kVertex>),
++    REPLACE(0x8e71c0, Nothing),
++    REPLACE(0x8e71e0, Nothing),
++    REPLACE(0x8e7200, Nothing),
++    REPLACE(0x8e7220, SelectTexture<Gpu::kPixel>),
++    REPLACE(0x8e7240, SelectTexture<Gpu::kCompute>),
++    // Meshes
++    ORIGINAL(0x8d8c80, MeshDestructor<0x8d8c80>),
++    ORIGINAL(0x8d8d40, MeshDestructor<0x8d8d40>),
++    REPLACE(0x8d8e00, DrawMesh<4>), // PosOnly
++    ORIGINAL(0x8d9280, MeshSyncStatic<0x8d9280>),
++    ORIGINAL(0x8d92c0, MeshSyncDynamic<0x8d92c0>),
++    ORIGINAL(0x8d9e30, MeshDestructor<0x8d9e30>),
++    ORIGINAL(0x8d9ef0, MeshDestructor<0x8d9ef0>),
++    REPLACE(0x8d9fb0, DrawMesh<0>), // Color
++    ORIGINAL(0x8da430, MeshSyncStatic<0x8da430>),
++    ORIGINAL(0x8da470, MeshSyncDynamic<0x8da470>),
++    ORIGINAL(0x8db190, MeshDestructor<0x8db190>),
++    ORIGINAL(0x8db250, MeshDestructor<0x8db250>),
++    REPLACE(0x8db310, DrawMesh<1>), // ColorTex
++    ORIGINAL(0x8db790, MeshSyncStatic<0x8db790>),
++    ORIGINAL(0x8db7d0, MeshSyncDynamic<0x8db7d0>),
++    ORIGINAL(0x8dc370, MeshDestructor<0x8dc370>),
++    ORIGINAL(0x8dc430, MeshDestructor<0x8dc430>),
++    REPLACE(0x8dc4f0, DrawMesh<2>), // Unskinned
++    ORIGINAL(0x8dc970, MeshSyncStatic<0x8dc970>),
++    ORIGINAL(0x8dc9b0, MeshSyncDynamic<0x8dc9b0>),
++    ORIGINAL(0x8dd790, MeshDestructor<0x8dd790>),
++    ORIGINAL(0x8dd850, MeshDestructor<0x8dd850>),
++    REPLACE(0x8dd910, DrawMesh<3>), // Skinned
++    ORIGINAL(0x8ddd90, MeshSyncStatic<0x8ddd90>),
++    ORIGINAL(0x8dddd0, MeshSyncDynamic<0x8dddd0>),
++    ORIGINAL(0x8debe0, MeshDestructor<0x8debe0>),
++    ORIGINAL(0x8deca0, MeshDestructor<0x8deca0>),
++    REPLACE(0x8ded60, DrawMesh<6>), // UnskinnedCompressed
++    ORIGINAL(0x8df1e0, MeshSyncStatic<0x8df1e0>),
++    ORIGINAL(0x8df220, MeshSyncDynamic<0x8df220>),
++    ORIGINAL(0x8e0080, MeshDestructor<0x8e0080>),
++    ORIGINAL(0x8e0140, MeshDestructor<0x8e0140>),
++    REPLACE(0x8e0200, DrawMesh<7>), // SkinnedCompressed
++    ORIGINAL(0x8e0660, MeshSyncStatic<0x8e0660>),
++    ORIGINAL(0x8e06a0, MeshSyncDynamic<0x8e06a0>),
++    ORIGINAL(0x8d6d10, TextureSyncDynamic),
++    // Particles
++    REPLACE(0x8e2e10, DrawParticles),
++    // Occlusion queries
++    REPLACE(0x8e2920, Nothing),
++    REPLACE(0x8e29e0, Nothing),
++    REPLACE(0x8e2a30, Nothing),
++    REPLACE(0x8e2a60, Nothing),
++    // Compute buffers
++    ORIGINAL(0x8e3290, StorageDestructor<0x8e3290>),
++    ORIGINAL(0x8e32f0, StorageDestructor<0x8e32f0>),
++    ORIGINAL(0x8e3350, StorageSyncStatic),
++    ORIGINAL(0x8e3510, StorageSyncDynamic),
++    REPLACE(0x8e3580, SelectStorage<Gpu::kVertex>),
++    REPLACE(0x8e3600, Nothing),
++    REPLACE(0x8e3630, Nothing),
++    REPLACE(0x8e3660, Nothing),
++    REPLACE(0x8e3690, SelectStorage<Gpu::kPixel>),
++    REPLACE(0x8e36d0, SelectStorage<Gpu::kCompute>),
++    // Constant buffers
++    REPLACE(0x8e39c0, SelectConstants),
++    // Programs
++    REPLACE(0x8e3f40, SelectComputeProgram),
++    REPLACE(0x8e4330, SelectGeometryProgram),
++    REPLACE(0x8e4600, SelectPixelProgram),
++    REPLACE(0x8e4d80, SelectVertexProgram),
++    // The context
++    REPLACE(0x8e82d0, SubmitFrame),
++    REPLACE(0x8e8450, ResetFrame),
++    REPLACE(0x8e8850, BeginContext),
++    REPLACE(0x8e8d20, SetRenderTargets),
++    REPLACE(0x8e92d0, SetBlendMode),
++    REPLACE(0x8e96f0, SetColorWriteMask),
++    REPLACE(0x8e9810, DeselectWritables),
++    REPLACE(0x8e9940, DeselectTextures),
++    REPLACE(0x8e9f60, SetDepthMode),
++    REPLACE(0x8ea030, SetStencilMode),
++    REPLACE(0x8ea150, SetFrontFace),
++    REPLACE(0x8ea1c0, SetCullMode),
++    REPLACE(0x8ea230, SetFillMode),
++    REPLACE(0x8ea2d0, DrawPrimitives),
++    REPLACE(0x8ea740, Nothing), // _CopyBufferCounter
++    REPLACE(0x8ea830, SetSampler),
++    REPLACE(0x8ea920, DeactivateProgram),
++    REPLACE(0x8eaa10, Nothing), // _ResourceBarrierImpl
++    REPLACE(0x8eb730, Nothing), // _SignalFenceImpl
++    REPLACE(0x8eb7f0, Nothing), // _WaitFenceImpl
++    REPLACE(0x8eb870, DispatchCompute),
++    REPLACE(0x8eb970, Nothing), // markers
++    REPLACE(0x8eb9d0, Nothing),
++    REPLACE(0x8eba20, Nothing), // GPU statistics
++};
++#undef ORIGINAL
++#undef REPLACE
++
++// Executable memory a 5-byte jump reaches from the game's code.
++u8* AllocateCode(size_t size, uintptr_t near_address) {
++#ifdef _WIN32
++    constexpr uintptr_t step = 0x10000;
++    for (uintptr_t distance = step; distance < 0x60000000; distance += step) {
++        for (const uintptr_t at : {near_address + distance, near_address - distance}) {
++            if (at < step || (at > near_address) != (at == near_address + distance)) {
++                continue;
++            }
++            if (void* memory = VirtualAlloc(reinterpret_cast<void*>(at & ~(step - 1)), size,
++                                            MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE)) {
++                return static_cast<u8*>(memory);
++            }
++        }
++    }
++    return nullptr;
++#else
++    void* memory = mmap(reinterpret_cast<void*>((near_address & ~0xFFFULL) + 0x4000000), size,
++                        PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
++    return memory == MAP_FAILED ? nullptr : static_cast<u8*>(memory);
++#endif
++}
++
++} // namespace
++
++void Enable(bool enabled) {
++    g_enabled = enabled;
++}
++bool Enabled() {
++    return g_enabled;
++}
++
++void Install(uintptr_t eboot_base) {
++    if (!g_enabled) {
++        return;
++    }
++    g_base = eboot_base;
++    constexpr u64 kFirst = 0x8d6000, kLast = 0x8ec000;
++    constexpr size_t kCodeSize = 0x10000;
++    u8* const code = AllocateCode(kCodeSize, eboot_base + kFirst);
++    size_t used = 0;
++    const auto allocate = [&](size_t size, uintptr_t) -> u8* {
++        size = (size + 15) & ~size_t(15);
++        if (!code || used + size > kCodeSize) {
++            return nullptr;
++        }
++        return code + std::exchange(used, used + size);
++    };
++#ifdef _WIN32
++    DWORD protection = 0;
++    VirtualProtect(reinterpret_cast<void*>(eboot_base + kFirst), kLast - kFirst,
++                   PAGE_EXECUTE_READWRITE, &protection);
++#endif
++    std::unordered_set<u64> seen;
++    size_t installed = 0;
++    for (const auto& r : kReplacements) {
++        u8* const target = reinterpret_cast<u8*>(eboot_base + r.address);
++        if (!seen.insert(r.address).second) {
++            LOG_ERROR(Render_Vulkan, "rb4 renderer: {:#x} is replaced twice", r.address);
++            continue;
++        }
++        if (r.original) {
++            const auto result = Hooks::Install(target, r.function, r.original, allocate);
++            if (!result.ok) {
++                LOG_CRITICAL(Render_Vulkan, "rb4 renderer: {:#x} is not replaced: {}", r.address,
++                             result.error);
++                continue;
++            }
++        } else {
++            u8* const stub = allocate(16, 0);
++            if (!stub) {
++                LOG_CRITICAL(Render_Vulkan, "rb4 renderer: no memory near the game's code");
++                break;
++            }
++            constexpr u8 jump[] = {0xFF, 0x25, 0, 0, 0, 0};
++            std::memcpy(stub, jump, sizeof(jump));
++            std::memcpy(stub + sizeof(jump), &r.function, sizeof(r.function));
++            const s32 distance = s32(intptr_t(stub) - intptr_t(target + 5));
++            target[0] = 0xE9;
++            std::memcpy(target + 1, &distance, sizeof(distance));
++        }
++        ++installed;
++    }
++#ifdef _WIN32
++    VirtualProtect(reinterpret_cast<void*>(eboot_base + kFirst), kLast - kFirst, protection,
++                   &protection);
++    FlushInstructionCache(GetCurrentProcess(), reinterpret_cast<void*>(eboot_base + kFirst),
++                          kLast - kFirst);
++#endif
++    LOG_INFO(Render_Vulkan, "rb4 renderer: {} of {} backend functions are ours", installed,
++             std::size(kReplacements));
++}
++
++std::optional<Picture> PictureAt(VAddr address) {
++    std::scoped_lock lock{g_shown_mutex};
++    const auto it = g_shown.find(address);
++    if (it == g_shown.end()) {
++        return std::nullopt;
++    }
++    return it->second.picture;
++}
++
++void Presented(VAddr address) {
++    {
++        std::scoped_lock lock{g_shown_mutex};
++        if (const auto it = g_shown.find(address); it != g_shown.end()) {
++            it->second.waiting = false;
++        }
++    }
++    g_shown_changed.notify_all();
++}
++
++} // namespace Rb4::Renderer
++
++#ifdef RB4_RENDERER_TEST
++Rb4::Renderer::Gpu::ImageRef Rb4::Renderer::Gpu::TestImage(const void* object) {
++    return ImageOf(object);
++}
++#endif
+diff --git a/src/rb4/renderer/gpu.cpp b/src/rb4/renderer/gpu.cpp
+new file mode 100644
+index 00000000..6308f6f7
+--- /dev/null
++++ b/src/rb4/renderer/gpu.cpp
+@@ -0,0 +1,1921 @@
++// SPDX-FileCopyrightText: Copyright 2026 shadPS4 Emulator Project
++// SPDX-License-Identifier: GPL-2.0-or-later
++
++#include "rb4/renderer/gpu.h"
++
++#include <algorithm>
++#include <atomic>
++#include <bit>
++#include <cmath>
++#include <chrono>
++#include <cstring>
++#include <fstream>
++#include <functional>
++#include <map>
++#include <mutex>
++#include <ranges>
++#include <span>
++#include <sstream>
++#include <thread>
++#include <unordered_map>
++#include <unordered_set>
++#include <fmt/format.h>
++#include <fmt/ranges.h>
++#include <vk_mem_alloc.h>
++#include "common/assert.h"
++#include "common/logging/log.h"
++#include "rb4/launcher_mode.h"
++#include "rb4/renderer/programs.h"
++
++namespace Rb4::Renderer::Gpu {
++
++namespace {
++
++constexpr u64 kFramesInFlight = 2;
++constexpr u32 kInstanceStride = 120;
++
++Device g_device;
++std::atomic<u64> g_frame{1}; // the frame being recorded; signalled when its commands are done
++vk::Semaphore g_timeline;
++
++template <typename T>
++T Check(vk::ResultValue<T> result, const char* what) {
++    ASSERT_MSG(result.result == vk::Result::eSuccess, "rb4 renderer: {}: {}", what,
++               vk::to_string(result.result));
++    return std::move(result.value);
++}
++void Check(vk::Result result, const char* what) {
++    ASSERT_MSG(result == vk::Result::eSuccess, "rb4 renderer: {}: {}", what,
++               vk::to_string(result));
++}
++
++// Something the GPU may still read is destroyed once the frame it died in is done.
++// Never freed: what other globals hold still comes here as the process ends.
++auto& g_grave_mutex = *new std::mutex;
++auto& g_grave = *new std::vector<std::pair<u64, std::function<void()>>>;
++void Bury(std::function<void()> destroy) {
++    std::scoped_lock lock{g_grave_mutex};
++    g_grave.emplace_back(g_frame.load(), std::move(destroy));
++}
++void EmptyGrave(u64 done) {
++    std::vector<std::function<void()>> dead;
++    {
++        std::scoped_lock lock{g_grave_mutex};
++        std::erase_if(g_grave, [&](auto& entry) {
++            if (entry.first > done) {
++                return false;
++            }
++            dead.push_back(std::move(entry.second));
++            return true;
++        });
++    }
++    for (auto& destroy : dead) {
++        destroy();
++    }
++}
++
++} // namespace
++
++// --- Resources ---
++
++struct Buffer {
++    vk::Buffer handle;
++    VmaAllocation allocation{};
++    u8* mapped = nullptr;
++    size_t size = 0;
++    ~Buffer() {
++        Bury([handle = handle, allocation = allocation] {
++            vmaDestroyBuffer(g_device.allocator, handle, allocation);
++        });
++    }
++};
++
++namespace {
++
++// What an image is used as: its layout, and what must see or have finished what.
++// DepthRead: a depth target its own pass reads and does not write; Feedback: a target it does both to.
++enum class Use : u32 { Sampled, Storage, Color, Depth, DepthRead, Feedback, CopyTo, CopyFrom };
++struct UseInfo {
++    vk::ImageLayout layout;
++    vk::PipelineStageFlags2 stages;
++    vk::AccessFlags2 access;
++};
++using Stage2 = vk::PipelineStageFlagBits2;
++using Access2 = vk::AccessFlagBits2;
++constexpr vk::PipelineStageFlags2 kShaders =
++    Stage2::eVertexShader | Stage2::eFragmentShader | Stage2::eComputeShader;
++constexpr vk::PipelineStageFlags2 kDepthStages =
++    Stage2::eEarlyFragmentTests | Stage2::eLateFragmentTests;
++const UseInfo& Info(Use use) {
++    static const UseInfo infos[] = {
++        {vk::ImageLayout::eShaderReadOnlyOptimal, kShaders, Access2::eShaderSampledRead},
++        {vk::ImageLayout::eGeneral, kShaders,
++         Access2::eShaderStorageRead | Access2::eShaderStorageWrite | Access2::eShaderSampledRead},
++        {vk::ImageLayout::eColorAttachmentOptimal, Stage2::eColorAttachmentOutput,
++         Access2::eColorAttachmentRead | Access2::eColorAttachmentWrite},
++        {vk::ImageLayout::eDepthStencilAttachmentOptimal, kDepthStages,
++         Access2::eDepthStencilAttachmentRead | Access2::eDepthStencilAttachmentWrite},
++        {vk::ImageLayout::eDepthStencilReadOnlyOptimal, kShaders | kDepthStages,
++         Access2::eShaderSampledRead | Access2::eDepthStencilAttachmentRead},
++        {vk::ImageLayout::eGeneral, Stage2::eAllCommands,
++         Access2::eMemoryRead | Access2::eMemoryWrite},
++        {vk::ImageLayout::eTransferDstOptimal, Stage2::eAllTransfer, Access2::eTransferWrite},
++        {vk::ImageLayout::eTransferSrcOptimal, Stage2::eAllTransfer, Access2::eTransferRead},
++    };
++    return infos[u32(use)];
++}
++
++vk::ImageAspectFlags Aspects(vk::Format format) {
++    switch (format) {
++    case vk::Format::eD16Unorm:
++    case vk::Format::eD32Sfloat:
++        return vk::ImageAspectFlagBits::eDepth;
++    case vk::Format::eD32SfloatS8Uint:
++        return vk::ImageAspectFlagBits::eDepth | vk::ImageAspectFlagBits::eStencil;
++    default:
++        return vk::ImageAspectFlagBits::eColor;
++    }
++}
++
++// The same bits without the sRGB curve: what a compute program writes, as on the PS4.
++vk::Format Linear(vk::Format format) {
++    switch (format) {
++    case vk::Format::eB8G8R8A8Srgb:
++        return vk::Format::eB8G8R8A8Unorm;
++    case vk::Format::eR8G8B8A8Srgb:
++        return vk::Format::eR8G8B8A8Unorm;
++    default:
++        return format;
++    }
++}
++
++struct Block {
++    u32 size = 4;  // bytes
++    u32 edge = 1;  // pixels
++};
++Block BlockOf(vk::Format format) {
++    using F = vk::Format;
++    switch (format) {
++    case F::eR8Unorm:
++        return {1, 1};
++    case F::eR8G8Unorm:
++    case F::eR16Unorm:
++    case F::eR16Sfloat:
++    case F::eD16Unorm:
++        return {2, 1};
++    case F::eR16G16B16A16Unorm:
++    case F::eR16G16B16A16Sfloat:
++    case F::eR32G32Sfloat:
++        return {8, 1};
++    case F::eR32G32B32A32Sfloat:
++        return {16, 1};
++    case F::eBc1RgbaUnormBlock:
++    case F::eBc1RgbaSrgbBlock:
++    case F::eBc4UnormBlock:
++    case F::eBc4SnormBlock:
++        return {8, 4};
++    case F::eBc2UnormBlock:
++    case F::eBc2SrgbBlock:
++    case F::eBc3UnormBlock:
++    case F::eBc3SrgbBlock:
++    case F::eBc5UnormBlock:
++    case F::eBc5SnormBlock:
++    case F::eBc6HUfloatBlock:
++    case F::eBc6HSfloatBlock:
++    case F::eBc7UnormBlock:
++    case F::eBc7SrgbBlock:
++        return {16, 4};
++    default:
++        return {4, 1};
++    }
++}
++
++} // namespace
++
++struct Image {
++    ImageDesc desc;
++    vk::Image handle;
++    VmaAllocation allocation{};
++    Use use = Use::Sampled; // as the commands recorded so far leave it
++    bool storage = false;   // may be written by a program
++    vk::ImageUsageFlags usage;
++    std::map<u64, vk::ImageView> views;
++
++    ~Image() {
++        Bury([handle = handle, allocation = allocation, views = std::move(views)] {
++            for (const auto& [key, view] : views) {
++                g_device.device.destroyImageView(view);
++            }
++            vmaDestroyImage(g_device.allocator, handle, allocation);
++        });
++    }
++
++    vk::ImageSubresourceRange All() const {
++        return {.aspectMask = Aspects(desc.format),
++                .levelCount = vk::RemainingMipLevels,
++                .layerCount = vk::RemainingArrayLayers};
++    }
++
++    vk::ImageView View(vk::ImageViewType type, vk::ImageAspectFlags aspect, bool linear,
++                       u32 base_layer, u32 num_layers, u32 num_mips, bool opaque_alpha = false) {
++        const u64 key = u64(type) | u64(u32(aspect)) << 8 | u64(linear) << 16 |
++                        u64(opaque_alpha) << 17 | u64(base_layer) << 24 | u64(num_layers) << 40 |
++                        u64(num_mips) << 56;
++        auto& view = views[key];
++        if (!view) {
++            // Only the view without the sRGB curve can be written.
++            const vk::ImageViewUsageCreateInfo usage{
++                .usage = this->usage & (linear ? vk::ImageUsageFlags{vk::ImageUsageFlagBits::eStorage}
++                                               : ~vk::ImageUsageFlags{vk::ImageUsageFlagBits::eStorage})};
++            // The programs read the stencil in any channel.
++            const auto rest = aspect == vk::ImageAspectFlagBits::eStencil
++                                  ? vk::ComponentSwizzle::eR
++                                  : vk::ComponentSwizzle::eIdentity;
++            view = Check(
++                g_device.device.createImageView({
++                    .pNext = &usage,
++                    .image = handle,
++                    .viewType = type,
++                    .format = linear ? Linear(desc.format) : desc.format,
++                    .components = {.g = rest,
++                                   .b = rest,
++                                   .a = opaque_alpha ? vk::ComponentSwizzle::eOne : rest},
++                    .subresourceRange{.aspectMask = aspect,
++                                      .levelCount = num_mips,
++                                      .baseArrayLayer = base_layer,
++                                      .layerCount = num_layers},
++                }),
++                "createImageView");
++        }
++        return view;
++    }
++};
++
++bool IsDepth(vk::Format format) {
++    return Aspects(format) != vk::ImageAspectFlagBits::eColor;
++}
++
++bool SameShape(const ImageRef& image, const ImageDesc& desc) {
++    const auto& d = image->desc;
++    return d.format == desc.format && d.width == desc.width && d.height == desc.height &&
++           d.depth == desc.depth && d.layers == desc.layers && d.mips == desc.mips;
++}
++
++size_t MipBytes(vk::Format format, u32 width, u32 height, u32 depth, u32 mip) {
++    const Block block = BlockOf(format);
++    const auto blocks = [&](u32 size) { return (std::max(size >> mip, 1u) + block.edge - 1) / block.edge; };
++    return size_t(blocks(width)) * blocks(height) * std::max(depth >> mip, 1u) * block.size;
++}
++
++namespace {
++
++// Work for the start of the frame, before its commands: from any thread.
++struct Upload {
++    ImageRef image;
++    BufferRef buffer;
++    BufferRef staging;
++    std::vector<vk::BufferImageCopy> copies;
++    size_t size = 0;
++};
++std::mutex g_upload_mutex;
++std::vector<Upload> g_uploads;
++void Queue(Upload upload) {
++    std::scoped_lock lock{g_upload_mutex};
++    g_uploads.push_back(std::move(upload));
++}
++
++BufferRef NewBuffer(size_t size, vk::BufferUsageFlags usage, bool mapped, bool in_vram) {
++    auto buffer = std::make_shared<Buffer>();
++    buffer->size = std::max<size_t>(size, 16);
++    const VkBufferCreateInfo info = vk::BufferCreateInfo{.size = buffer->size, .usage = usage};
++    VmaAllocationCreateInfo allocation{};
++    allocation.usage =
++        in_vram ? VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE : VMA_MEMORY_USAGE_AUTO_PREFER_HOST;
++    if (mapped) {
++        allocation.flags = VMA_ALLOCATION_CREATE_MAPPED_BIT |
++                           VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT;
++        allocation.requiredFlags = VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
++    }
++    VkBuffer handle{};
++    VmaAllocationInfo result{};
++    Check(vk::Result(vmaCreateBuffer(g_device.allocator, &info, &allocation, &handle,
++                                     &buffer->allocation, &result)),
++          "vmaCreateBuffer");
++    buffer->handle = handle;
++    buffer->mapped = static_cast<u8*>(result.pMappedData);
++    return buffer;
++}
++
++void QueuePixels(const ImageRef& image, const std::vector<Pixels>& pixels) {
++    Upload upload{.image = image};
++    const auto& d = image->desc;
++    size_t size = 0;
++    for (const auto& p : pixels) {
++        const size_t bytes = MipBytes(d.format, d.width, d.height, d.depth, p.mip);
++        upload.copies.push_back({
++            .bufferOffset = size,
++            .imageSubresource{.aspectMask = vk::ImageAspectFlagBits::eColor,
++                              .mipLevel = p.mip,
++                              .baseArrayLayer = p.layer,
++                              .layerCount = 1},
++            .imageExtent{std::max(d.width >> p.mip, 1u), std::max(d.height >> p.mip, 1u),
++                         std::max(d.depth >> p.mip, 1u)},
++        });
++        size += (bytes + 15) & ~size_t(15);
++    }
++    if (size != 0) {
++        upload.staging = NewBuffer(size, vk::BufferUsageFlagBits::eTransferSrc, true, false);
++        for (size_t i = 0; i < pixels.size(); ++i) {
++            std::memcpy(upload.staging->mapped + upload.copies[i].bufferOffset, pixels[i].data,
++                        MipBytes(d.format, d.width, d.height, d.depth, pixels[i].mip));
++        }
++    }
++    Queue(std::move(upload));
++}
++
++} // namespace
++
++ImageRef CreateImage(ImageDesc desc, const std::vector<Pixels>& pixels) {
++    auto image = std::make_shared<Image>();
++    using U = vk::ImageUsageFlagBits;
++    vk::ImageUsageFlags usage = U::eSampled | U::eTransferDst | U::eTransferSrc;
++    vk::ImageCreateFlags flags{};
++    if (desc.cube) {
++        flags |= vk::ImageCreateFlagBits::eCubeCompatible;
++    }
++    if (desc.target) {
++        usage |= IsDepth(desc.format) ? U::eDepthStencilAttachment : U::eColorAttachment;
++    }
++    // The engine clears and copies targets with compute programs.
++    if ((desc.target || desc.writable) && !IsDepth(desc.format)) {
++        const auto properties = g_device.physical.getFormatProperties(Linear(desc.format));
++        if (properties.optimalTilingFeatures & vk::FormatFeatureFlagBits::eStorageImage) {
++            usage |= U::eStorage;
++            image->storage = true;
++            if (Linear(desc.format) != desc.format) {
++                flags |= vk::ImageCreateFlagBits::eMutableFormat |
++                         vk::ImageCreateFlagBits::eExtendedUsage;
++            }
++        }
++    }
++    const VkImageCreateInfo info = vk::ImageCreateInfo{
++        .flags = flags,
++        .imageType = desc.type,
++        .format = desc.format,
++        .extent{desc.width, desc.height, desc.depth},
++        .mipLevels = desc.mips,
++        .arrayLayers = desc.layers,
++        .samples = vk::SampleCountFlagBits::e1,
++        .tiling = vk::ImageTiling::eOptimal,
++        .usage = usage,
++    };
++    VmaAllocationCreateInfo allocation{};
++    allocation.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
++    VkImage handle{};
++    const auto result = vk::Result(vmaCreateImage(g_device.allocator, &info, &allocation, &handle,
++                                                  &image->allocation, nullptr));
++    ASSERT_MSG(result == vk::Result::eSuccess, "rb4 renderer: image {} ({}x{}x{} {}): {}",
++               desc.name, desc.width, desc.height, desc.depth, vk::to_string(desc.format),
++               vk::to_string(result));
++    image->handle = handle;
++    image->desc = std::move(desc);
++    image->usage = usage;
++    QueuePixels(image, pixels);
++    return image;
++}
++
++void UpdateImage(const ImageRef& image, const std::vector<Pixels>& pixels) {
++    QueuePixels(image, pixels);
++}
++
++vk::Buffer HandleOf(const BufferRef& buffer) {
++    return buffer->handle;
++}
++
++BufferRef CreateBuffer(BufferUse use, const void* data, size_t size) {
++    using U = vk::BufferUsageFlagBits;
++    const auto usage = use == BufferUse::Vertex  ? U::eVertexBuffer
++                       : use == BufferUse::Index ? U::eIndexBuffer
++                                                 : U::eStorageBuffer;
++    auto buffer = NewBuffer(size, usage | U::eTransferDst | U::eTransferSrc, false, true);
++    UpdateBuffer(buffer, data, size);
++    return buffer;
++}
++
++void UpdateBuffer(const BufferRef& buffer, const void* data, size_t size) {
++    Upload upload{.buffer = buffer, .size = std::min(size, buffer->size)};
++    if (data) {
++        upload.staging =
++            NewBuffer(upload.size, vk::BufferUsageFlagBits::eTransferSrc, true, false);
++        std::memcpy(upload.staging->mapped, data, upload.size);
++    }
++    Queue(std::move(upload));
++}
++
++// --- Programs ---
++
++struct Program {
++    Reflection reflection;
++    vk::ShaderModule module;
++    vk::DescriptorSetLayout layout;
++    u64 hash = 0;
++    StageIndex stage = kVertex;
++    bool clip_distances = false;
++    vk::Pipeline compute;
++    vk::PipelineLayout compute_layout;
++};
++
++namespace {
++
++vk::PipelineCache g_pipeline_cache;
++std::atomic<size_t> g_num_pipelines = 0;
++
++// Made once, by whichever thread needs it first: the engine's, or the one that builds what earlier
++// runs used while the game starts (BuildKnown).
++template <typename T>
++struct Once {
++    std::once_flag made;
++    T value{};
++};
++template <typename Key, typename T, typename Hash = std::hash<Key>>
++class OnceMap {
++public:
++    template <typename Make>
++    T& Get(const Key& key, Make make) {
++        Once<T>* entry;
++        {
++            std::scoped_lock lock{mutex};
++            auto& slot = entries[key];
++            if (!slot) {
++                slot = std::make_unique<Once<T>>();
++            }
++            entry = slot.get();
++        }
++        std::call_once(entry->made, [&] { make(entry->value); });
++        return entry->value;
++    }
++
++private:
++    std::mutex mutex;
++    std::unordered_map<Key, std::unique_ptr<Once<T>>, Hash> entries;
++};
++OnceMap<u64, std::unique_ptr<Program>> g_programs;
++
++vk::DescriptorType DescriptorOf(ResourceKind kind) {
++    switch (kind) {
++    case ResourceKind::Constants:
++        return vk::DescriptorType::eUniformBuffer;
++    case ResourceKind::Texture:
++        return vk::DescriptorType::eSampledImage;
++    case ResourceKind::Sampler:
++        return vk::DescriptorType::eSampler;
++    case ResourceKind::WritableTexture:
++        return vk::DescriptorType::eStorageImage;
++    default:
++        return vk::DescriptorType::eStorageBuffer;
++    }
++}
++
++} // namespace
++
++namespace {
++
++void MakeCompute(Program& program);
++
++Program* ProgramOf(u64 hash, StageIndex stage, bool clip_distances) {
++    return g_programs
++        .Get(hash,
++             [&](std::unique_ptr<Program>& made) {
++                 auto source = LoadProgram(hash,
++                                           stage == kVertex  ? ProgramStage::Vertex
++                                           : stage == kPixel ? ProgramStage::Pixel
++                                                             : ProgramStage::Compute,
++                                           clip_distances);
++                 if (!source) {
++                     LOG_WARNING(Render_Vulkan,
++                                 "rb4 renderer: no {} program for {:#x}: its draws are left out",
++                                 stage == kVertex  ? "vertex"
++                                 : stage == kPixel ? "pixel"
++                                                   : "compute",
++                                 hash);
++                     return;
++                 }
++                 auto program = std::make_unique<Program>();
++                 program->hash = hash;
++                 program->stage = stage;
++                 program->clip_distances = clip_distances;
++                 program->reflection = std::move(source->reflection);
++                 program->module = Check(g_device.device.createShaderModule(
++                                             {.codeSize = source->spirv.size() * 4,
++                                              .pCode = source->spirv.data()}),
++                                         "createShaderModule");
++                 std::vector<vk::DescriptorSetLayoutBinding> bindings;
++                 for (const auto& r : program->reflection.resources) {
++                     bindings.push_back(
++                         {.binding = r.binding,
++                          .descriptorType = DescriptorOf(r.kind),
++                          .descriptorCount = r.count,
++                          .stageFlags = stage == kVertex  ? vk::ShaderStageFlagBits::eVertex
++                                        : stage == kPixel ? vk::ShaderStageFlagBits::eFragment
++                                                          : vk::ShaderStageFlagBits::eCompute});
++                 }
++                 program->layout = Check(g_device.device.createDescriptorSetLayout(
++                                             {.bindingCount = u32(bindings.size()),
++                                              .pBindings = bindings.data()}),
++                                         "createDescriptorSetLayout");
++                 if (stage == kCompute) {
++                     MakeCompute(*program);
++                 }
++                 made = std::move(program);
++             })
++        .get();
++}
++
++} // namespace
++
++Program* FindProgram(const u32* code, StageIndex stage, bool clip_distances) {
++    return ProgramOf(ProgramHash(code), stage, clip_distances);
++}
++
++namespace {
++
++// --- Frames ---
++
++struct Frame {
++    vk::CommandPool pool;
++    vk::CommandBuffer uploads, commands;
++    std::vector<vk::DescriptorPool> descriptor_pools;
++    size_t descriptor_pool = 0;
++    std::vector<BufferRef> memory; // Allocate's
++    size_t memory_index = 0, memory_used = 0;
++    u64 number = 0; // the timeline value its commands signal
++};
++std::array<Frame, kFramesInFlight> g_frames;
++Frame* g_current = nullptr; // null between frames
++bool g_rendering = false;
++
++constexpr size_t kMemoryBlock = 16 << 20;
++
++void Start();
++
++vk::CommandBuffer Commands() {
++    if (!g_current) {
++        BeginFrame();
++    }
++    return g_current->commands;
++}
++
++// --- State ---
++
++struct StageState {
++    Program* program = nullptr;
++    std::array<Resource, kMaxTextures> textures;
++    std::array<Resource, kMaxWritable> writable;
++    std::array<vk::Sampler, kMaxSamplers> samplers;
++    std::array<vk::DescriptorBufferInfo, kMaxConstants> constants;
++};
++std::array<StageState, kNumStages> g_stages;
++
++struct RenderState {
++    Targets targets;
++    bool pending_clear = false;
++    u32 blend = 5;
++    u32 depth = 0;
++    u32 stencil = 0;
++    u8 stencil_reference = 0, stencil_read = 0xFF, stencil_write = 0xFF;
++    bool counter_clockwise = true;
++    u32 cull = 0;
++    bool solid = true;
++    u32 write_targets = 0xF, write_channels = 0;
++} g_state;
++
++vk::Sampler g_default_sampler;
++
++vk::Sampler SamplerFor(u32 wrap, u32 filter) {
++    static std::map<std::pair<u32, u32>, vk::Sampler> samplers;
++    auto& sampler = samplers[{wrap, filter}];
++    if (sampler) {
++        return sampler;
++    }
++    using A = vk::SamplerAddressMode;
++    const A address = wrap == 2                ? A::eRepeat
++                      : wrap == 3 || wrap == 4 ? A::eClampToBorder
++                      : wrap == 5              ? A::eMirroredRepeat
++                                               : A::eClampToEdge;
++    const bool linear = filter >= 2;
++    // The launcher's texture filtering, for what the game reads with linear filtering.
++    const auto& picture = LauncherPicture();
++    float anisotropy = filter >= 4 ? float(1u << std::min(filter - 3, 4u)) : 1.0f;
++    if (linear) {
++        anisotropy = std::max(anisotropy, float(picture.anisotropy));
++    }
++    anisotropy = std::min(anisotropy, g_device.max_anisotropy);
++    sampler = Check(g_device.device.createSampler({
++                        .magFilter = linear ? vk::Filter::eLinear : vk::Filter::eNearest,
++                        .minFilter = linear ? vk::Filter::eLinear : vk::Filter::eNearest,
++                        .mipmapMode = filter >= 3 || (linear && picture.trilinear)
++                                          ? vk::SamplerMipmapMode::eLinear
++                                          : vk::SamplerMipmapMode::eNearest,
++                        .addressModeU = address,
++                        .addressModeV = address,
++                        .addressModeW = address,
++                        .anisotropyEnable = anisotropy > 1.0f,
++                        .maxAnisotropy = anisotropy,
++                        .maxLod = vk::LodClampNone,
++                        .borderColor = wrap == 4 ? vk::BorderColor::eFloatOpaqueWhite
++                                                 : vk::BorderColor::eFloatOpaqueBlack,
++                    }),
++                    "createSampler");
++    return sampler;
++}
++
++// --- Barriers and targets ---
++
++void EndRendering();
++void Transition(vk::CommandBuffer commands, Image& image, const UseInfo& from, const UseInfo& to);
++
++// --- A frame's passes in files, for finding what draws wrong ---
++
++// A file named "go" in user\renderer_dump has two frames written there: frame.txt, each pass with
++// its draws, and the pass's targets as pass<n>_<i>.raw, every fourth pixel of every fourth row.
++struct Dump {
++    bool active = false;
++    u32 frames = 2; // left to record
++    u32 pass = 0;
++    std::string text;
++    struct Copy {
++        std::filesystem::path file;
++        BufferRef buffer;
++        u32 width, height, pixel;
++    };
++    std::vector<Copy> copies;
++} g_dump;
++
++template <typename... Args>
++void Note(fmt::format_string<Args...> format, Args&&... args) {
++    if (g_dump.active) {
++        g_dump.text += fmt::format(format, std::forward<Args>(args)...) + "\n";
++    }
++}
++
++void DumpImage(Image& image, u32 index, u32 layer) {
++    if (!g_dump.active || BlockOf(image.desc.format).edge > 1) {
++        return;
++    }
++    const auto& d = image.desc;
++    const u32 pixel = BlockOf(d.format).size;
++    const auto name = fmt::format("pass{:03}_{}.raw", g_dump.pass, index);
++    Note("  -> {} {} {}x{} {} layer {} image {:x}", name, d.name, d.width, d.height,
++         vk::to_string(d.format), layer, u64(VkImage(image.handle)));
++    auto buffer = NewBuffer(size_t(d.width) * d.height * pixel,
++                            vk::BufferUsageFlagBits::eTransferDst, true, false);
++    const auto commands = g_current->commands;
++    Transition(commands, image, Info(image.use), Info(Use::CopyFrom));
++    commands.copyImageToBuffer(
++        image.handle, vk::ImageLayout::eTransferSrcOptimal, buffer->handle,
++        vk::BufferImageCopy{
++            .imageSubresource{.aspectMask = IsDepth(d.format) ? vk::ImageAspectFlagBits::eDepth
++                                                              : vk::ImageAspectFlagBits::eColor,
++                              .baseArrayLayer = layer,
++                              .layerCount = 1},
++            .imageExtent{d.width, d.height, 1}});
++    Transition(commands, image, Info(Use::CopyFrom), Info(image.use));
++    g_dump.copies.push_back(
++        {g_device.pipeline_cache.parent_path().parent_path() / "renderer_dump" / name, buffer,
++         d.width, d.height, pixel});
++}
++
++// A buffer's first bytes, as a dispatch leaves it: pass<n>_b<binding>.bin.
++void DumpBuffer(const Buffer& source, u32 binding) {
++    const auto name = fmt::format("pass{:03}_b{}.bin", g_dump.pass, binding);
++    const u32 size = u32(std::min<size_t>(source.size, 1 << 18)) & ~3u;
++    auto buffer = NewBuffer(size, vk::BufferUsageFlagBits::eTransferDst, true, false);
++    g_current->commands.copyBuffer(source.handle, buffer->handle, vk::BufferCopy{.size = size});
++    g_dump.copies.push_back(
++        {g_device.pipeline_cache.parent_path().parent_path() / "renderer_dump" / name, buffer, size, 1, 0});
++}
++
++void StartDump() {
++    std::error_code error;
++    const auto folder = g_device.pipeline_cache.parent_path().parent_path() / "renderer_dump";
++    if (g_dump.active) {
++        Note("--- the next frame ---");
++    } else if (g_frame % 30 == 0 && !g_device.pipeline_cache.empty() &&
++        std::filesystem::remove(folder / "go", error)) {
++        g_dump = {.active = true};
++    }
++}
++
++void FinishDump() {
++    if (!g_dump.active || --g_dump.frames != 0) {
++        return;
++    }
++    {
++        std::scoped_lock lock{*g_device.submit_mutex};
++        (void)g_device.device.waitIdle();
++    }
++    for (const auto& copy : g_dump.copies) {
++        std::ofstream file{copy.file, std::ios::binary | std::ios::trunc};
++        if (copy.pixel == 0) {
++            file.write(reinterpret_cast<const char*>(copy.buffer->mapped), copy.width);
++            continue;
++        }
++        for (u32 y = 0; y < copy.height; y += 4) {
++            for (u32 x = 0; x < copy.width; x += 4) {
++                file.write(reinterpret_cast<const char*>(copy.buffer->mapped) +
++                               (size_t(y) * copy.width + x) * copy.pixel,
++                           copy.pixel);
++            }
++        }
++    }
++    if (!g_dump.copies.empty()) {
++        std::ofstream{g_dump.copies[0].file.parent_path() / "frame.txt"} << g_dump.text;
++    }
++    g_dump = {};
++}
++
++void Transition(vk::CommandBuffer commands, Image& image, const UseInfo& from, const UseInfo& to) {
++    const vk::ImageMemoryBarrier2 barrier{
++        .srcStageMask = from.stages,
++        .srcAccessMask = from.access,
++        .dstStageMask = to.stages,
++        .dstAccessMask = to.access,
++        .oldLayout = from.layout,
++        .newLayout = to.layout,
++        .image = image.handle,
++        .subresourceRange = image.All(),
++    };
++    commands.pipelineBarrier2({.imageMemoryBarrierCount = 1, .pImageMemoryBarriers = &barrier});
++}
++
++void Require(Image& image, Use use) {
++    if (image.use == use) {
++        return;
++    }
++    EndRendering();
++    Transition(Commands(), image, Info(image.use), Info(use));
++    image.use = use;
++}
++
++// What was written is seen by what follows. The engine orders its passes with barriers of its own;
++// one of ours before each pass and dispatch does the same.
++void OrderPasses() {
++    const vk::MemoryBarrier2 barrier{
++        .srcStageMask = Stage2::eAllCommands,
++        .srcAccessMask = Access2::eMemoryWrite,
++        .dstStageMask = Stage2::eAllCommands,
++        .dstAccessMask = Access2::eMemoryRead | Access2::eMemoryWrite,
++    };
++    Commands().pipelineBarrier2({.memoryBarrierCount = 1, .pMemoryBarriers = &barrier});
++}
++
++bool IsTarget(const Image* image) {
++    const auto& t = g_state.targets;
++    return image && (image == t.depth.image.get() ||
++                     std::ranges::any_of(t.colors, [&](const Target& c) {
++                         return c.image.get() == image;
++                     }));
++}
++
++void BeginRendering() {
++    const bool clear = std::exchange(g_state.pending_clear, false);
++    auto& t = g_state.targets;
++    vk::Extent2D area{0xFFFF, 0xFFFF};
++    const auto attach = [&](Target& target, vk::ClearValue value) -> vk::RenderingAttachmentInfo {
++        if (!target.image) {
++            return {};
++        }
++        Image& image = *target.image;
++        const bool depth = IsDepth(image.desc.format);
++        if ((image.use != Use::Feedback && image.use != Use::DepthRead) || (clear && target.clear)) {
++            Require(image, depth ? Use::Depth : Use::Color);
++        }
++        area.width = std::min(area.width, image.desc.width);
++        area.height = std::min(area.height, image.desc.height);
++        return {
++            .imageView = image.View(vk::ImageViewType::e2D, Aspects(image.desc.format), false,
++                                    target.slice < 0 ? 0 : u32(target.slice), 1, 1),
++            .imageLayout = Info(image.use).layout,
++            .loadOp = clear && target.clear ? vk::AttachmentLoadOp::eClear
++                                            : vk::AttachmentLoadOp::eLoad,
++            .storeOp = image.use == Use::DepthRead ? vk::AttachmentStoreOp::eNone
++                                                   : vk::AttachmentStoreOp::eStore,
++            .clearValue = value,
++        };
++    };
++    std::vector<vk::RenderingAttachmentInfo> colors;
++    for (auto& color : t.colors) {
++        colors.push_back(attach(color, {.color{.float32 = t.clear_color}}));
++    }
++    const auto depth = attach(t.depth, {.depthStencil{t.clear_depth, t.clear_stencil}});
++    const bool has_stencil =
++        t.depth.image && (Aspects(t.depth.image->desc.format) & vk::ImageAspectFlagBits::eStencil);
++    OrderPasses();
++    Commands().beginRendering({
++        .renderArea{.extent = area},
++        .layerCount = 1,
++        .colorAttachmentCount = u32(colors.size()),
++        .pColorAttachments = colors.data(),
++        .pDepthAttachment = t.depth.image ? &depth : nullptr,
++        .pStencilAttachment = has_stencil ? &depth : nullptr,
++    });
++    g_rendering = true;
++    Note("pass {}: {}x{} viewport {} {} {} {}{}", g_dump.pass, area.width, area.height, t.x, t.y,
++         t.width, t.height,
++         clear ? fmt::format(" clear {} {} {} {} depth {} {}", t.clear_color[0], t.clear_color[1],
++                             t.clear_color[2], t.clear_color[3], t.clear_depth,
++                             t.depth.clear ? "cleared" : "kept")
++               : "");
++}
++
++void EndRendering() {
++    if (!g_rendering && g_state.pending_clear) {
++        BeginRendering();
++    }
++    if (g_rendering) {
++        g_current->commands.endRendering();
++        g_rendering = false;
++        if (g_dump.active) {
++            u32 index = 0;
++            for (auto& color : g_state.targets.colors) {
++                DumpImage(*color.image, index++, color.slice < 0 ? 0 : u32(color.slice));
++            }
++            if (auto& depth = g_state.targets.depth; depth.image) {
++                DumpImage(*depth.image, index, depth.slice < 0 ? 0 : u32(depth.slice));
++            }
++            ++g_dump.pass;
++        }
++    }
++}
++
++// --- Descriptors ---
++
++vk::DescriptorSet NewSet(vk::DescriptorSetLayout layout) {
++    for (;;) {
++        auto& pools = g_current->descriptor_pools;
++        if (g_current->descriptor_pool == pools.size()) {
++            constexpr u32 sets = 512;
++            const std::array<vk::DescriptorPoolSize, 5> sizes{{
++                {vk::DescriptorType::eUniformBuffer, sets * 10},
++                {vk::DescriptorType::eSampledImage, sets * 16},
++                {vk::DescriptorType::eSampler, sets * 16},
++                {vk::DescriptorType::eStorageBuffer, sets * 6},
++                {vk::DescriptorType::eStorageImage, sets * 2},
++            }};
++            pools.push_back(Check(g_device.device.createDescriptorPool(
++                                      {.maxSets = sets,
++                                       .poolSizeCount = u32(sizes.size()),
++                                       .pPoolSizes = sizes.data()}),
++                                  "createDescriptorPool"));
++        }
++        vk::DescriptorSet set;
++        const vk::DescriptorSetAllocateInfo info{.descriptorPool = pools[g_current->descriptor_pool],
++                                                 .descriptorSetCount = 1,
++                                                 .pSetLayouts = &layout};
++        if (g_device.device.allocateDescriptorSets(&info, &set) == vk::Result::eSuccess) {
++            return set;
++        }
++        ++g_current->descriptor_pool;
++    }
++}
++
++// Once for each program and slot whose resource is not what the program declares.
++void NoteMismatch(const Program& program, const ProgramResource& r, const Image& image) {
++    static std::unordered_set<u64> noted;
++    if (noted.insert(program.hash ^ (u64(r.binding) << 48)).second) {
++        LOG_WARNING(Render_Vulkan,
++                    "rb4 renderer: program {:#x} reads slot {} as dimension {}{}, but {} is {}",
++                    program.hash, r.slot, r.dimension, r.arrayed ? " array" : "", image.desc.name,
++                    vk::to_string(image.desc.type));
++    }
++}
++
++vk::ImageView ViewFor(const Program& program, const ProgramResource& r, Image& image,
++                      bool stencil) {
++    const bool writable = r.kind == ResourceKind::WritableTexture;
++    const auto& d = image.desc;
++    using V = vk::ImageViewType;
++    V type = V::e2D;
++    bool fits = true;
++    switch (r.dimension) {
++    case 1:
++        type = r.arrayed ? V::e2DArray : V::e2D;
++        fits = d.type == vk::ImageType::e2D;
++        break;
++    case 2:
++        type = V::e3D;
++        fits = d.type == vk::ImageType::e3D;
++        break;
++    case 3:
++        type = r.arrayed ? V::eCubeArray : V::eCube;
++        fits = d.cube;
++        break;
++    default:
++        fits = false;
++    }
++    if (!fits || (writable && !image.storage)) {
++        NoteMismatch(program, r, image);
++        return {};
++    }
++    vk::ImageAspectFlags aspect = Aspects(d.format);
++    if (IsDepth(d.format)) {
++        aspect = stencil ? vk::ImageAspectFlagBits::eStencil : vk::ImageAspectFlagBits::eDepth;
++    }
++    const u32 layers = r.arrayed ? d.layers : r.dimension == 3 ? 6 : 1;
++    return image.View(type, aspect, writable, 0, layers, writable ? 1 : d.mips,
++                      !writable && d.opaque);
++}
++
++bool WritesDepth() {
++    return g_state.depth == 1 || g_state.depth == 4 || g_state.stencil == 1 || g_state.stencil == 3;
++}
++
++// The images a program reads and writes, in the layouts it needs.
++void RequireResources(StageIndex stage, bool drawing) {
++    auto& s = g_stages[stage];
++    for (const auto& r : s.program->reflection.resources) {
++        const bool writable = r.kind == ResourceKind::WritableTexture;
++        if (!writable && r.kind != ResourceKind::Texture) {
++            continue;
++        }
++        for (u32 i = 0; i < r.count; ++i) {
++            const auto& slots_size = writable ? s.writable.size() : s.textures.size();
++            if (r.slot + i >= slots_size) {
++                continue;
++            }
++            Image* image =
++                (writable ? s.writable[r.slot + i] : s.textures[r.slot + i]).image.get();
++            if (!image) {
++                continue;
++            }
++            if (drawing && IsTarget(image)) {
++                // Once read and written in a pass, it stays so until the pass ends.
++                if (image->use != Use::Feedback) {
++                    Require(*image, IsDepth(image->desc.format) && !WritesDepth() ? Use::DepthRead
++                                                                                  : Use::Feedback);
++                }
++            } else if (writable) {
++                Require(*image, Use::Storage);
++            } else if (image->use != Use::Storage || drawing ||
++                       std::ranges::none_of(s.writable,
++                                            [&](const Resource& w) { return w.image.get() == image; })) {
++                Require(*image, Use::Sampled);
++            }
++        }
++    }
++}
++
++void NoteResources(StageIndex stage) {
++    const auto& s = g_stages[stage];
++    if (!g_dump.active || !s.program) {
++        return;
++    }
++    std::string line = fmt::format("    {:#x}:", s.program->hash);
++    for (const auto& r : s.program->reflection.resources) {
++        const bool writable = r.kind == ResourceKind::WritableTexture ||
++                              r.kind == ResourceKind::WritableBuffer;
++        if (r.kind == ResourceKind::Constants) {
++            const auto& constants = s.constants[r.slot];
++            line += fmt::format(" b{}{}", r.slot, constants.buffer ? "" : "=none");
++            for (const auto& block : g_current->memory) {
++                if (block->handle == constants.buffer) {
++                    line += "[";
++                    for (u32 i = 0; i < std::min<u64>(constants.range / 4, 48); ++i) {
++                        float value;
++                        std::memcpy(&value, block->mapped + constants.offset + i * 4, 4);
++                        line += fmt::format("{}{:.5g}", i ? " " : "", value);
++                    }
++                    line += "]";
++                }
++            }
++        } else if (r.kind == ResourceKind::Sampler) {
++            line += s.samplers[r.slot] ? "" : fmt::format(" s{}=none", r.slot);
++        } else {
++            const auto& resource = writable ? s.writable[r.slot] : s.textures[r.slot];
++            line += fmt::format(" {}{}={}", writable ? 'u' : 't', r.slot,
++                                resource.image    ? resource.image->desc.name
++                                : resource.buffer ? fmt::format("buffer({})", resource.buffer->size)
++                                                  : "none");
++        }
++    }
++    Note("{}", line);
++}
++
++vk::DescriptorSet WriteSet(StageIndex stage) {
++    auto& s = g_stages[stage];
++    const Program& program = *s.program;
++    const auto& resources = program.reflection.resources;
++    if (resources.empty()) {
++        return {};
++    }
++    const vk::DescriptorSet set = NewSet(program.layout);
++    static std::vector<vk::WriteDescriptorSet> writes;
++    static std::vector<vk::DescriptorImageInfo> images;
++    static std::vector<vk::DescriptorBufferInfo> buffers;
++    writes.clear(), images.clear(), buffers.clear();
++    images.reserve(512), buffers.reserve(512);
++    for (const auto& r : resources) {
++        vk::WriteDescriptorSet write{.dstSet = set,
++                                     .dstBinding = r.binding,
++                                     .descriptorCount = r.count,
++                                     .descriptorType = DescriptorOf(r.kind),
++                                     .pImageInfo = images.data() + images.size(),
++                                     .pBufferInfo = buffers.data() + buffers.size()};
++        for (u32 i = 0; i < r.count; ++i) {
++            const u32 slot = r.slot + i;
++            switch (r.kind) {
++            case ResourceKind::Constants: {
++                const auto info = slot < kMaxConstants ? s.constants[slot]
++                                                       : vk::DescriptorBufferInfo{};
++                buffers.push_back(info.buffer ? info
++                                              : vk::DescriptorBufferInfo{.range = vk::WholeSize});
++                break;
++            }
++            case ResourceKind::Sampler:
++                images.push_back({.sampler = slot < kMaxSamplers && s.samplers[slot]
++                                                 ? s.samplers[slot]
++                                                 : g_default_sampler});
++                break;
++            case ResourceKind::Texture:
++            case ResourceKind::WritableTexture: {
++                const auto* resource = r.kind == ResourceKind::Texture
++                                           ? (slot < kMaxTextures ? &s.textures[slot] : nullptr)
++                                           : (slot < kMaxWritable ? &s.writable[slot] : nullptr);
++                Image* image = resource ? resource->image.get() : nullptr;
++                images.push_back({.imageView = image ? ViewFor(program, r, *image, resource->stencil)
++                                                     : vk::ImageView{},
++                                  .imageLayout = image ? Info(image->use).layout
++                                                       : vk::ImageLayout::eShaderReadOnlyOptimal});
++                break;
++            }
++            case ResourceKind::Buffer:
++            case ResourceKind::WritableBuffer: {
++                const auto* resource = r.kind == ResourceKind::Buffer
++                                           ? (slot < kMaxTextures ? &s.textures[slot] : nullptr)
++                                           : (slot < kMaxWritable ? &s.writable[slot] : nullptr);
++                const Buffer* buffer = resource ? resource->buffer.get() : nullptr;
++                buffers.push_back({.buffer = buffer ? buffer->handle : vk::Buffer{},
++                                   .range = vk::WholeSize});
++                break;
++            }
++            }
++        }
++        writes.push_back(write);
++    }
++    g_device.device.updateDescriptorSets(writes, {});
++    return set;
++}
++
++// --- Pipelines ---
++
++struct VertexAttribute {
++    u32 stream;
++    vk::Format format;
++    u32 offset;
++};
++struct VertexLayout {
++    u32 stride;
++    std::vector<VertexAttribute> attributes;
++};
++// The engine's vertex types (Forge's RndVertexType order): Color, ColorTex, Unskinned, Skinned,
++// PosOnly, Particle, UnskinnedCompressed, SkinnedCompressed. Streams: 0 position, 1 normal,
++// 2 tangent, 3 bitangent, 4 color, 5 the texture coordinates, 6 the bone weights (a particle's
++// own data), 7 the bones.
++const VertexLayout& LayoutOf(u32 vertex_type) {
++    using F = vk::Format;
++    constexpr F f2 = F::eR32G32Sfloat, f3 = F::eR32G32B32Sfloat, f4 = F::eR32G32B32A32Sfloat,
++                h4 = F::eR16G16B16A16Sfloat, n4 = F::eR16G16B16A16Snorm, u4 = F::eR8G8B8A8Uint;
++    static const VertexLayout layouts[] = {
++        {28, {{0, f3, 0}, {4, f4, 12}}},
++        {36, {{0, f3, 0}, {4, f4, 12}, {5, f2, 28}}},
++        {80, {{0, f3, 0}, {1, f3, 12}, {2, f3, 24}, {3, f3, 36}, {4, f4, 48}, {5, f4, 64}}},
++        {100,
++         {{0, f3, 0}, {1, f3, 12}, {2, f3, 24}, {3, f3, 36}, {4, f4, 48}, {5, f4, 64}, {6, f4, 80},
++          {7, u4, 96}}},
++        {12, {{0, f3, 0}}},
++        {52, {{0, f3, 0}, {4, f4, 12}, {5, f2, 28}, {6, f4, 36}}},
++        {52, {{0, f3, 0}, {1, n4, 12}, {2, n4, 20}, {3, n4, 28}, {4, h4, 36}, {5, h4, 44}}},
++        {64,
++         {{0, f3, 0}, {1, n4, 12}, {2, n4, 20}, {3, n4, 28}, {4, h4, 36}, {5, h4, 44},
++          {6, F::eR16G16B16A16Unorm, 52}, {7, u4, 60}}},
++    };
++    return layouts[std::min<u32>(vertex_type, std::size(layouts) - 1)];
++}
++constexpr u32 kSkinned = 3;
++
++// An instance's streams, 8 to 16: its transform, its normals' transform, its state and parameters.
++constexpr VertexAttribute kInstanceAttributes[] = {
++    {8, vk::Format::eR32G32B32A32Sfloat, 0},   {9, vk::Format::eR32G32B32A32Sfloat, 16},
++    {10, vk::Format::eR32G32B32A32Sfloat, 32}, {11, vk::Format::eR32G32B32Sfloat, 48},
++    {12, vk::Format::eR32G32B32Sfloat, 60},    {13, vk::Format::eR32G32B32Sfloat, 72},
++    {14, vk::Format::eR32Uint, 84},            {15, vk::Format::eR32G32B32A32Sfloat, 88},
++    {16, vk::Format::eR32G32B32A32Sfloat, 104},
++};
++
++// The pipelines used, one to a line, kept for BuildKnown in the next runs.
++std::filesystem::path KeptList() {
++    auto path = g_device.pipeline_cache;
++    return path.empty() ? path : path.replace_extension(".txt");
++}
++void Remember(const std::string& line) {
++    static std::mutex mutex;
++    static std::unordered_set<std::string> kept;
++    std::scoped_lock lock{mutex};
++    if (KeptList().empty()) {
++        return;
++    }
++    if (kept.empty()) {
++        std::ifstream file{KeptList()};
++        std::string old;
++        while (std::getline(file, old)) {
++            kept.insert(old);
++        }
++    }
++    if (kept.insert(line).second) {
++        std::ofstream{KeptList(), std::ios::app} << line << "\n";
++    }
++}
++
++struct PipelineKey {
++    Program* vertex;
++    Program* pixel;
++    std::array<vk::Format, kMaxTargets> colors;
++    vk::Format depth;
++    u32 num_colors;
++    u32 write_mask; // 4 bits a target
++    u32 vertex_type;
++    u32 topology_class;
++    u32 blend;
++    u32 solid;
++    u32 unused; // no padding: keys are compared by their bytes
++    bool operator==(const PipelineKey& other) const {
++        return std::memcmp(this, &other, sizeof(*this)) == 0;
++    }
++};
++static_assert(std::has_unique_object_representations_v<PipelineKey>);
++struct PipelineKeyHash {
++    size_t operator()(const PipelineKey& key) const {
++        u64 hash = 0xcbf29ce484222325;
++        const auto* bytes = reinterpret_cast<const u8*>(&key);
++        for (size_t i = 0; i < sizeof(key); ++i) {
++            hash = (hash ^ bytes[i]) * 0x100000001b3;
++        }
++        return size_t(hash);
++    }
++};
++struct Pipeline {
++    vk::Pipeline handle;
++    vk::PipelineLayout layout;
++};
++OnceMap<PipelineKey, Pipeline, PipelineKeyHash> g_pipelines;
++
++vk::PipelineColorBlendAttachmentState BlendOf(u32 mode) {
++    using B = vk::BlendFactor;
++    using O = vk::BlendOp;
++    struct Equation {
++        B source;
++        O op;
++        B destination;
++    };
++    // By RndBlendMode: source alpha, source alpha add, premultiplied alpha, screen, destination,
++    // source (off), add, subtract, multiply, lighten, darken, decal lit.
++    constexpr Equation equations[] = {
++        {B::eSrcAlpha, O::eAdd, B::eOneMinusSrcAlpha},
++        {B::eSrcAlpha, O::eAdd, B::eOne},
++        {B::eOne, O::eAdd, B::eOneMinusSrcAlpha},
++        {B::eOneMinusDstColor, O::eAdd, B::eOne},
++        {B::eZero, O::eAdd, B::eOne},
++        {B::eOne, O::eAdd, B::eZero},
++        {B::eOne, O::eAdd, B::eOne},
++        {B::eOne, O::eSubtract, B::eOne},
++        {B::eDstColor, O::eAdd, B::eZero},
++        {B::eOne, O::eMax, B::eOne},
++        {B::eOne, O::eMin, B::eOne},
++        {B::eSrcAlpha, O::eAdd, B::eOne},
++    };
++    const auto& e = equations[mode < std::size(equations) ? mode : 5];
++    return {.blendEnable = mode != 5 && mode < std::size(equations),
++            .srcColorBlendFactor = e.source,
++            .dstColorBlendFactor = e.destination,
++            .colorBlendOp = e.op,
++            .srcAlphaBlendFactor = e.source,
++            .dstAlphaBlendFactor = e.destination,
++            .alphaBlendOp = e.op};
++}
++
++void MakePipeline(const PipelineKey& key, Pipeline& made) {
++    const u32 inputs = key.vertex->reflection.inputs;
++    const auto& layout = LayoutOf(key.vertex_type);
++    // 0: the vertices; 1: one default vertex, for the streams they lack; 2: the instances.
++    const std::array<vk::VertexInputBindingDescription, 3> bindings{{
++        {0, layout.stride, vk::VertexInputRate::eVertex},
++        {1, 0, vk::VertexInputRate::eVertex},
++        {2, kInstanceStride, vk::VertexInputRate::eInstance},
++    }};
++    std::vector<vk::VertexInputAttributeDescription> attributes;
++    u32 given = 0;
++    const auto give = [&](const VertexAttribute& a, u32 binding) {
++        if ((inputs >> a.stream & 1) && !(given >> a.stream & 1)) {
++            attributes.push_back({a.stream, binding, a.format, a.offset});
++            given |= 1u << a.stream;
++        }
++    };
++    for (const auto& a : layout.attributes) {
++        give(a, 0);
++    }
++    for (const auto& a : LayoutOf(kSkinned).attributes) {
++        give(a, 1);
++    }
++    for (const auto& a : kInstanceAttributes) {
++        give(a, 2);
++    }
++    if (given != inputs) {
++        LOG_WARNING(Render_Vulkan, "rb4 renderer: vertex program {:#x} reads streams {:#x}",
++                    key.vertex->hash, inputs);
++    }
++    const vk::PipelineVertexInputStateCreateInfo vertex_input{
++        .vertexBindingDescriptionCount = u32(bindings.size()),
++        .pVertexBindingDescriptions = bindings.data(),
++        .vertexAttributeDescriptionCount = u32(attributes.size()),
++        .pVertexAttributeDescriptions = attributes.data(),
++    };
++
++    std::array<vk::PipelineShaderStageCreateInfo, 2> stages{{
++        {.stage = vk::ShaderStageFlagBits::eVertex, .module = key.vertex->module, .pName = "main"},
++        {.stage = vk::ShaderStageFlagBits::eFragment, .pName = "main"},
++    }};
++    std::array<vk::DescriptorSetLayout, 2> set_layouts{key.vertex->layout};
++    if (key.pixel) {
++        stages[1].module = key.pixel->module;
++        set_layouts[1] = key.pixel->layout;
++    }
++    const u32 num_stages = key.pixel ? 2 : 1;
++    made.layout = Check(g_device.device.createPipelineLayout(
++                                  {.setLayoutCount = num_stages, .pSetLayouts = set_layouts.data()}),
++                              "createPipelineLayout");
++
++    std::array<vk::PipelineColorBlendAttachmentState, kMaxTargets> blends;
++    for (u32 i = 0; i < key.num_colors; ++i) {
++        blends[i] = BlendOf(key.blend);
++        const auto features =
++            g_device.physical.getFormatProperties(key.colors[i]).optimalTilingFeatures;
++        if (!(features & vk::FormatFeatureFlagBits::eColorAttachmentBlend)) {
++            blends[i].blendEnable = false;
++        }
++        blends[i].colorWriteMask = vk::ColorComponentFlags(key.write_mask >> (i * 4) & 0xF);
++    }
++    constexpr vk::PrimitiveTopology topologies[] = {vk::PrimitiveTopology::ePointList,
++                                                    vk::PrimitiveTopology::eLineList,
++                                                    vk::PrimitiveTopology::eTriangleList};
++    const vk::PipelineInputAssemblyStateCreateInfo assembly{.topology =
++                                                                topologies[key.topology_class]};
++    const vk::PipelineViewportStateCreateInfo viewport{};
++    const vk::PipelineRasterizationStateCreateInfo rasterization{
++        .polygonMode = key.solid ? vk::PolygonMode::eFill : vk::PolygonMode::eLine,
++        .lineWidth = 1.0f,
++    };
++    const vk::PipelineMultisampleStateCreateInfo multisample{.rasterizationSamples =
++                                                                 vk::SampleCountFlagBits::e1};
++    const vk::PipelineDepthStencilStateCreateInfo depth_stencil{};
++    const vk::PipelineColorBlendStateCreateInfo blend{.attachmentCount = key.num_colors,
++                                                      .pAttachments = blends.data()};
++    using D = vk::DynamicState;
++    constexpr std::array dynamic{D::eViewportWithCount,   D::eScissorWithCount,
++                                 D::eCullMode,            D::eFrontFace,
++                                 D::ePrimitiveTopology,   D::eDepthTestEnable,
++                                 D::eDepthWriteEnable,    D::eDepthCompareOp,
++                                 D::eStencilTestEnable,   D::eStencilOp,
++                                 D::eStencilCompareMask,  D::eStencilWriteMask,
++                                 D::eStencilReference};
++    const vk::PipelineDynamicStateCreateInfo dynamic_state{
++        .dynamicStateCount = u32(dynamic.size()), .pDynamicStates = dynamic.data()};
++    const bool has_stencil =
++        key.depth != vk::Format::eUndefined && (Aspects(key.depth) & vk::ImageAspectFlagBits::eStencil);
++    const vk::PipelineRenderingCreateInfo rendering{
++        .colorAttachmentCount = key.num_colors,
++        .pColorAttachmentFormats = key.colors.data(),
++        .depthAttachmentFormat = key.depth,
++        .stencilAttachmentFormat = has_stencil ? key.depth : vk::Format::eUndefined,
++    };
++    const vk::GraphicsPipelineCreateInfo info{
++        .pNext = &rendering,
++        .stageCount = num_stages,
++        .pStages = stages.data(),
++        .pVertexInputState = &vertex_input,
++        .pInputAssemblyState = &assembly,
++        .pViewportState = &viewport,
++        .pRasterizationState = &rasterization,
++        .pMultisampleState = &multisample,
++        .pDepthStencilState = &depth_stencil,
++        .pColorBlendState = &blend,
++        .pDynamicState = &dynamic_state,
++        .layout = made.layout,
++    };
++    const auto result = g_device.device.createGraphicsPipeline(g_pipeline_cache, info);
++    if (result.result != vk::Result::eSuccess) {
++        LOG_ERROR(Render_Vulkan, "rb4 renderer: no pipeline for programs {:#x} and {:#x}: {}",
++                  key.vertex->hash, key.pixel ? key.pixel->hash : 0, vk::to_string(result.result));
++    } else {
++        made.handle = result.value;
++        ++g_num_pipelines;
++        Remember(fmt::format("draw {:x} {} {:x} {} {} {} {} {} {:x} {} {}", key.vertex->hash,
++                             int(key.vertex->clip_distances), key.pixel ? key.pixel->hash : 0,
++                             key.vertex_type, key.topology_class, key.blend, key.solid,
++                             int(key.depth), key.write_mask, key.num_colors,
++                             fmt::join(std::span{key.colors}.first(key.num_colors) |
++                                           std::views::transform([](vk::Format f) { return int(f); }),
++                                       " ")));
++    }
++}
++
++const Pipeline& PipelineFor(const PipelineKey& key) {
++    return g_pipelines.Get(key, [&](Pipeline& made) { MakePipeline(key, made); });
++}
++
++void MakeCompute(Program& program) {
++    program.compute_layout = Check(g_device.device.createPipelineLayout(
++                                       {.setLayoutCount = 1, .pSetLayouts = &program.layout}),
++                                   "createPipelineLayout");
++    program.compute = Check(g_device.device.createComputePipeline(
++                                g_pipeline_cache, {.stage{.stage = vk::ShaderStageFlagBits::eCompute,
++                                                          .module = program.module,
++                                                          .pName = "main"},
++                                                   .layout = program.compute_layout}),
++                            "createComputePipeline");
++    ++g_num_pipelines;
++    Remember(fmt::format("dispatch {:x}", program.hash));
++}
++
++// Builds every pipeline the lists name, so that drawing with one for the first time does not stall
++// the game: the release's list, then this player's.
++void BuildKnown() {
++    const auto started = std::chrono::steady_clock::now();
++    size_t built = 0;
++    for (const auto& path : {g_device.known_pipelines, KeptList()}) {
++        std::ifstream file{path};
++        std::string line;
++        while (std::getline(file, line)) {
++            std::istringstream in{line};
++            std::string kind;
++            u64 vertex = 0, pixel = 0;
++            in >> kind >> std::hex >> vertex >> std::dec;
++            if (kind == "dispatch") {
++                built += ProgramOf(vertex, kCompute, false) != nullptr;
++                continue;
++            }
++            bool clip = false;
++            int depth = 0;
++            PipelineKey key{};
++            in >> clip >> std::hex >> pixel >> std::dec >> key.vertex_type >> key.topology_class >>
++                key.blend >> key.solid >> depth >> std::hex >> key.write_mask >> std::dec >>
++                key.num_colors;
++            key.depth = vk::Format(depth);
++            if (kind != "draw" || !in || key.num_colors > kMaxTargets || key.topology_class > 2) {
++                continue;
++            }
++            for (u32 i = 0; i < key.num_colors; ++i) {
++                int format = 0;
++                in >> format;
++                key.colors[i] = vk::Format(format);
++            }
++            key.vertex = ProgramOf(vertex, kVertex, clip);
++            key.pixel = pixel ? ProgramOf(pixel, kPixel, false) : nullptr;
++            if (in && key.vertex && (key.pixel || !pixel)) {
++                built += PipelineFor(key).handle ? 1 : 0;
++            }
++        }
++    }
++    LOG_INFO(Render_Vulkan, "rb4 renderer: {} known pipelines built in {} ms", built,
++             std::chrono::duration_cast<std::chrono::milliseconds>(
++                 std::chrono::steady_clock::now() - started)
++                 .count());
++}
++
++BufferRef g_default_vertex;
++
++void Start() {
++    ASSERT_MSG(g_device.device, "rb4 renderer: the game draws before the window's device exists");
++    const vk::SemaphoreTypeCreateInfo type{.semaphoreType = vk::SemaphoreType::eTimeline};
++    g_timeline = Check(g_device.device.createSemaphore({.pNext = &type}), "createSemaphore");
++    std::string kept;
++    if (std::ifstream file{g_device.pipeline_cache, std::ios::binary}) {
++        kept.assign(std::istreambuf_iterator<char>(file), {});
++    }
++    // The driver leaves out what is another GPU's or version's.
++    g_pipeline_cache = Check(g_device.device.createPipelineCache(
++                                 {.initialDataSize = kept.size(), .pInitialData = kept.data()}),
++                             "createPipelineCache");
++    for (auto& frame : g_frames) {
++        frame.pool = Check(g_device.device.createCommandPool(
++                               {.flags = vk::CommandPoolCreateFlagBits::eTransient,
++                                .queueFamilyIndex = g_device.queue_family}),
++                           "createCommandPool");
++        const auto buffers = Check(g_device.device.allocateCommandBuffers(
++                                       {.commandPool = frame.pool,
++                                        .level = vk::CommandBufferLevel::ePrimary,
++                                        .commandBufferCount = 2}),
++                                   "allocateCommandBuffers");
++        frame.uploads = buffers[0];
++        frame.commands = buffers[1];
++    }
++    g_default_sampler = SamplerFor(1, 2);
++    // A unit normal, tangent and bitangent, white, and all weight on the first bone.
++    std::array<float, 25> vertex{};
++    vertex[5] = vertex[6] = vertex[10] = 1.0f;
++    vertex[12] = vertex[13] = vertex[14] = vertex[15] = 1.0f;
++    vertex[20] = 1.0f;
++    g_default_vertex = CreateBuffer(BufferUse::Vertex, vertex.data(), sizeof(vertex));
++    std::thread{BuildKnown}.detach();
++}
++
++// Written a while after the last new pipeline.
++void SavePipelineCache() {
++    static size_t saved = 0, counted = 0;
++    static u64 last_change = 0;
++    if (counted != g_num_pipelines) {
++        counted = g_num_pipelines;
++        last_change = g_frame;
++    }
++    if (saved == counted || g_frame < last_change + 300 || g_device.pipeline_cache.empty()) {
++        return;
++    }
++    saved = counted;
++    const auto data = g_device.device.getPipelineCacheData(g_pipeline_cache);
++    if (data.result != vk::Result::eSuccess) {
++        return;
++    }
++    std::error_code error;
++    auto part = g_device.pipeline_cache;
++    part += ".part";
++    std::ofstream file{part, std::ios::binary | std::ios::trunc};
++    file.write(reinterpret_cast<const char*>(data.value.data()), s64(data.value.size()));
++    file.close();
++    if (file) {
++        std::filesystem::rename(part, g_device.pipeline_cache, error);
++    }
++}
++
++void RecordUploads(vk::CommandBuffer commands) {
++    std::vector<Upload> uploads;
++    {
++        std::scoped_lock lock{g_upload_mutex};
++        uploads.swap(g_uploads);
++    }
++    for (const auto& u : uploads) {
++        if (u.image) {
++            const UseInfo unknown{vk::ImageLayout::eUndefined, Stage2::eAllCommands, {}};
++            Transition(commands, *u.image, unknown, Info(Use::CopyTo));
++            const bool blocks = BlockOf(u.image->desc.format).edge > 1;
++            if (u.staging) {
++                commands.copyBufferToImage(u.staging->handle, u.image->handle,
++                                           vk::ImageLayout::eTransferDstOptimal, u.copies);
++            } else if (IsDepth(u.image->desc.format)) {
++                commands.clearDepthStencilImage(u.image->handle,
++                                                vk::ImageLayout::eTransferDstOptimal,
++                                                vk::ClearDepthStencilValue{}, u.image->All());
++            } else if (!blocks) {
++                commands.clearColorImage(u.image->handle, vk::ImageLayout::eTransferDstOptimal,
++                                         vk::ClearColorValue{}, u.image->All());
++            }
++            Transition(commands, *u.image, Info(Use::CopyTo), Info(Use::Sampled));
++        } else if (u.staging) {
++            commands.copyBuffer(u.staging->handle, u.buffer->handle,
++                                vk::BufferCopy{.size = u.size});
++        } else {
++            commands.fillBuffer(u.buffer->handle, 0, vk::WholeSize, 0);
++        }
++    }
++    const vk::MemoryBarrier2 barrier{
++        .srcStageMask = Stage2::eAllTransfer,
++        .srcAccessMask = Access2::eTransferWrite,
++        .dstStageMask = Stage2::eAllCommands,
++        .dstAccessMask = Access2::eMemoryRead | Access2::eMemoryWrite,
++    };
++    commands.pipelineBarrier2({.memoryBarrierCount = 1, .pMemoryBarriers = &barrier});
++}
++
++} // namespace
++
++Transient Allocate(size_t size) {
++    Commands();
++    Frame& f = *g_current;
++    const size_t needed = (std::max<size_t>(size, 16) + 255) & ~size_t(255);
++    while (f.memory_index < f.memory.size() &&
++           f.memory_used + needed > f.memory[f.memory_index]->size) {
++        ++f.memory_index;
++        f.memory_used = 0;
++    }
++    if (f.memory_index == f.memory.size()) {
++        using U = vk::BufferUsageFlagBits;
++        f.memory.push_back(NewBuffer(std::max(needed, kMemoryBlock),
++                                     U::eVertexBuffer | U::eIndexBuffer | U::eUniformBuffer |
++                                         U::eStorageBuffer,
++                                     true, true));
++        f.memory_used = 0;
++    }
++    const auto& block = f.memory[f.memory_index];
++    const Transient result{block->mapped + f.memory_used, block->handle, f.memory_used};
++    f.memory_used += needed;
++    return result;
++}
++
++void SetProgram(StageIndex stage, Program* program) {
++    g_stages[stage].program = program;
++}
++void SetTexture(StageIndex stage, u32 slot, Resource resource) {
++    if (slot < kMaxTextures) {
++        g_stages[stage].textures[slot] = std::move(resource);
++    }
++}
++void SetWritable(StageIndex stage, u32 slot, Resource resource) {
++    if (slot < kMaxWritable) {
++        g_stages[stage].writable[slot] = std::move(resource);
++    }
++}
++void SetSampler(StageIndex stage, u32 slot, u32 wrap, u32 filter) {
++    if (slot < kMaxSamplers) {
++        g_stages[stage].samplers[slot] = SamplerFor(wrap, filter);
++    }
++}
++void SetConstants(StageIndex stage, u32 slot, vk::Buffer buffer, u64 offset, u64 size) {
++    if (slot < kMaxConstants) {
++        g_stages[stage].constants[slot] = {buffer, offset, std::min<u64>(size, 65536)};
++    }
++}
++void DeselectTextures(StageIndex stage, u32 count) {
++    for (u32 i = 0; i < std::min(count, kMaxTextures); ++i) {
++        g_stages[stage].textures[i] = {};
++    }
++}
++void DeselectWritables(StageIndex stage) {
++    g_stages[stage].writable.fill({});
++}
++
++void SetTargets(const Targets& targets) {
++    EndRendering(); // with the clears nothing was drawn after
++    g_state.targets = targets;
++    for (const auto& color : targets.colors) {
++        Note("target {} slice {}{}", color.image->desc.name, color.slice, color.clear ? " clear" : "");
++    }
++    if (targets.depth.image) {
++        Note("target {} slice {}{}", targets.depth.image->desc.name, targets.depth.slice,
++             targets.depth.clear ? fmt::format(" clear {}", targets.clear_depth) : "");
++    }
++    // All of an array is cleared at once; one slice, or an image without others, as its pass starts.
++    for (auto* target : [&] {
++             std::vector<Target*> all;
++             for (auto& c : g_state.targets.colors) {
++                 all.push_back(&c);
++             }
++             all.push_back(&g_state.targets.depth);
++             return all;
++         }()) {
++        if (!target->image || !target->clear) {
++            continue;
++        }
++        Image& image = *target->image;
++        if (target->slice < 0 && image.desc.layers > 1) {
++            Require(image, Use::CopyTo);
++            if (IsDepth(image.desc.format)) {
++                Commands().clearDepthStencilImage(
++                    image.handle, vk::ImageLayout::eTransferDstOptimal,
++                    vk::ClearDepthStencilValue{targets.clear_depth, targets.clear_stencil},
++                    image.All());
++            } else {
++                Commands().clearColorImage(image.handle, vk::ImageLayout::eTransferDstOptimal,
++                                           vk::ClearColorValue{.float32 = targets.clear_color},
++                                           image.All());
++            }
++            target->clear = false;
++        } else {
++            g_state.pending_clear = true;
++        }
++    }
++}
++void SetBlend(u32 mode) {
++    g_state.blend = mode;
++}
++void SetDepth(u32 mode) {
++    g_state.depth = mode;
++}
++void SetStencil(u32 mode, u8 reference, u8 read_mask, u8 write_mask) {
++    g_state.stencil = mode;
++    g_state.stencil_reference = reference;
++    g_state.stencil_read = read_mask;
++    g_state.stencil_write = write_mask;
++}
++void SetFrontFace(bool counter_clockwise) {
++    g_state.counter_clockwise = counter_clockwise;
++}
++void SetCull(u32 mode) {
++    g_state.cull = mode;
++}
++void SetFill(bool solid) {
++    g_state.solid = solid;
++}
++void SetColorWrites(u32 targets, u32 channels) {
++    g_state.write_targets = targets;
++    g_state.write_channels = channels;
++}
++
++void ResetState() {
++    SetTargets({});
++    g_state = {};
++    for (u32 stage = 0; stage < kNumStages; ++stage) {
++        DeselectTextures(StageIndex(stage), kMaxTextures);
++        DeselectWritables(StageIndex(stage));
++    }
++}
++
++u32 VertexStride(u32 vertex_type) {
++    return LayoutOf(vertex_type).stride;
++}
++
++void DrawMesh(const Draw& draw) {
++    auto& t = g_state.targets;
++    Program* const vertex = g_stages[kVertex].program;
++    Program* const pixel = g_stages[kPixel].program;
++    if (!vertex || (t.colors.empty() && !t.depth.image) || draw.instance_count == 0 ||
++        (draw.indices ? draw.index_count : draw.vertex_count) == 0) {
++        Note("  not drawn: program {}, {} targets, {} instances, {} vertices, {} indices",
++             vertex != nullptr, t.colors.size() + (t.depth.image ? 1 : 0), draw.instance_count,
++             draw.vertex_count, draw.index_count);
++        return;
++    }
++    const auto commands = Commands();
++    RequireResources(kVertex, true);
++    if (pixel) {
++        RequireResources(kPixel, true);
++    }
++    if (t.depth.image && t.depth.image->use == Use::DepthRead && WritesDepth()) {
++        Require(*t.depth.image, Use::Depth);
++    }
++    // A target this draw does not read any more goes back to being only a target.
++    if (!g_rendering) {
++        const auto back = [&](Target& target) {
++            if (!target.image ||
++                (target.image->use != Use::Feedback && target.image->use != Use::DepthRead)) {
++                return;
++            }
++            const auto reads = [&](StageIndex stage) {
++                const auto& s = g_stages[stage];
++                return s.program &&
++                       std::ranges::any_of(s.program->reflection.resources, [&](const auto& r) {
++                           return r.kind == ResourceKind::Texture && r.slot < kMaxTextures &&
++                                  s.textures[r.slot].image == target.image;
++                       });
++            };
++            if (!reads(kVertex) && !reads(kPixel)) {
++                Require(*target.image, IsDepth(target.image->desc.format) ? Use::Depth : Use::Color);
++            }
++        };
++        std::ranges::for_each(t.colors, back);
++        back(t.depth);
++        BeginRendering();
++    }
++
++    PipelineKey key{};
++    key.vertex = vertex;
++    key.pixel = pixel;
++    key.num_colors = u32(t.colors.size());
++    const u32 channels =
++        g_state.write_channels == 0 ? 0xF : g_state.write_channels == 1 ? 0x7 : 0;
++    for (u32 i = 0; i < key.num_colors; ++i) {
++        key.colors[i] = t.colors[i].image ? t.colors[i].image->desc.format : vk::Format::eUndefined;
++        if (pixel && (g_state.write_targets >> i & 1) && (pixel->reflection.outputs >> i & 1)) {
++            key.write_mask |= channels << (i * 4);
++        }
++    }
++    key.depth = t.depth.image ? t.depth.image->desc.format : vk::Format::eUndefined;
++    key.vertex_type = draw.vertex_type;
++    key.topology_class = draw.primitive == 0 ? 0 : draw.primitive <= 2 ? 1 : 2;
++    key.blend = g_state.blend;
++    key.solid = g_state.solid;
++    const Pipeline& pipeline = PipelineFor(key);
++    if (!pipeline.handle) {
++        return;
++    }
++
++    Note("  draw: {} of type {}, {} instances; blend {} depth {} stencil {} ref {} cull {} ccw {} "
++         "write {:#x}",
++         draw.indices ? draw.index_count : draw.vertex_count, draw.vertex_type,
++         draw.instance_count, g_state.blend, g_state.depth, g_state.stencil,
++         g_state.stencil_reference, g_state.cull, g_state.counter_clockwise, key.write_mask);
++    NoteResources(kVertex);
++    NoteResources(kPixel);
++    commands.bindPipeline(vk::PipelineBindPoint::eGraphics, pipeline.handle);
++    for (const StageIndex stage : {kVertex, kPixel}) {
++        if (g_stages[stage].program) {
++            if (const auto set = WriteSet(stage)) {
++                commands.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, pipeline.layout,
++                                            stage, set, {});
++            }
++        }
++    }
++
++    // The PS4's clip space has y up and depth from the viewport's own range, as Direct3D's: turned
++    // over by a negative height.
++    commands.setViewportWithCount(
++        vk::Viewport{t.x, t.y + t.height, t.width, -t.height, 0.0f, 1.0f});
++    const Image& first = t.colors.empty() ? *t.depth.image : *t.colors[0].image;
++    const s32 left = std::clamp(s32(t.x), 0, s32(first.desc.width));
++    const s32 top = std::clamp(s32(t.y), 0, s32(first.desc.height));
++    commands.setScissorWithCount(vk::Rect2D{
++        {left, top},
++        {u32(std::clamp(s32(t.x + t.width), left, s32(first.desc.width)) - left),
++         u32(std::clamp(s32(t.y + t.height), top, s32(first.desc.height)) - top)}});
++    commands.setCullMode(g_state.cull == 1   ? vk::CullModeFlagBits::eBack
++                         : g_state.cull == 2 ? vk::CullModeFlagBits::eFront
++                                             : vk::CullModeFlagBits::eNone);
++    commands.setFrontFace(g_state.counter_clockwise ? vk::FrontFace::eCounterClockwise
++                                                    : vk::FrontFace::eClockwise);
++    using T = vk::PrimitiveTopology;
++    constexpr T topologies[] = {T::ePointList, T::eLineList, T::eLineStrip, T::eTriangleList,
++                                T::eTriangleStrip};
++    commands.setPrimitiveTopology(topologies[std::min(draw.primitive, 4u)]);
++    // Depth is reversed: nearer is greater.
++    using C = vk::CompareOp;
++    commands.setDepthTestEnable(g_state.depth != 0);
++    commands.setDepthWriteEnable(g_state.depth == 1 || g_state.depth == 4);
++    commands.setDepthCompareOp(g_state.depth == 2   ? C::eEqual
++                               : g_state.depth == 4 ? C::eAlways
++                                                    : C::eGreaterOrEqual);
++    using S = vk::StencilOp;
++    constexpr auto faces = vk::StencilFaceFlagBits::eFrontAndBack;
++    const u32 stencil = g_state.stencil;
++    commands.setStencilTestEnable(stencil != 0);
++    commands.setStencilOp(faces, S::eKeep,
++                          stencil == 1 || stencil == 3 ? S::eReplace : S::eKeep, S::eKeep,
++                          stencil == 2 || stencil == 3 ? C::eEqual
++                          : stencil == 4               ? C::eNotEqual
++                          : stencil == 5               ? C::eLessOrEqual
++                                                       : C::eAlways);
++    commands.setStencilCompareMask(faces, g_state.stencil_read);
++    commands.setStencilWriteMask(faces, g_state.stencil_write);
++    commands.setStencilReference(faces, g_state.stencil_reference);
++
++    const size_t instance_bytes = size_t(draw.instance_count) * kInstanceStride;
++    const Transient instances = Allocate(instance_bytes);
++    if (draw.instances) {
++        std::memcpy(instances.data, draw.instances, instance_bytes);
++    } else {
++        std::array<float, kInstanceStride / 4> identity{};
++        identity[0] = identity[5] = identity[10] = 1.0f;
++        identity[12] = identity[16] = identity[20] = 1.0f;
++        std::memcpy(instances.data, identity.data(), sizeof(identity));
++    }
++    commands.bindVertexBuffers(0, {draw.vertices, g_default_vertex->handle, instances.buffer},
++                               {draw.vertices_offset, 0, instances.offset});
++    if (draw.indices) {
++        commands.bindIndexBuffer(draw.indices, draw.indices_offset,
++                                 draw.wide_indices ? vk::IndexType::eUint32
++                                                   : vk::IndexType::eUint16);
++        commands.drawIndexed(draw.index_count, draw.instance_count, draw.first_index, 0, 0);
++    } else {
++        commands.draw(draw.vertex_count, draw.instance_count, 0, 0);
++    }
++}
++
++void Dispatch(u32 x, u32 y, u32 z) {
++    Program* const program = g_stages[kCompute].program;
++    if (!program || x == 0 || y == 0 || z == 0) {
++        return;
++    }
++    const auto commands = Commands();
++    EndRendering();
++    RequireResources(kCompute, false);
++    OrderPasses();
++    commands.bindPipeline(vk::PipelineBindPoint::eCompute, program->compute);
++    if (const auto set = WriteSet(kCompute)) {
++        commands.bindDescriptorSets(vk::PipelineBindPoint::eCompute, program->compute_layout, 0,
++                                    set, {});
++    }
++    commands.dispatch(x, y, z);
++    if (g_dump.active) {
++        Note("dispatch {}: {} {} {}", g_dump.pass, x, y, z);
++        NoteResources(kCompute);
++        u32 index = 0;
++        for (const auto& r : program->reflection.resources) {
++            if (r.kind == ResourceKind::WritableTexture && g_stages[kCompute].writable[r.slot].image &&
++                g_stages[kCompute].writable[r.slot].image->desc.depth == 1) {
++                DumpImage(*g_stages[kCompute].writable[r.slot].image, index++, 0);
++            }
++        }
++        OrderPasses();
++        for (const auto& r : program->reflection.resources) {
++            const auto& stage = g_stages[kCompute];
++            const bool writable = r.kind == ResourceKind::WritableBuffer;
++            if (writable || r.kind == ResourceKind::Buffer) {
++                if (const auto& b = (writable ? stage.writable[r.slot] : stage.textures[r.slot]).buffer) {
++                    DumpBuffer(*b, r.binding);
++                }
++            }
++        }
++        ++g_dump.pass;
++    }
++}
++
++void BeginFrame() {
++    if (g_current) {
++        return;
++    }
++    if (!g_timeline) {
++        Start();
++    }
++    const u64 number = g_frame;
++    Frame& frame = g_frames[number % kFramesInFlight];
++    if (frame.number != 0) {
++        const vk::SemaphoreWaitInfo wait{
++            .semaphoreCount = 1, .pSemaphores = &g_timeline, .pValues = &frame.number};
++        Check(g_device.device.waitSemaphores(wait, UINT64_MAX), "waitSemaphores");
++        EmptyGrave(frame.number);
++    }
++    Check(g_device.device.resetCommandPool(frame.pool), "resetCommandPool");
++    for (const auto pool : frame.descriptor_pools) {
++        Check(g_device.device.resetDescriptorPool(pool), "resetDescriptorPool");
++    }
++    frame.descriptor_pool = 0;
++    frame.memory_index = frame.memory_used = 0;
++    frame.number = number;
++    constexpr vk::CommandBufferBeginInfo once{
++        .flags = vk::CommandBufferUsageFlagBits::eOneTimeSubmit};
++    Check(frame.commands.begin(once), "begin");
++    g_current = &frame;
++    StartDump();
++}
++
++void EndFrame(const ImageRef& picture) {
++    Commands();
++    EndRendering();
++    Frame& frame = *g_current;
++    if (picture) {
++        Require(*picture, Use::Sampled);
++    }
++    OrderPasses();
++    Check(frame.commands.end(), "end");
++    Check(frame.uploads.begin({.flags = vk::CommandBufferUsageFlagBits::eOneTimeSubmit}), "begin");
++    RecordUploads(frame.uploads);
++    Check(frame.uploads.end(), "end");
++
++    const std::array buffers{frame.uploads, frame.commands};
++    const vk::TimelineSemaphoreSubmitInfo timeline{.signalSemaphoreValueCount = 1,
++                                                   .pSignalSemaphoreValues = &frame.number};
++    const vk::SubmitInfo submit{.pNext = &timeline,
++                                .commandBufferCount = u32(buffers.size()),
++                                .pCommandBuffers = buffers.data(),
++                                .signalSemaphoreCount = 1,
++                                .pSignalSemaphores = &g_timeline};
++    {
++        std::scoped_lock lock{*g_device.submit_mutex};
++        Check(g_device.queue.submit(submit), "submit");
++    }
++    g_current = nullptr;
++    ++g_frame;
++    FinishDump();
++    SavePipelineCache();
++}
++
++void CopyToMemory(const ImageRef& image, std::vector<u8>& pixels) {
++    const auto& d = image->desc;
++    pixels.resize(MipBytes(d.format, d.width, d.height, d.depth, 0));
++    BufferRef buffer = NewBuffer(pixels.size(), vk::BufferUsageFlagBits::eTransferDst, true, false);
++    EndRendering();
++    const Use before = image->use;
++    Require(*image, Use::CopyFrom);
++    Commands().copyImageToBuffer(
++        image->handle, vk::ImageLayout::eTransferSrcOptimal, buffer->handle,
++        vk::BufferImageCopy{
++            .imageSubresource{.aspectMask = IsDepth(d.format) ? vk::ImageAspectFlagBits::eDepth
++                                                              : vk::ImageAspectFlagBits::eColor,
++                              .layerCount = 1},
++            .imageExtent{d.width, d.height, d.depth}});
++    Require(*image, before);
++    const u64 number = g_current->number;
++    EndFrame();
++    const vk::SemaphoreWaitInfo wait{
++        .semaphoreCount = 1, .pSemaphores = &g_timeline, .pValues = &number};
++    Check(g_device.device.waitSemaphores(wait, UINT64_MAX), "waitSemaphores");
++    std::memcpy(pixels.data(), buffer->mapped, pixels.size());
++}
++
++bool Dumping() {
++    return g_dump.active;
++}
++void NoteLine(const std::string& line) {
++    Note("{}", line);
++}
++
++Picture PictureOf(const ImageRef& image) {
++    return {image->handle,
++            image->View(vk::ImageViewType::e2D, vk::ImageAspectFlagBits::eColor, false, 0, 1, 1,
++                        true),
++            image->desc.format, image->desc.width, image->desc.height};
++}
++
++} // namespace Rb4::Renderer::Gpu
++
++namespace Rb4::Renderer {
++void SetDevice(const Device& device) {
++    Gpu::g_device = device;
++}
++} // namespace Rb4::Renderer
+diff --git a/src/rb4/renderer/gpu.h b/src/rb4/renderer/gpu.h
+new file mode 100644
+index 00000000..f9591121
+--- /dev/null
++++ b/src/rb4/renderer/gpu.h
+@@ -0,0 +1,150 @@
++// SPDX-FileCopyrightText: Copyright 2026 shadPS4 Emulator Project
++// SPDX-License-Identifier: GPL-2.0-or-later
++
++#pragma once
++
++#include <array>
++#include <memory>
++#include <string>
++#include <vector>
++#include "rb4/renderer/renderer.h"
++
++// The Vulkan side of the renderer: resources, the state the engine sets, draws and dispatches in
++// the order the engine makes them. Only resources may be made from any thread; the rest belongs to
++// the thread the engine renders on.
++namespace Rb4::Renderer::Gpu {
++
++struct ImageDesc {
++    std::string name;
++    vk::ImageType type = vk::ImageType::e2D;
++    vk::Format format = vk::Format::eUndefined;
++    u32 width = 1, height = 1, depth = 1;
++    u32 layers = 1, mips = 1;
++    bool cube = false;
++    bool target = false;    // a color or depth target
++    bool writable = false;  // written by compute programs
++    bool opaque = false;    // its alpha reads as 1
++};
++
++// One mip of one layer, its rows (of blocks) without padding.
++struct Pixels {
++    const void* data = nullptr;
++    u32 layer = 0, mip = 0;
++};
++
++struct Image;
++struct Buffer;
++struct Program;
++using ImageRef = std::shared_ptr<Image>;
++using BufferRef = std::shared_ptr<Buffer>;
++
++// An image, zero where it has no pixels.
++ImageRef CreateImage(ImageDesc desc, const std::vector<Pixels>& pixels);
++void UpdateImage(const ImageRef& image, const std::vector<Pixels>& pixels);
++// Whether an image has the format and sizes of `desc`.
++bool SameShape(const ImageRef& image, const ImageDesc& desc);
++bool IsDepth(vk::Format format);
++// The bytes of a mip of an image of this format.
++size_t MipBytes(vk::Format format, u32 width, u32 height, u32 depth, u32 mip);
++
++enum class BufferUse { Vertex, Index, Storage };
++vk::Buffer HandleOf(const BufferRef& buffer);
++BufferRef CreateBuffer(BufferUse use, const void* data, size_t size);
++// Replaces a storage buffer's contents, for the commands of this frame and later ones.
++void UpdateBuffer(const BufferRef& buffer, const void* data, size_t size);
++
++// Memory that lasts until this frame's commands are done.
++struct Transient {
++    void* data = nullptr;
++    vk::Buffer buffer;
++    u64 offset = 0;
++};
++Transient Allocate(size_t size);
++
++// --- State ---
++
++enum StageIndex : u32 { kVertex, kPixel, kCompute, kNumStages };
++
++constexpr u32 kMaxTextures = 128;
++constexpr u32 kMaxWritable = 16;
++constexpr u32 kMaxSamplers = 16;
++constexpr u32 kMaxConstants = 16;
++constexpr u32 kMaxTargets = 8;
++
++struct Resource {
++    ImageRef image;
++    BufferRef buffer;
++    bool stencil = false; // the stencil plane of a depth image
++};
++
++// The program for the PS4 code at `code`, or null (logged once).
++Program* FindProgram(const u32* code, StageIndex stage, bool clip_distances);
++
++void SetProgram(StageIndex stage, Program* program);
++void SetTexture(StageIndex stage, u32 slot, Resource resource);
++void SetWritable(StageIndex stage, u32 slot, Resource resource);
++void SetSampler(StageIndex stage, u32 slot, u32 wrap, u32 filter);
++void SetConstants(StageIndex stage, u32 slot, vk::Buffer buffer, u64 offset, u64 size);
++void DeselectTextures(StageIndex stage, u32 count);
++void DeselectWritables(StageIndex stage);
++
++struct Target {
++    ImageRef image;
++    s64 slice = -1; // -1: all of it (drawn to: the first)
++    bool clear = false;
++};
++struct Targets {
++    std::vector<Target> colors;
++    Target depth;
++    std::array<float, 4> clear_color{};
++    float clear_depth = 0.0f;
++    u8 clear_stencil = 0;
++    float x = 0, y = 0, width = 1, height = 1;
++};
++void SetTargets(const Targets& targets);
++void SetBlend(u32 mode);
++void SetDepth(u32 mode);
++void SetStencil(u32 mode, u8 reference, u8 read_mask, u8 write_mask);
++void SetFrontFace(bool counter_clockwise);
++void SetCull(u32 mode);
++void SetFill(bool solid);
++void SetColorWrites(u32 targets, u32 channels);
++
++// The state a frame starts with.
++void ResetState();
++
++// --- Commands ---
++
++struct Draw {
++    u32 primitive = 3;
++    u32 vertex_type = 0;
++    vk::Buffer vertices;
++    u64 vertices_offset = 0;
++    u32 vertex_count = 0;
++    vk::Buffer indices; // none: the vertices in order
++    u64 indices_offset = 0;
++    bool wide_indices = false;
++    u32 first_index = 0, index_count = 0;
++    const void* instances = nullptr; // 120 bytes each
++    u32 instance_count = 1;
++};
++void DrawMesh(const Draw& draw);
++void Dispatch(u32 x, u32 y, u32 z);
++
++u32 VertexStride(u32 vertex_type);
++
++void BeginFrame();
++// Submits the frame's commands, with `picture` (if any) left ready for the presenter.
++void EndFrame(const ImageRef& picture = nullptr);
++void CopyToMemory(const ImageRef& image, std::vector<u8>& pixels); // for tests and dumps: waits
++
++// Whether this frame is being written to files, and a line for them.
++bool Dumping();
++void NoteLine(const std::string& line);
++
++Picture PictureOf(const ImageRef& image);
++#ifdef RB4_RENDERER_TEST
++ImageRef TestImage(const void* object); // a texture object's
++#endif
++
++} // namespace Rb4::Renderer::Gpu
+diff --git a/src/rb4/renderer/install.h b/src/rb4/renderer/install.h
+new file mode 100644
+index 00000000..9b1fc481
+--- /dev/null
++++ b/src/rb4/renderer/install.h
+@@ -0,0 +1,18 @@
++// SPDX-FileCopyrightText: Copyright 2026 shadPS4 Emulator Project
++// SPDX-License-Identifier: GPL-2.0-or-later
++
++#pragma once
++
++#include <cstdint>
++
++// The renderer's switch (rb4/renderer/renderer.h), without Vulkan's headers.
++namespace Rb4::Renderer {
++
++// The launcher's choice, rb4_renderer = "native". Set before the game's code runs.
++void Enable(bool enabled);
++bool Enabled();
++
++// Replaces the backend's functions in the game's image. Does nothing when not enabled.
++void Install(uintptr_t eboot_base);
++
++} // namespace Rb4::Renderer
+diff --git a/src/rb4/renderer/programs.cpp b/src/rb4/renderer/programs.cpp
+new file mode 100644
+index 00000000..95d4e786
+--- /dev/null
++++ b/src/rb4/renderer/programs.cpp
+@@ -0,0 +1,128 @@
++// SPDX-FileCopyrightText: Copyright 2026 shadPS4 Emulator Project
++// SPDX-License-Identifier: GPL-2.0-or-later
++
++#include "rb4/renderer/programs.h"
++
++#include <algorithm>
++#include <unordered_map>
++#include <unordered_set>
++#include "rb4/native_materials.h"
++#include "video_core/amdgpu/regs_shader.h"
++
++namespace Rb4::Renderer {
++
++Reflection Rebind(std::vector<u32>& w, ProgramStage stage) {
++    constexpr u32 kTypeImage = 25, kTypeSampler = 26, kTypeArray = 28, kTypeStruct = 30,
++                  kTypePointer = 32, kConstant = 43, kFunction = 54, kVariable = 59, kDecorate = 71;
++    constexpr u32 kBufferBlock = 3, kLocation = 30, kBinding = 33, kDescriptorSet = 34,
++                  kBuiltIn = 11;
++    constexpr u32 kInput = 1, kOutput = 3, kPrivate = 6, kUniformConstant = 0, kUniform = 2,
++                  kStorageBuffer = 12;
++    std::unordered_map<u32, size_t> types;
++    std::unordered_map<u32, u32> constants;
++    std::vector<size_t> variables;
++    std::unordered_map<u32, std::unordered_map<u32, size_t>> decorations; // the value's word
++    std::unordered_set<u32> used; // ids named inside functions
++    bool in_function = false;
++    for (size_t i = 5; i < w.size();) {
++        const u32 op = w[i] & 0xFFFF, n = w[i] >> 16;
++        if (n == 0 || i + n > w.size()) {
++            break;
++        }
++        in_function |= op == kFunction;
++        if (in_function) {
++            used.insert(w.begin() + i + 1, w.begin() + i + n);
++        } else if (op >= 19 && op <= kTypePointer) {
++            types[w[i + 1]] = i;
++        } else if (op == kConstant) {
++            constants[w[i + 2]] = w[i + 3];
++        } else if (op == kVariable) {
++            variables.push_back(i);
++        } else if (op == kDecorate) {
++            decorations[w[i + 1]][w[i + 2]] = i + 3;
++        }
++        i += n;
++    }
++
++    Reflection result;
++    for (const size_t at : variables) {
++        const u32 id = w[at + 2], storage = w[at + 3];
++        auto& decoration = decorations[id];
++        if (storage == kPrivate || !used.contains(id)) {
++            // Unused: out of the way of the bindings.
++            if (const auto set = decoration.find(kDescriptorSet); set != decoration.end()) {
++                w[set->second] = stage == ProgramStage::Pixel ? 1 : 0;
++            }
++            if (const auto b = decoration.find(kBinding); b != decoration.end()) {
++                w[b->second] += 1000;
++            }
++            continue;
++        }
++        if (storage == kInput || storage == kOutput) {
++            const auto location = decoration.find(kLocation);
++            if (location != decoration.end() && !decoration.contains(kBuiltIn) &&
++                w[location->second] < 32) {
++                (storage == kInput ? result.inputs : result.outputs) |= 1u << w[location->second];
++            }
++            continue;
++        }
++        if (storage != kUniformConstant && storage != kUniform && storage != kStorageBuffer) {
++            continue;
++        }
++        const auto binding = decoration.find(kBinding);
++        const auto set = decoration.find(kDescriptorSet);
++        if (binding == decoration.end() || set == decoration.end()) {
++            continue;
++        }
++        ProgramResource r;
++        r.slot = w[binding->second];
++        size_t type = types.at(w[types.at(w[at + 1]) + 3]);
++        if ((w[type] & 0xFFFF) == kTypeArray) {
++            r.count = constants[w[type + 3]];
++            type = types.at(w[type + 2]);
++        }
++        const bool writable = r.slot >= 100;
++        const u32 op = w[type] & 0xFFFF;
++        if (op == kTypeSampler) {
++            r.kind = ResourceKind::Sampler;
++        } else if (op == kTypeImage) {
++            r.kind = w[type + 7] == 2 ? ResourceKind::WritableTexture : ResourceKind::Texture;
++            r.dimension = w[type + 3];
++            r.arrayed = w[type + 5] != 0;
++        } else if (op == kTypeStruct) {
++            const bool buffer = storage == kStorageBuffer ||
++                                decorations[w[type + 1]].contains(kBufferBlock);
++            r.kind = !buffer    ? ResourceKind::Constants
++                     : writable ? ResourceKind::WritableBuffer
++                                : ResourceKind::Buffer;
++        } else {
++            continue;
++        }
++        if (writable) {
++            r.slot -= 100;
++        }
++        constexpr u32 bases[] = {0, 32, 32, 160, 192, 192};
++        r.binding = bases[u32(r.kind)] + r.slot;
++        w[binding->second] = r.binding;
++        w[set->second] = stage == ProgramStage::Pixel ? 1 : 0;
++        result.resources.push_back(r);
++    }
++    std::ranges::sort(result.resources, {}, &ProgramResource::binding);
++    return result;
++}
++
++u64 ProgramHash(const u32* code) {
++    return AmdGpu::SearchBinaryInfo(code).shader_hash;
++}
++
++std::optional<ProgramCode> LoadProgram(u64 hash, ProgramStage stage, bool clip_distances) {
++    auto spirv = NativeMaterials::Compile(hash, stage == ProgramStage::Vertex && clip_distances);
++    if (!spirv) {
++        return std::nullopt;
++    }
++    ProgramCode result{std::move(*spirv), {}};
++    result.reflection = Rebind(result.spirv, stage);
++    return result;
++}
++
++} // namespace Rb4::Renderer
+diff --git a/src/rb4/renderer/programs.h b/src/rb4/renderer/programs.h
+new file mode 100644
+index 00000000..fd1b56f1
+--- /dev/null
++++ b/src/rb4/renderer/programs.h
+@@ -0,0 +1,45 @@
++// SPDX-FileCopyrightText: Copyright 2026 shadPS4 Emulator Project
++// SPDX-License-Identifier: GPL-2.0-or-later
++
++#pragma once
++
++#include <optional>
++#include <vector>
++#include "common/types.h"
++
++// The renderer's programs: the native materials' SPIR-V (rb4/native_materials.h), its resources
++// numbered so that each kind has bindings of its own.
++namespace Rb4::Renderer {
++
++enum class ProgramStage { Vertex, Pixel, Compute };
++enum class ResourceKind { Constants, Texture, Buffer, Sampler, WritableTexture, WritableBuffer };
++
++struct ProgramResource {
++    ResourceKind kind{};
++    u32 slot = 0;    // its HLSL register
++    u32 count = 1;   // an array's registers follow each other
++    u32 binding = 0;
++    u32 dimension = 0; // a texture's, SPIR-V's: 0 1D, 1 2D, 2 3D, 3 cube
++    bool arrayed = false;
++};
++
++struct Reflection {
++    std::vector<ProgramResource> resources;
++    u32 inputs = 0;  // the locations a vertex program reads
++    u32 outputs = 0; // the targets a pixel program writes
++};
++
++struct ProgramCode {
++    std::vector<u32> spirv;
++    Reflection reflection;
++};
++
++// Lists a program's resources and renumbers them: its descriptor set (0; 1 for a pixel program) and
++// bindings.
++Reflection Rebind(std::vector<u32>& spirv, ProgramStage stage);
++
++// The PS4 program's hash, which names it.
++u64 ProgramHash(const u32* code);
++std::optional<ProgramCode> LoadProgram(u64 hash, ProgramStage stage, bool clip_distances);
++
++} // namespace Rb4::Renderer
+diff --git a/src/rb4/renderer/renderer.h b/src/rb4/renderer/renderer.h
+new file mode 100644
+index 00000000..bb90f804
+--- /dev/null
++++ b/src/rb4/renderer/renderer.h
+@@ -0,0 +1,49 @@
++// SPDX-FileCopyrightText: Copyright 2026 shadPS4 Emulator Project
++// SPDX-License-Identifier: GPL-2.0-or-later
++
++#pragma once
++
++#include <filesystem>
++#include <mutex>
++#include <optional>
++#include "common/types.h"
++#include "video_core/renderer_vulkan/vk_common.h"
++
++VK_DEFINE_HANDLE(VmaAllocator)
++
++// Rock Band 4's own renderer on Vulkan (NativeRenderer/notes/render_backend.md): the game's engine
++// draws through a platform backend, objects with virtual functions, whose PS4 implementation writes
++// GPU command buffers. Here those functions are ours and record Vulkan commands, so no PS4 command
++// buffer is made or read and no PS4 shader is translated: the programs are the native materials
++// (rb4/native_materials.h).
++//
++// backend.cpp replaces the functions and reads the engine's objects; gpu.cpp is the Vulkan side.
++namespace Rb4::Renderer {
++
++// The device the presenter made. Its queue is shared: `submit_mutex` guards it.
++struct Device {
++    vk::PhysicalDevice physical;
++    vk::Device device;
++    VmaAllocator allocator{};
++    vk::Queue queue;
++    u32 queue_family = 0;
++    std::mutex* submit_mutex = nullptr;
++    float max_anisotropy = 1.0f;
++    std::filesystem::path pipeline_cache; // the driver's compiled pipelines, kept between runs
++    std::filesystem::path known_pipelines; // the release's list of the pipelines the game uses
++};
++void SetDevice(const Device& device);
++
++// The picture the game drew for the video buffer at `address`, ready to be sampled (its layout is
++// eShaderReadOnlyOptimal and stays so). The renderer does not draw to it again until Presented.
++struct Picture {
++    vk::Image image;
++    vk::ImageView view; // its alpha reads as 1
++    vk::Format format;
++    u32 width = 0;
++    u32 height = 0;
++};
++std::optional<Picture> PictureAt(VAddr address);
++void Presented(VAddr address);
++
++} // namespace Rb4::Renderer
+diff --git a/src/rb4native/host/runtime.cpp b/src/rb4native/host/runtime.cpp
+index 719b6416..747aed3a 100644
+--- a/src/rb4native/host/runtime.cpp
++++ b/src/rb4native/host/runtime.cpp
+@@ -20,6 +20,7 @@
+ #include "core/loader/symbols_resolver.h"
+ #include "core/memory.h"
+ #include "rb4/backend_trace.h"
++#include "rb4/renderer/install.h"
+ #include "rb4/game_image.h"
+ #include "rb4/launcher_mode.h"
+ #include "rb4/native_hooks.h"
+@@ -654,6 +655,7 @@ void RunGame(Core::Loader::SymbolsResolver& hle, const std::vector<std::string>&
+     g_image.memory.clear();
+     g_image.memory.shrink_to_fit();
+     Rb4::BackendTrace::Install(g_image.base);
++    Rb4::Renderer::Install(g_image.base);
+ 
+     HANDLE thread = CreateThread(nullptr, 16 << 20, GameThread, nullptr,
+                                  STACK_SIZE_PARAM_IS_A_RESERVATION, nullptr);
+diff --git a/src/video_core/amdgpu/liverpool.cpp b/src/video_core/amdgpu/liverpool.cpp
+index 5a7e37cf..e443bed5 100644
+--- a/src/video_core/amdgpu/liverpool.cpp
++++ b/src/video_core/amdgpu/liverpool.cpp
+@@ -327,7 +327,7 @@ Liverpool::Task Liverpool::ProcessGraphics(std::span<const u32> dcb) {
+                     break;
+                 }
+                 case PM4CmdNop::PayloadType::DebugMarkerPush: {
+-                    if (guest_markers_enabled) {
++                    if (guest_markers_enabled && rasterizer) {
+                         const auto marker_sz = nop->header.count.Value() * 2;
+                         const std::string_view label{
+                             reinterpret_cast<const char*>(&nop->data_block[1]), marker_sz};
+@@ -336,7 +336,7 @@ Liverpool::Task Liverpool::ProcessGraphics(std::span<const u32> dcb) {
+                     break;
+                 }
+                 case PM4CmdNop::PayloadType::DebugColorMarkerPush: {
+-                    if (guest_markers_enabled) {
++                    if (guest_markers_enabled && rasterizer) {
+                         const auto marker_sz = nop->header.count.Value() * 2;
+                         const std::string_view label{
+                             reinterpret_cast<const char*>(&nop->data_block[1]), marker_sz};
+@@ -347,7 +347,7 @@ Liverpool::Task Liverpool::ProcessGraphics(std::span<const u32> dcb) {
+                     break;
+                 }
+                 case PM4CmdNop::PayloadType::DebugMarkerPop: {
+-                    if (guest_markers_enabled) {
++                    if (guest_markers_enabled && rasterizer) {
+                         rasterizer->ScopeMarkerEnd(true);
+                     }
+                     break;
+diff --git a/src/video_core/renderer_vulkan/vk_instance.cpp b/src/video_core/renderer_vulkan/vk_instance.cpp
+index 39032dcd..56c68396 100644
+--- a/src/video_core/renderer_vulkan/vk_instance.cpp
++++ b/src/video_core/renderer_vulkan/vk_instance.cpp
+@@ -417,6 +417,9 @@ bool Instance::CreateDevice() {
+                 .shaderImageGatherExtended = features.shaderImageGatherExtended,
+                 .shaderStorageImageExtendedFormats = features.shaderStorageImageExtendedFormats,
+                 .shaderStorageImageMultisample = features.shaderStorageImageMultisample,
++                .shaderStorageImageReadWithoutFormat = features.shaderStorageImageReadWithoutFormat,
++                .shaderStorageImageWriteWithoutFormat =
++                    features.shaderStorageImageWriteWithoutFormat,
+                 .shaderClipDistance = features.shaderClipDistance,
+                 .shaderFloat64 = features.shaderFloat64,
+                 .shaderInt64 = features.shaderInt64,
+diff --git a/src/video_core/renderer_vulkan/vk_pipeline_serialization.cpp b/src/video_core/renderer_vulkan/vk_pipeline_serialization.cpp
+index e7444da3..64988a19 100644
+--- a/src/video_core/renderer_vulkan/vk_pipeline_serialization.cpp
++++ b/src/video_core/renderer_vulkan/vk_pipeline_serialization.cpp
+@@ -4,6 +4,7 @@
+ #include "common/serdes.h"
+ #include "core/emulator_settings.h"
+ #include "rb4/native_materials.h"
++#include "rb4/renderer/install.h"
+ #include "shader_recompiler/frontend/fetch_shader.h"
+ #include "shader_recompiler/info.h"
+ #include "video_core/cache_storage.h"
+@@ -337,7 +338,8 @@ bool PipelineCache::LoadPipelineStage(Serialization::Archive& ar, size_t stage)
+ }
+ 
+ void PipelineCache::WarmUp() {
+-    if (!EmulatorSettings.IsPipelineCacheEnabled()) {
++    // rb4: with the native renderer (rb4/renderer) no PS4 command buffer reaches this one.
++    if (!EmulatorSettings.IsPipelineCacheEnabled() || Rb4::Renderer::Enabled()) {
+         return;
+     }
+ 
+diff --git a/src/video_core/renderer_vulkan/vk_presenter.cpp b/src/video_core/renderer_vulkan/vk_presenter.cpp
+index 31c6b3c7..1f11c607 100644
+--- a/src/video_core/renderer_vulkan/vk_presenter.cpp
++++ b/src/video_core/renderer_vulkan/vk_presenter.cpp
+@@ -21,6 +21,8 @@
+ #include "video_core/renderdoc.h"
+ #include "video_core/renderer_vulkan/vk_platform.h"
+ #include "rb4/launcher_mode.h"
++#include "rb4/renderer/install.h"
++#include "rb4/renderer/renderer.h"
+ #include "video_core/renderer_vulkan/vk_presenter.h"
+ #include "video_core/renderer_vulkan/vk_rasterizer.h"
+ #include "video_core/texture_cache/image.h"
+@@ -469,8 +471,10 @@ Presenter::Presenter(Frontend::WindowSDL& window_, AmdGpu::Liverpool* liverpool_
+                EmulatorSettings.IsVkCrashDiagnosticEnabled()},
+       draw_scheduler{instance}, present_scheduler{instance}, flip_scheduler{instance},
+       swapchain{instance, window}, runtime{instance, draw_scheduler},
+-      rasterizer{std::make_unique<Rasterizer>(instance, draw_scheduler, runtime, liverpool)},
+-      texture_cache{rasterizer->GetTextureCache()} {
++      // rb4: the native renderer (rb4/renderer) draws without the emulated GPU's caches.
++      rasterizer{Rb4::Renderer::Enabled()
++                     ? nullptr
++                     : std::make_unique<Rasterizer>(instance, draw_scheduler, runtime, liverpool)} {
+     const u32 num_images = swapchain.GetImageCount();
+     const vk::Device device = instance.GetDevice();
+ 
+@@ -485,6 +489,22 @@ Presenter::Presenter(Frontend::WindowSDL& window_, AmdGpu::Liverpool* liverpool_
+         free_queue.push(&frame);
+     }
+ 
++    // rb4: the native renderer draws with this device (rb4/renderer).
++    Rb4::Renderer::SetDevice({
++        .physical = instance.GetPhysicalDevice(),
++        .device = device,
++        .allocator = instance.GetAllocator(),
++        .queue = instance.GetGraphicsQueue(),
++        .queue_family = instance.GetGraphicsQueueFamilyIndex(),
++        .submit_mutex = &Scheduler::submit_mutex,
++        .max_anisotropy =
++            instance.IsAnisotropicFilteringSupported() ? instance.MaxSamplerAnisotropy() : 1.0f,
++        .pipeline_cache = Common::FS::GetUserPath(Common::FS::PathType::CacheDir) /
++                          "native_pipelines.bin",
++        .known_pipelines = Common::FS::GetUserPath(Common::FS::PathType::UserDir).parent_path() /
++                           "native_shaders" / "include" / "pipelines.txt",
++    });
++
+     fsr_settings.enable = EmulatorSettings.IsFsrEnabled();
+     fsr_settings.use_rcas = EmulatorSettings.IsRcasEnabled();
+     fsr_settings.rcas_attenuation =
+@@ -523,6 +543,17 @@ Presenter::~Presenter() {
+     }
+ }
+ 
++void Presenter::RegisterVideoOutSurface(
++    const Libraries::VideoOut::BufferAttributeGroup& attribute, VAddr cpu_address) {
++    vo_buffers_addr.emplace_back(cpu_address);
++    if (!rasterizer) {
++        return; // rb4: the native renderer has its own picture for the buffer
++    }
++    auto& texture_cache = rasterizer->GetTextureCache();
++    auto desc = VideoCore::TextureCache::ImageDesc{attribute, cpu_address};
++    texture_cache.GetImage(texture_cache.FindImage(desc)).usage.vo_surface = 1u;
++}
++
+ bool Presenter::IsVideoOutSurface(const AmdGpu::ColorBuffer& color_buffer) const {
+     return std::ranges::find(vo_buffers_addr, color_buffer.Address()) != vo_buffers_addr.cend();
+ }
+@@ -669,9 +700,19 @@ static vk::Format GetFrameViewFormat(const Libraries::VideoOut::PixelFormat form
+ 
+ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup& attribute,
+                                VAddr cpu_address) {
+-    auto desc = VideoCore::TextureCache::ImageDesc{attribute, cpu_address};
+-    const auto image_id = texture_cache.FindImage(desc);
+-    texture_cache.UpdateImage(image_id);
++    // rb4: the native renderer's picture for this buffer (rb4/renderer), drawn by commands already
++    // submitted and ready to be sampled. Without it, the buffer's image in the texture cache.
++    const auto picture = Rb4::Renderer::PictureAt(cpu_address);
++    VideoCore::ImageId image_id{};
++    if (!picture && !rasterizer) {
++        return PrepareBlankFrame(false); // nothing drawn to this buffer yet
++    }
++    if (!picture) {
++        auto& texture_cache = rasterizer->GetTextureCache();
++        auto desc = VideoCore::TextureCache::ImageDesc{attribute, cpu_address};
++        image_id = texture_cache.FindImage(desc);
++        texture_cache.UpdateImage(image_id);
++    }
+ 
+     Frame* frame = GetRenderFrame();
+ 
+@@ -706,19 +747,23 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup&
+     // Exclude alpha from output frame to avoid blending with UI.
+     view_info.mapping.a = AmdGpu::CompSwizzle::One;
+ 
+-    auto& image = texture_cache.GetImage(image_id);
+-    auto image_view = *image.FindView(view_info).image_view;
+-    const vk::Extent2D image_size = {image.info.size.width, image.info.size.height};
++    auto* const image = picture ? nullptr : &rasterizer->GetTextureCache().GetImage(image_id);
++    auto image_view = picture ? picture->view : *image->FindView(view_info).image_view;
++    const vk::Extent2D image_size =
++        picture ? vk::Extent2D{picture->width, picture->height}
++                : vk::Extent2D{image->info.size.width, image->info.size.height};
+     expected_ratio = static_cast<float>(image_size.width) / static_cast<float>(image_size.height);
+ 
+     // rb4: a frame dump (F12 with rb4_gfxstats.txt) ends and starts at the flip.
+-    rasterizer->FrameDumpFlip();
++    if (rasterizer) {
++        rasterizer->FrameDumpFlip();
++    }
+ 
+     const u32 capture_game_only_count = VideoCore::ConsumeGameOnlyScreenshotRequests();
+     std::optional<ScreenshotReadback> pending_screenshot;
+ 
+     // Capture the guest output before any host-side scaling (FSR/PP) is applied.
+-    if (capture_game_only_count > 0) {
++    if (capture_game_only_count > 0 && image) {
+         const bool hdr_encoded =
+             attribute.attrib.pixel_format == Libraries::VideoOut::PixelFormat::A2R10G10B10Bt2020Pq;
+         auto& readback = pending_screenshot.emplace(
+@@ -738,14 +783,17 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup&
+             .imageOffset = {0, 0, 0},
+             .imageExtent = {readback.width, readback.height, 1},
+         };
+-        runtime.DownloadImage(&image, &readback.buffer, std::span{&copy_region, 1});
++        runtime.DownloadImage(image, &readback.buffer, std::span{&copy_region, 1});
+     }
+ 
+     // Continue with host-side passes that draw the displayed (scaled) frame.
+ 
+-    runtime.Transit(&image, vk::ImageLayout::eShaderReadOnlyOptimal,
+-                    vk::PipelineStageFlagBits2::eFragmentShader, vk::AccessFlagBits2::eShaderRead);
+-    runtime.FlushBarriers();
++    if (image) {
++        runtime.Transit(image, vk::ImageLayout::eShaderReadOnlyOptimal,
++                        vk::PipelineStageFlagBits2::eFragmentShader,
++                        vk::AccessFlagBits2::eShaderRead);
++        runtime.FlushBarriers();
++    }
+ 
+     image_view = fsr_pass.Render(cmdbuf, image_view, image_size, {frame->width, frame->height},
+                                  fsr_settings, frame->is_hdr);
+@@ -771,6 +819,9 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup&
+     frame->ready_tick = draw_scheduler.CurrentTick();
+     SubmitInfo info{};
+     draw_scheduler.Flush(info);
++    if (picture) {
++        Rb4::Renderer::Presented(cpu_address);
++    }
+     return frame;
+ }
+ 
+diff --git a/src/video_core/renderer_vulkan/vk_presenter.h b/src/video_core/renderer_vulkan/vk_presenter.h
+index 946e5222..64ab2900 100644
+--- a/src/video_core/renderer_vulkan/vk_presenter.h
++++ b/src/video_core/renderer_vulkan/vk_presenter.h
+@@ -65,8 +65,8 @@ public:
+         return window;
+     }
+ 
+-    Rasterizer& GetRasterizer() const {
+-        return *rasterizer.get();
++    Rasterizer* GetRasterizer() const {
++        return rasterizer.get();
+     }
+ 
+     bool IsHDRSupported() const {
+@@ -81,15 +81,8 @@ public:
+         pp_settings.hdr = enable ? 1 : 0;
+     }
+ 
+-    VideoCore::Image& RegisterVideoOutSurface(
+-        const Libraries::VideoOut::BufferAttributeGroup& attribute, VAddr cpu_address) {
+-        vo_buffers_addr.emplace_back(cpu_address);
+-        auto desc = VideoCore::TextureCache::ImageDesc{attribute, cpu_address};
+-        const auto image_id = texture_cache.FindImage(desc);
+-        auto& image = texture_cache.GetImage(image_id);
+-        image.usage.vo_surface = 1u;
+-        return image;
+-    }
++    void RegisterVideoOutSurface(const Libraries::VideoOut::BufferAttributeGroup& attribute,
++                                 VAddr cpu_address);
+ 
+     bool IsVideoOutSurface(const AmdGpu::ColorBuffer& color_buffer) const;
+ 
+@@ -125,8 +118,7 @@ private:
+     Scheduler flip_scheduler;
+     Swapchain swapchain;
+     Runtime runtime;
+-    std::unique_ptr<Rasterizer> rasterizer;
+-    VideoCore::TextureCache& texture_cache;
++    std::unique_ptr<Rasterizer> rasterizer; // rb4: none with the native renderer
+     vk::UniqueCommandPool command_pool;
+     std::vector<Frame> present_frames;
+     std::queue<Frame*> free_queue;
+-- 
+2.43.0
+

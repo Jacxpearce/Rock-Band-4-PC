@@ -43,7 +43,18 @@ const GameTexts& GameTextsFor(uint32_t) {
                   "Texture filtering", "How smoothly textures blend into the distance.",
                   "Bot's part", "The part the bot plays.",
                   "Keyboard's player", "The player the keyboard plays as.",
-                  "Native shaders", "Materials drawn with their own shaders, not translated."},
+                  "Renderer", "What draws the game's picture.",
+                  "Detail level", "The game's own quality level: lighting, shadows and effects.",
+                  "Shadows", "The spotlights' shadows. High is the PS4's.",
+                  "Ambient occlusion", "Soft shading where surfaces meet.",
+                  "Fog and light beams", "The smoke in the air that the stage lights shine through.",
+                  "Bloom", "The glow around bright lights.",
+                  "Depth of field", "The blur behind or before what the camera looks at.",
+                  "Antialiasing", "Smooths jagged edges. CMAA is the game's own.",
+                  "Texture sharpness", "Clearer textures in the distance.",
+                  "HDR", "Brighter lights on an HDR screen. Turn on HDR in Windows too.",
+                  "HDR white", "How bright white is, in nits: menus, text and the highway.",
+                  "HDR peak", "The brightest your screen gets, in nits."},
       .choice_help = {
           "Vocals: a controller as the game's own, for a player who sings (with the microphone chosen on the "
           "Controls tab) or only uses the menus. Guitar: a guitar the PC sees as a controller (an Xbox 360 guitar, "
@@ -71,10 +82,26 @@ const GameTexts& GameTextsFor(uint32_t) {
           "others play as usual (vocals are never played by the bot). It applies the next time the game starts.",
           "The player the keyboard plays as in the game. Player 1 by default; Player 2 or more lets a second "
           "player use the keyboard while player 1 has a controller.",
-          "RB4.exe compiles the game's own material sources (from your copy of the game) into shaders, and draws "
-          "those materials with them instead of translating the PS4's. Highway: the note highway's materials, which "
-          "are tested. Everything: the characters, crowd, venue and menus too. Off: "
-          "everything translated, as before. It applies the next time the game starts."},
+          "Native: RB4.exe draws the game itself, with every shader its own. Emulated: RB4.exe emulates the PS4's "
+          "graphics chip and translates its shaders, as older versions did; the Quality rows below do not apply to it. "
+          "If something looks wrong or the game does not start, choose Emulated.",
+          "Game's own: the level the game chooses. Low, Medium and High are the game's own levels for its lights, "
+          "shadows and effects. Lower is faster.",
+          "The size of the spotlights' shadow pictures. Low, Medium: softer, coarser shadows, faster. High: the PS4's. "
+          "Ultra: finer than the PS4's; needs up to 1 GB more video memory. Off: no spotlight shadows.",
+          "Off is faster, and flatter where people stand on the stage or things touch.",
+          "Off is faster and clears the air: no smoke and no visible beams from the stage lights.",
+          "Off: lights stay bright without the glow around them.",
+          "Off: everything is sharp, near and far.",
+          "CMAA smooths edges and keeps the rest sharp. The PS4's version ran it only up to 1920x1080; here it runs at "
+          "every render resolution. FXAA is a little faster and softer. Off is the fastest, with jagged edges.",
+          "Reads textures at a finer detail level than the game does. Sharpest can shimmer when the camera moves. "
+          "Anisotropic filtering (below) goes well with it.",
+          "Shows lights brighter than white on an HDR screen. HDR must be on in Windows (Settings > System > Display); "
+          "without it the game stays in SDR. AMD FSR 1 and Sharpening do not apply in HDR.",
+          "How bright white is in the menus, the text and the highway. 200 suits most rooms; higher for a bright one.",
+          "Set it to your screen's highest HDR brightness (its specifications say it, such as HDR600 or HDR1000). "
+          "Too high, and the brightest lights lose their detail."},
       .choice_values = {{{"Vocals", "Guitar", "Drums"},
                          {"Vocals", "Guitar", "Drums"},
                          {"Vocals", "Guitar", "Drums"},
@@ -90,7 +117,18 @@ const GameTexts& GameTextsFor(uint32_t) {
                          {"Game's own", "Trilinear"},
                          {"Every part", "Guitar", "Bass", "Drums"},
                          {"Player 1", "Player 2", "Player 3", "Player 4"},
-                         {"Highway", "Everything", "Off"}}},
+                         {"Native", "Emulated"},
+                         {"Game's own", "Low", "Medium", "High"},
+                         {"Off", "Low", "Medium", "High", "Ultra"},
+                         {"On", "Off"},
+                         {"On", "Off"},
+                         {"On", "Off"},
+                         {"On", "Off"},
+                         {"Off", "FXAA", "CMAA"},
+                         {"Game's own", "Sharper", "Sharpest"},
+                         {"Off", "On"},
+                         {},
+                         {}}},
       .extracting_title = "Installing the game",
       .extracting_text =
           "RB4.exe installs the game, its update and its add-ons from your packages. This takes 10 to 30 "

@@ -90,7 +90,7 @@ const std::string& App::PadKey(SDL_JoystickID id) {
   if (key.empty()) {
     char guid[33] = {};
     SDL_GUIDToString(SDL_GetGamepadGUIDForID(id), guid, int(sizeof(guid)));
-    key = guid;
+    key = StableGuids(guid);
   }
   return pad_keys_[id] = key;
 }

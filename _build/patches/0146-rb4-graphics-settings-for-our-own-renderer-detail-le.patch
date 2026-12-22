@@ -1,0 +1,1129 @@
+From 6aef7c953433c2f53438ddc1b83529277aed8470 Mon Sep 17 00:00:00 2001
+From: RB4Recomp <rb4@local>
+Date: Tue, 22 Dec 2026 14:02:12 -0500
+Subject: [PATCH 146/146] rb4: graphics settings for our own renderer (detail
+ level, shadows, ambient occlusion, fog, bloom, depth of field, antialiasing,
+ texture sharpness, HDR10), one choice for the renderer and its shaders;
+ V-Sync without a line of finished pictures
+
+---
+ src/core/libraries/videoout/driver.cpp        | 164 +++++++++++++++---
+ src/core/libraries/videoout/driver.h          |  18 ++
+ src/core/libraries/videoout/video_out.cpp     |   4 +-
+ src/rb4/frame_pacing.h                        |  60 +++++++
+ src/rb4/launcher_mode.cpp                     |  66 +++++--
+ src/rb4/launcher_mode.h                       |  24 +++
+ src/rb4/native_materials.cpp                  |  15 +-
+ src/rb4/native_materials.h                    |   4 +-
+ src/rb4/renderer/backend.cpp                  |  94 +++++++++-
+ src/rb4/renderer/gpu.cpp                      |   1 +
+ src/rb4/renderer/install.h                    |   2 +-
+ src/rb4/renderer/renderer.h                   |   9 +-
+ src/video_core/host_shaders/post_process.frag |  24 ++-
+ .../renderer_vulkan/host_passes/pp_pass.h     |   2 +
+ .../renderer_vulkan/vk_instance.cpp           |  20 ++-
+ src/video_core/renderer_vulkan/vk_instance.h  |   6 +
+ .../renderer_vulkan/vk_presenter.cpp          |  24 ++-
+ src/video_core/renderer_vulkan/vk_presenter.h |  10 +-
+ .../renderer_vulkan/vk_swapchain.cpp          |  24 +++
+ src/video_core/renderer_vulkan/vk_swapchain.h |  18 +-
+ 20 files changed, 530 insertions(+), 59 deletions(-)
+ create mode 100644 src/rb4/frame_pacing.h
+
+diff --git a/src/core/libraries/videoout/driver.cpp b/src/core/libraries/videoout/driver.cpp
+index 8d8d988a..983d3f7f 100644
+--- a/src/core/libraries/videoout/driver.cpp
++++ b/src/core/libraries/videoout/driver.cpp
+@@ -1,6 +1,7 @@
+ // SPDX-FileCopyrightText: Copyright 2025-2026 shadPS4 Emulator Project
+ // SPDX-License-Identifier: GPL-2.0-or-later
+ 
++#include <SDL3/SDL_video.h>
+ #include "common/assert.h"
+ #include "common/debug.h"
+ #include "common/thread.h"
+@@ -11,6 +12,10 @@
+ #include "core/libraries/videoout/videoout_error.h"
+ #include "imgui/renderer/imgui_core.h"
+ #include "video_core/amdgpu/liverpool.h"
++#include "rb4/frame_pacing.h"
++#include "rb4/launcher_mode.h"
++#include "rb4/renderer/renderer.h"
++#include "sdl_window.h"
+ #include "video_core/renderer_vulkan/vk_presenter.h"
+ 
+ extern std::unique_ptr<Vulkan::Presenter> presenter;
+@@ -238,8 +243,24 @@ void VideoOutDriver::Flip(const Request& req) {
+     presenter->SetHDR(req.port->is_hdr);
+ 
+     // Present the frame.
++    const auto begun = req.frame->begun; // (another picture may take the frame once it is presented)
+     presenter->Present(req.frame);
+ 
++    // rb4: the game begins its next picture when it is told of this flip: on the PS4, once the
++    // picture is on the screen.
++    if (const auto& swapchain = presenter->GetSwapchain(); swapchain.CanWaitShown()) {
++        const u64 picture = swapchain.LastPicture();
++        sent.push_back({picture, begun});
++        // A window that is not shown may never show it: told at once then, for a while.
++        static int skip = 0;
++        was_shown = false;
++        if (waits_shown != 0 && --skip <= 0) {
++            was_shown = swapchain.WaitShown(picture + 1 - waits_shown, 100'000'000);
++            skip = was_shown ? 0 : 60;
++        }
++    }
++    NoteDelay();
++
+     // Update flip status.
+     auto* port = req.port;
+     {
+@@ -271,6 +292,7 @@ void VideoOutDriver::Flip(const Request& req) {
+     // Reset prev flip label
+     if (port->prev_index != -1) {
+         port->buffer_labels[port->prev_index] = 0;
++        Rb4::Renderer::OffScreen(port->buffer_slots[port->prev_index].address_left);
+         port->SignalVoLabel();
+     }
+     // save to prev buf index
+@@ -334,6 +356,117 @@ void VideoOutDriver::SubmitFlipInternal(VideoOutPort* port, s32 index, s64 flip_
+         .index = index,
+         .eop = is_eop,
+     });
++    requested.notify_one();
++}
++
++void VideoOutDriver::SignalVblank() {
++    auto& vblank_status = main_port.vblank_status;
++    // Needs lock here as can be concurrently read by `sceVideoOutGetVblankStatus`
++    std::scoped_lock lock{main_port.vo_mutex};
++
++    // Trigger flip events for the port
++    for (auto event : main_port.vblank_events) {
++        auto equeue = Kernel::GetEqueue(event);
++        if (equeue != nullptr) {
++            equeue->TriggerEvent(
++                static_cast<u64>(OrbisVideoOutInternalEventId::Vblank),
++                Kernel::OrbisKernelEvent::Filter::VideoOut,
++                reinterpret_cast<void*>(
++                    static_cast<u64>(OrbisVideoOutInternalEventId::Vblank) |
++                    (vblank_status.count << 16)));
++        }
++    }
++
++    // Update vblank status
++    vblank_status.count++;
++    vblank_status.process_time = Libraries::Kernel::sceKernelGetProcessTime();
++    vblank_status.tsc = Libraries::Kernel::sceKernelReadTsc();
++    main_port.vblank_cv.notify_all();
++}
++
++// rb4: PresentThread with V-Sync, where the driver tells when a picture is on the screen
++// (rb4/frame_pacing.h): a picture is taken as soon as the game has it, and the next one, with the
++// vertical blank the game sees, comes when this one is on the screen.
++void VideoOutDriver::PresentThreadLowLatency(std::stop_token token,
++                                             std::chrono::nanoseconds vblank_period) {
++    using Clock = Rb4::FramePacing::Clock;
++    // The screen's own refresh is a little off its name (74.99 Hz): it leads, within 3 %.
++    const auto shortest = vblank_period * 97 / 100;
++    std::chrono::nanoseconds screen_period{};
++    if (const auto* mode = SDL_GetCurrentDisplayMode(
++            SDL_GetDisplayForWindow(presenter->GetWindow().GetSDLWindow()));
++        mode && mode->refresh_rate > 0.0f) {
++        screen_period = std::chrono::nanoseconds(s64(1e9 / mode->refresh_rate));
++    }
++    Rb4::FramePacing pacing{std::max(vblank_period, screen_period)};
++    LOG_INFO(Lib_VideoOut, "rb4: V-Sync without a line of pictures: screen {:.2f} Hz, game {:.2f}",
++             screen_period.count() ? 1e9 / screen_period.count() : 0.0, 1e9 / vblank_period.count());
++
++    auto start = Clock::now(), told = start;
++    while (!token.stop_requested()) {
++        if (DebugState.IsGuestThreadsPaused()) {
++            DrawLastFrame();
++            std::this_thread::sleep_for(vblank_period);
++            continue;
++        }
++        const auto end = start + vblank_period;
++        Request request{};
++        if (main_port.vblank_status.count % (main_port.flip_rate + 1) == 0) {
++            std::unique_lock lock{mutex};
++            requested.wait_until(lock, end, [&] { return !requests.empty(); });
++            if (!requests.empty()) {
++                request = requests.front();
++                requests.pop();
++            }
++        } else {
++            Common::AccurateSleep(end - Clock::now(), nullptr, false);
++        }
++        if (request) {
++            waits_shown = pacing.Depth();
++            Flip(request);
++            FRAME_END;
++            if (was_shown) {
++                pacing.Shown(Clock::now());
++            }
++            // (The screen shows them slower than this already, unless the game's rate is lower.)
++            const auto next = told + (was_shown ? shortest : vblank_period);
++            if (Clock::now() < next) {
++                Common::AccurateSleep(next - Clock::now(), nullptr, false);
++            }
++            told = Clock::now();
++        } else if (!main_port.is_open) {
++            DrawBlankFrame();
++        } else if (ImGui::Core::MustKeepDrawing()) {
++            DrawLastFrame();
++        }
++        start = Clock::now();
++        SignalVblank();
++    }
++}
++
++void VideoOutDriver::NoteDelay() {
++    const auto& swapchain = presenter->GetSwapchain();
++    if (!swapchain.CanWaitShown()) {
++        return;
++    }
++    while (!sent.empty() && swapchain.WaitShown(sent.front().picture, 0)) {
++        if (sent.front().begun.time_since_epoch().count() != 0) {
++            const std::chrono::duration<double, std::milli> delay =
++                std::chrono::steady_clock::now() - sent.front().begun;
++            delay_ms += delay.count();
++            ++delays;
++        }
++        sent.pop_front();
++    }
++    if (sent.size() > 16) { // a swapchain that was replaced
++        sent.clear();
++    }
++    if (delays == 1500) {
++        LOG_INFO(Lib_VideoOut, "rb4: a picture is on the screen {:.1f} ms after the game begins to "
++                 "draw it", delay_ms / delays);
++        delay_ms = 0.0;
++        delays = 0;
++    }
+ }
+ 
+ void VideoOutDriver::PresentThread(std::stop_token token) {
+@@ -343,6 +476,13 @@ void VideoOutDriver::PresentThread(std::stop_token token) {
+     Common::SetCurrentThreadName("shadPS4:PresentThread");
+     Common::SetCurrentThreadRealtime(vblank_period);
+ 
++    // rb4: V-Sync without a line of pictures, where the driver can tell what is on the screen.
++    if (presenter && Rb4::LauncherPicture().low_latency &&
++        presenter->GetSwapchain().CanWaitShown()) {
++        PresentThreadLowLatency(token, vblank_period);
++        return;
++    }
++
+     Common::AccurateTimer timer{vblank_period};
+ 
+     const auto receive_request = [this] -> Request {
+@@ -382,29 +522,7 @@ void VideoOutDriver::PresentThread(std::stop_token token) {
+             }
+         }
+ 
+-        {
+-            // Needs lock here as can be concurrently read by `sceVideoOutGetVblankStatus`
+-            std::scoped_lock lock{main_port.vo_mutex};
+-
+-            // Trigger flip events for the port
+-            for (auto event : main_port.vblank_events) {
+-                auto equeue = Kernel::GetEqueue(event);
+-                if (equeue != nullptr) {
+-                    equeue->TriggerEvent(
+-                        static_cast<u64>(OrbisVideoOutInternalEventId::Vblank),
+-                        Kernel::OrbisKernelEvent::Filter::VideoOut,
+-                        reinterpret_cast<void*>(
+-                            static_cast<u64>(OrbisVideoOutInternalEventId::Vblank) |
+-                            (vblank_status.count << 16)));
+-                }
+-            }
+-
+-            // Update vblank status
+-            vblank_status.count++;
+-            vblank_status.process_time = Libraries::Kernel::sceKernelGetProcessTime();
+-            vblank_status.tsc = Libraries::Kernel::sceKernelReadTsc();
+-            main_port.vblank_cv.notify_all();
+-        }
++        SignalVblank();
+ 
+         timer.End();
+     }
+diff --git a/src/core/libraries/videoout/driver.h b/src/core/libraries/videoout/driver.h
+index ca2b6456..eaa57141 100644
+--- a/src/core/libraries/videoout/driver.h
++++ b/src/core/libraries/videoout/driver.h
+@@ -7,7 +7,9 @@
+ #include "common/polyfill_thread.h"
+ #include "core/libraries/videoout/video_out.h"
+ 
++#include <chrono>
+ #include <condition_variable>
++#include <deque>
+ #include <mutex>
+ #include <queue>
+ 
+@@ -110,11 +112,27 @@ private:
+     void DrawLastFrame();  // Used when there is no flip request
+     void SubmitFlipInternal(VideoOutPort* port, s32 index, s64 flip_arg, bool is_eop = false);
+     void PresentThread(std::stop_token token);
++    void PresentThreadLowLatency(std::stop_token token, std::chrono::nanoseconds vblank_period);
++    void SignalVblank();
++    void NoteDelay(); // rb4: logs how long pictures take from the game to the screen
+ 
+     std::mutex mutex;
+     VideoOutPort main_port{};
+     std::jthread present_thread;
+     std::queue<Request> requests;
++    std::condition_variable requested;
++
++    // rb4: how many pictures may be on their way to the screen when the game is told that one is
++    // flipped (rb4/frame_pacing.h); 0: not known, told when it is handed to the driver.
++    int waits_shown = 0;
++    bool was_shown = false; // the last flip's wait saw its picture on the screen
++    struct Sent {
++        u64 picture;
++        std::chrono::steady_clock::time_point begun;
++    };
++    std::deque<Sent> sent; // not yet seen on the screen
++    double delay_ms = 0.0;
++    int delays = 0;
+ };
+ 
+ } // namespace Libraries::VideoOut
+diff --git a/src/core/libraries/videoout/video_out.cpp b/src/core/libraries/videoout/video_out.cpp
+index bf607615..911ba4e0 100644
+--- a/src/core/libraries/videoout/video_out.cpp
++++ b/src/core/libraries/videoout/video_out.cpp
+@@ -12,6 +12,7 @@
+ #include "core/libraries/videoout/video_out.h"
+ #include "core/libraries/videoout/videoout_error.h"
+ #include "core/platform.h"
++#include "rb4/launcher_mode.h"
+ #include "video_core/renderer_vulkan/vk_presenter.h"
+ 
+ extern std::unique_ptr<Vulkan::Presenter> presenter;
+@@ -364,7 +365,8 @@ s32 sceVideoOutSubmitEopFlip(s32 handle, u32 buf_id, u32 mode, s64 flip_arg, voi
+ s32 PS4_SYSV_ABI sceVideoOutGetDeviceCapabilityInfo(
+     s32 handle, SceVideoOutDeviceCapabilityInfo* pDeviceCapabilityInfo) {
+     pDeviceCapabilityInfo->capability = 0;
+-    if (presenter->IsHDRSupported()) {
++    // rb4: not with the launcher's own HDR, which the game knows nothing of.
++    if (presenter->IsHDRSupported() && !Rb4::LauncherPicture().hdr) {
+         auto& game_info = Common::ElfInfo::Instance();
+         if (game_info.GetPSFAttributes().support_hdr) {
+             pDeviceCapabilityInfo->capability |= ORBIS_VIDEO_OUT_DEVICE_CAPABILITY_BT2020_PQ;
+diff --git a/src/rb4/frame_pacing.h b/src/rb4/frame_pacing.h
+new file mode 100644
+index 00000000..21935fa1
+--- /dev/null
++++ b/src/rb4/frame_pacing.h
+@@ -0,0 +1,60 @@
++// SPDX-FileCopyrightText: Copyright 2026 shadPS4 Emulator Project
++// SPDX-License-Identifier: GPL-2.0-or-later
++
++#pragma once
++
++#include <algorithm>
++#include <chrono>
++
++namespace Rb4 {
++
++// With V-Sync the driver keeps every finished picture in a line until the screen has shown those
++// before it, and a game that is fast enough keeps that line full: each picture reaches the screen
++// two or three refreshes after its notes were right. So the present thread waits until a picture is
++// on the screen before it takes the next (depth 1). A PC that cannot draw a picture within one
++// refresh would then show every second one: it gets one more in the line (depth 2), and depth 1
++// again now and then, in case only one song or a loading screen was slow.
++class FramePacing {
++public:
++    using Clock = std::chrono::steady_clock;
++
++    // `period_`: between two pictures, the longer of the game's and the screen's.
++    explicit FramePacing(Clock::duration period_) : period{period_} {}
++
++    // How many pictures may be on their way to the screen.
++    int Depth() const {
++        return depth;
++    }
++
++    // A picture came to the screen at `now`.
++    void Shown(Clock::time_point now) {
++        const auto gap = now - last;
++        last = now;
++        if (gap > std::chrono::milliseconds{200}) { // the first one, or a pause
++            return;
++        }
++        late += gap > period * 3 / 2;
++        if (++count < kWindow) {
++            return;
++        }
++        // (60 pictures a second on a 75 Hz screen: a quarter of the gaps are two refreshes.)
++        const bool slow = late * 100 > count * 35;
++        count = late = 0;
++        if (depth == 1 && slow) {
++            depth = 2;
++            rest = std::min(rest * 2, 64);
++            left = rest;
++        } else if (depth == 2 && --left <= 0) {
++            depth = 1;
++        }
++    }
++
++private:
++    static constexpr int kWindow = 120;
++    Clock::duration period;
++    Clock::time_point last{};
++    int depth = 1, count = 0, late = 0;
++    int rest = 2, left = 0; // windows at depth 2
++};
++
++} // namespace Rb4
+diff --git a/src/rb4/launcher_mode.cpp b/src/rb4/launcher_mode.cpp
+index a518f6e9..9f947161 100644
+--- a/src/rb4/launcher_mode.cpp
++++ b/src/rb4/launcher_mode.cpp
+@@ -514,26 +514,68 @@ void ApplyLauncherOptions() {
+                  upscale ? "on" : "off", sharpens ? sharpen : "off", g_graphics.gamma,
+                  g_graphics.anisotropy, g_graphics.trilinear);
+     }
++    // The picture's quality (Settings > Graphics > Quality), for our own renderer.
++    {
++        const auto is = [&](const char* key, std::string_view value) {
++            const auto* found = get(key);
++            return found && *found == value;
++        };
++        auto& g = g_graphics;
++        g.quality_level = is("rb4_quality_level", "low")      ? 0
++                          : is("rb4_quality_level", "medium") ? 1
++                          : is("rb4_quality_level", "high")   ? 2
++                                                              : -1;
++        g.shadows = !is("rb4_shadows", "off");
++        g.shadow_size = is("rb4_shadows", "low")      ? 1024
++                        : is("rb4_shadows", "medium") ? 2048
++                        : is("rb4_shadows", "ultra")  ? 8192
++                                                      : 0;
++        g.ambient_occlusion = !is("rb4_ambient_occlusion", "off");
++        g.volumetric_fog = !is("rb4_volumetric_fog", "off");
++        g.bloom = !is("rb4_bloom", "off");
++        g.depth_of_field = !is("rb4_depth_of_field", "off");
++        using Antialiasing = LauncherGraphics::Antialiasing;
++        g.antialiasing = is("rb4_antialiasing", "off")    ? Antialiasing::Off
++                         : is("rb4_antialiasing", "fxaa") ? Antialiasing::Fxaa
++                                                          : Antialiasing::Cmaa;
++        g.texture_bias = is("rb4_texture_sharpness", "sharper")    ? -0.5f
++                         : is("rb4_texture_sharpness", "sharpest") ? -1.0f
++                                                                   : 0.0f;
++        const bool native = !is("rb4_renderer", "ps4_gpu");
++        g.hdr = native && is("rb4_hdr", "on");
++        g.low_latency = !is("rb4_low_latency", "false");
++        const auto nits = [&](const char* key, float fallback) {
++            const auto* value = get(key);
++            const float number = value ? std::strtof(value->c_str(), nullptr) : 0.0f;
++            return number >= 80.0f && number <= 10000.0f ? number : fallback;
++        };
++        g.hdr_white = nits("rb4_hdr_white", 200.0f);
++        g.hdr_peak = std::max(nits("rb4_hdr_peak", 1000.0f), g.hdr_white);
++        if (g.hdr) {
++            EmulatorSettings.SetHdrAllowed(true);
++        }
++        LOG_INFO(Loader,
++                 "rb4: quality: level {}, shadows {} ({}), ambient occlusion {}, fog {}, bloom {}, "
++                 "depth of field {}, antialiasing {}, texture bias {}, HDR {} ({} to {} nits)",
++                 g.quality_level, g.shadows, g.shadow_size, g.ambient_occlusion, g.volumetric_fog,
++                 g.bloom, g.depth_of_field, int(g.antialiasing), g.texture_bias, g.hdr, g.hdr_white,
++                 g.hdr_peak);
++    }
+     if (const auto* rate = get("rb4_frame_rate")) {
+         const int fps = std::atoi(rate->c_str());
+         if (fps >= 60 && fps <= 360) {
+             EmulatorSettings.SetVblankFrequency(static_cast<u32>(fps));
+         }
+     }
+-    // The native renderer's materials (rb4/native_materials.h): rb4_native_materials "track" (the
+-    // highway's, the default), "all" or "off".
++    // rb4_renderer: the game draws through our own renderer (rb4/renderer) with every shader its own
++    // (rb4/native_materials.h), unless it is "ps4_gpu": the PS4's GPU emulated, its shaders
++    // translated. ("emulated", which launchers before 0.9.101 wrote as the default, is not that
++    // choice: those players get the native renderer.)
+     {
+-        const auto* value = get("rb4_native_materials");
+-        std::string choice =
+-            value && (*value == "all" || *value == "off") ? *value : std::string{"track"};
+-        // rb4_renderer: the game draws through our own renderer (rb4/renderer), whose programs are
+-        // the native ones, all of them, unless it is "emulated".
+         const auto* renderer = get("rb4_renderer");
+-        if (!renderer || *renderer != "emulated") {
+-            choice = "all";
+-            Renderer::Enable(true);
+-        }
+-        NativeMaterials::UseGameArchives(ExecutableFolder(), choice);
++        const bool native = !renderer || *renderer != "ps4_gpu";
++        Renderer::Enable(native);
++        NativeMaterials::UseGameArchives(ExecutableFolder(), native ? "all" : "off");
+     }
+     // Compiled shaders are kept between runs (user\cache\CUSA02084), so a shader stalls the
+     // renderer only the first time it is ever seen, not once each start. A folder of files, each
+diff --git a/src/rb4/launcher_mode.h b/src/rb4/launcher_mode.h
+index 46347889..6189739e 100644
+--- a/src/rb4/launcher_mode.h
++++ b/src/rb4/launcher_mode.h
+@@ -72,6 +72,30 @@ struct LauncherGraphics {
+     int anisotropy = 0;
+     // rb4_texture_filtering "trilinear": the textures with mipmaps blended between their levels.
+     bool trilinear = false;
++
++    // Settings > Graphics > Quality, for our own renderer (rb4/renderer) only.
++    // rb4_quality_level: the game's own quality level, 0 low to 2 high; -1 the one it chooses.
++    int quality_level = -1;
++    // rb4_shadows: off, or the shadow maps' size (0: the game's, 4096).
++    bool shadows = true;
++    int shadow_size = 0;
++    // rb4_ambient_occlusion, rb4_volumetric_fog, rb4_bloom, rb4_depth_of_field.
++    bool ambient_occlusion = true;
++    bool volumetric_fog = true;
++    bool bloom = true;
++    bool depth_of_field = true;
++    // rb4_antialiasing: the game's CMAA, at every size; FXAA in its place; or none.
++    enum class Antialiasing { Off, Fxaa, Cmaa } antialiasing = Antialiasing::Cmaa;
++    // rb4_texture_sharpness: added to the detail level textures are read at (below 0 sharper).
++    float texture_bias = 0.0f;
++    // rb4_hdr: an HDR10 picture. White (the menus', the highway's) at hdr_white nits, the brightest
++    // lights at hdr_peak.
++    bool hdr = false;
++    float hdr_white = 200.0f;
++    float hdr_peak = 1000.0f;
++    // rb4_low_latency: no line of finished pictures with V-Sync (rb4/frame_pacing.h). Not in the
++    // launcher: "false" is for comparing, or a driver that does this badly.
++    bool low_latency = true;
+ };
+ const LauncherGraphics& LauncherPicture();
+ 
+diff --git a/src/rb4/native_materials.cpp b/src/rb4/native_materials.cpp
+index 58f848b7..4dde9fda 100644
+--- a/src/rb4/native_materials.cpp
++++ b/src/rb4/native_materials.cpp
+@@ -15,6 +15,7 @@
+ 
+ #include "common/logging/log.h"
+ #include "common/path_util.h"
++#include "rb4/launcher_mode.h"
+ #include "rb4/native_materials.h"
+ #include "rb4/native_materials_source.h"
+ #include "shader_recompiler/backend/bindings.h"
+@@ -66,7 +67,19 @@ void Index() {
+     }
+     auto programs = IndexPrograms(g_game_folder / "assets", filters);
+     if (g_choice == "all") {
+-        programs.merge(IndexEnginePrograms(g_game_folder / "assets", headers));
++        auto engine = IndexEnginePrograms(g_game_folder / "assets", headers);
++        // FXAA takes the place of the game's CMAA: its four passes are then FXAA's (cmaa.hlsl).
++        // Without ambient occlusion its pass writes that nothing is hidden: the skin reads it.
++        const auto& picture = LauncherPicture();
++        for (auto& [hash, source] : engine) {
++            if (source.engine == "cmaa.hlsl" &&
++                picture.antialiasing == LauncherGraphics::Antialiasing::Fxaa) {
++                source.defines += "#define FXAA 1\n";
++            } else if (source.engine == "ssaogen.hlsl" && !picture.ambient_occlusion) {
++                source.defines += "#define NO_OCCLUSION 1\n";
++            }
++        }
++        programs.merge(std::move(engine));
+     }
+     for (auto& [hash, source] : programs) {
+         Program p;
+diff --git a/src/rb4/native_materials.h b/src/rb4/native_materials.h
+index 8d677e42..67af3089 100644
+--- a/src/rb4/native_materials.h
++++ b/src/rb4/native_materials.h
+@@ -16,8 +16,8 @@ struct StageSpecialization;
+ 
+ // The native renderer's materials (NativeRenderer/notes/forge_renderer.md, M3 and M4): a material's
+ // own shaders, compiled from the game's generated HLSL against RB4Recomp's headers, drawn in place of
+-// its translated GCN programs. The launcher's choice (rb4_native_materials: "track", the default,
+-// "all" or "off") picks the materials; their programs are read from the game's archives and
++// its translated GCN programs. The renderer chosen (rb4_renderer) picks the materials: all of
++// them with our own, none with the PS4's GPU emulated; their programs are read from the game's archives and
+ // compiled when first drawn (native_materials_source.h). A developer's user\native_materials\ (map.txt
+ // and SPIR-V from NativeRenderer/shaders/tools/build_native_map.py) is used instead when present.
+ //
+diff --git a/src/rb4/renderer/backend.cpp b/src/rb4/renderer/backend.cpp
+index 72194c84..679a7e24 100644
+--- a/src/rb4/renderer/backend.cpp
++++ b/src/rb4/renderer/backend.cpp
+@@ -19,6 +19,7 @@
+ #include "common/logging/log.h"
+ #include "common/types.h"
+ #include "rb4/hooks.h"
++#include "rb4/launcher_mode.h"
+ #include "rb4/renderer/gpu.h"
+ #include "rb4/renderer/install.h"
+ #ifdef _WIN32
+@@ -148,11 +149,12 @@ std::unordered_map<const void*, Storage> g_storages;
+ // The window's back buffers, as the presenter finds them.
+ struct Shown {
+     Picture picture;
+-    bool waiting = false; // drawn, and not yet taken by the presenter
++    bool waiting = false; // drawn, and not yet off the screen again
+ };
+ std::mutex g_shown_mutex;
+ std::condition_variable g_shown_changed;
+ std::unordered_map<VAddr, Shown> g_shown;
++std::chrono::steady_clock::time_point g_begun{}; // when the game began this frame
+ 
+ template <typename... Args>
+ void NoteOnce(const void* key, fmt::format_string<Args...> format, Args&&... args) {
+@@ -184,6 +186,15 @@ void AddPixels(std::vector<Gpu::Pixels>& pixels, const PixelData* data, u32 laye
+     }
+ }
+ 
++// The launcher's shadow map size over the game's (rb4_shadows): the image is that much larger or
++// smaller than the engine's texture says, which its draws and reads, in shares of it, do not see.
++float ShadowScale(const TextureObject& t) {
++    const int size = LauncherPicture().shadow_size;
++    return size && t.Width() && t.Name() && std::strcmp(t.Name(), "Spot Shadow Depth TexArray") == 0
++               ? float(size) / float(t.Width())
++               : 1.0f;
++}
++
+ void MakeTexture(const void* object, Kind kind) {
+     const TextureObject t{object};
+     // Each layer's pixels: arrays keep them in a vector, cubes six in a row.
+@@ -215,6 +226,10 @@ void MakeTexture(const void* object, Kind kind) {
+     desc.type = kind == Kind::Texture3D ? vk::ImageType::e3D : vk::ImageType::e2D;
+     desc.width = std::max(t.Width(), 1u);
+     desc.height = row ? 1 : std::max(t.Height(), 1u);
++    if (const float scale = ShadowScale(t); scale != 1.0f) {
++        desc.width = u32(desc.width * scale);
++        desc.height = u32(desc.height * scale);
++    }
+     desc.depth = kind == Kind::Texture3D ? std::max(t.Depth(), 1u) : 1;
+     desc.layers = u32(layers.size());
+     desc.cube = faces == 6;
+@@ -269,7 +284,10 @@ Texture MakeBackBuffer(const void* object) {
+     Texture texture;
+     for (u32 i = 0; i < 2; ++i) {
+         texture.banks[i] = Gpu::CreateImage({.name = "BackBuffer",
+-                                             .format = vk::Format::eB8G8R8A8Srgb,
++                                             // HDR keeps what is brighter than white.
++                                             .format = LauncherPicture().hdr
++                                                           ? vk::Format::eR16G16B16A16Sfloat
++                                                           : vk::Format::eB8G8R8A8Srgb,
+                                              .width = t.Width(),
+                                              .height = t.Height(),
+                                              .target = true},
+@@ -671,6 +689,12 @@ void PS4_SYSV_ABI SetRenderTargets(void*, s32 mode, const TargetParams* params)
+         if (params->depth) {
+             targets.depth = {ImageOf(params->depth), params->depth_slice,
+                              params->clear_depth_target == 1};
++            if (const float scale = ShadowScale(TextureObject{params->depth}); scale != 1.0f) {
++                targets.x *= scale;
++                targets.y *= scale;
++                targets.width *= scale;
++                targets.height *= scale;
++            }
+         }
+     }
+     std::erase_if(targets.colors, [](const Gpu::Target& t) { return !t.image; });
+@@ -746,14 +770,74 @@ u64 PS4_SYSV_ABI Nothing() {
+ 
+ // --- Frames ---
+ 
++// The launcher's quality choices that are the engine's own settings (RndConfig, at +296 of the
++// device 0x1A712A0 points to): its quality level at +148 and whether shadows are drawn at +154.
++void SetQuality() {
++    const auto* device = At<const u8*>(reinterpret_cast<const void*>(g_base), 0x1A712A0);
++    u8* const config = device ? At<u8*>(device, 296) : nullptr;
++    if (!config) {
++        return;
++    }
++    const auto& picture = LauncherPicture();
++    s32 level = 0;
++    std::memcpy(&level, config + 148, sizeof(level));
++    static bool noted = false;
++    if (!std::exchange(noted, true)) {
++        LOG_INFO(Render_Vulkan, "rb4 renderer: the game's quality level is {}", level);
++    }
++    if (picture.quality_level >= 0 && level != picture.quality_level) {
++        std::memcpy(config + 148, &picture.quality_level, sizeof(level));
++    }
++    if (!picture.shadows) {
++        config[154] = 0;
++    }
++}
++
++// Those that are not: code in the game that returns at once, before it runs.
++void PatchQuality() {
++    const auto patch = [](u64 address, std::initializer_list<u8> bytes) {
++        u8* const at = reinterpret_cast<u8*>(g_base + address);
++#ifdef _WIN32
++        DWORD protection = 0;
++        VirtualProtect(at, bytes.size(), PAGE_EXECUTE_READWRITE, &protection);
++#endif
++        std::copy(bytes.begin(), bytes.end(), at);
++#ifdef _WIN32
++        VirtualProtect(at, bytes.size(), protection, &protection);
++        FlushInstructionCache(GetCurrentProcess(), at, bytes.size());
++#endif
++    };
++    const auto& picture = LauncherPicture();
++    const auto no = {u8(0x31), u8(0xC0), u8(0xC3)}; // xor eax, eax; ret
++    if (!picture.volumetric_fog) {
++        patch(0x453E90, no); // RndVolumetricScatteringCom::IsEnabled
++    }
++    if (!picture.bloom) {
++        patch(0x6305A0, {0xC3}); // RndPostProcStageBloomCom::_DrawImpl
++        patch(0x631430, {0xC3}); // and _UpdateDrawTarget: the buffers it would have swapped
++    }
++    if (!picture.depth_of_field) {
++        patch(0x632BB0, {0xC3}); // RndPostProcStageDOFCom::_DrawImpl
++    }
++    if (picture.antialiasing == LauncherGraphics::Antialiasing::Off) {
++        patch(0x44F420, no); // RndCMAACom::IsEnabled
++    } else {
++        // RndSceneDrawer::_DrawInterval1 antialiases up to 1920x1080: at any size.
++        patch(0x41FB8E, {0xFF, 0xFF, 0xFF, 0x7F});
++        patch(0x41FB97, {0xFF, 0xFF, 0xFF, 0x7F});
++    }
++}
++
+ void PS4_SYSV_ABI ResetFrame(void*) {
++    SetQuality();
++    g_begun = std::chrono::steady_clock::now();
+     Gpu::BeginFrame();
+     ++g_frames_begun;
+     Gpu::ResetState();
+ }
+ 
+ void PS4_SYSV_ABI SubmitFrame(void*) {
+-    // This frame's back buffer, if it has one. The presenter must have taken the last picture in it.
++    // This frame's back buffer, if it has one. The last picture in it must be off the screen (OffScreen).
+     Gpu::ImageRef picture;
+     Shown* shown = nullptr;
+     if (std::exchange(g_drew_window, false)) {
+@@ -774,6 +858,7 @@ void PS4_SYSV_ABI SubmitFrame(void*) {
+         g_shown_changed.wait_for(lock, std::chrono::milliseconds(100),
+                                  [&] { return !shown->waiting; });
+         shown->waiting = true;
++        shown->picture.begun = g_begun;
+     }
+     Gpu::EndFrame(picture);
+ #ifndef RB4_RENDERER_TEST
+@@ -1050,6 +1135,7 @@ void Install(uintptr_t eboot_base) {
+     FlushInstructionCache(GetCurrentProcess(), reinterpret_cast<void*>(eboot_base + kFirst),
+                           kLast - kFirst);
+ #endif
++    PatchQuality();
+     LOG_INFO(Render_Vulkan, "rb4 renderer: {} of {} backend functions are ours", installed,
+              std::size(kReplacements));
+ }
+@@ -1063,7 +1149,7 @@ std::optional<Picture> PictureAt(VAddr address) {
+     return it->second.picture;
+ }
+ 
+-void Presented(VAddr address) {
++void OffScreen(VAddr address) {
+     {
+         std::scoped_lock lock{g_shown_mutex};
+         if (const auto it = g_shown.find(address); it != g_shown.end()) {
+diff --git a/src/rb4/renderer/gpu.cpp b/src/rb4/renderer/gpu.cpp
+index 6308f6f7..0dd8cf13 100644
+--- a/src/rb4/renderer/gpu.cpp
++++ b/src/rb4/renderer/gpu.cpp
+@@ -619,6 +619,7 @@ vk::Sampler SamplerFor(u32 wrap, u32 filter) {
+                         .addressModeU = address,
+                         .addressModeV = address,
+                         .addressModeW = address,
++                        .mipLodBias = linear ? picture.texture_bias : 0.0f,
+                         .anisotropyEnable = anisotropy > 1.0f,
+                         .maxAnisotropy = anisotropy,
+                         .maxLod = vk::LodClampNone,
+diff --git a/src/rb4/renderer/install.h b/src/rb4/renderer/install.h
+index 9b1fc481..bafbb568 100644
+--- a/src/rb4/renderer/install.h
++++ b/src/rb4/renderer/install.h
+@@ -8,7 +8,7 @@
+ // The renderer's switch (rb4/renderer/renderer.h), without Vulkan's headers.
+ namespace Rb4::Renderer {
+ 
+-// The launcher's choice, rb4_renderer = "native". Set before the game's code runs.
++// The launcher's choice (rb4_renderer). Set before the game's code runs.
+ void Enable(bool enabled);
+ bool Enabled();
+ 
+diff --git a/src/rb4/renderer/renderer.h b/src/rb4/renderer/renderer.h
+index bb90f804..1fe145de 100644
+--- a/src/rb4/renderer/renderer.h
++++ b/src/rb4/renderer/renderer.h
+@@ -3,6 +3,7 @@
+ 
+ #pragma once
+ 
++#include <chrono>
+ #include <filesystem>
+ #include <mutex>
+ #include <optional>
+@@ -35,15 +36,19 @@ struct Device {
+ void SetDevice(const Device& device);
+ 
+ // The picture the game drew for the video buffer at `address`, ready to be sampled (its layout is
+-// eShaderReadOnlyOptimal and stays so). The renderer does not draw to it again until Presented.
++// eShaderReadOnlyOptimal and stays so).
+ struct Picture {
+     vk::Image image;
+     vk::ImageView view; // its alpha reads as 1
+     vk::Format format;
+     u32 width = 0;
+     u32 height = 0;
++    std::chrono::steady_clock::time_point begun{}; // when the game began to draw it
+ };
+ std::optional<Picture> PictureAt(VAddr address);
+-void Presented(VAddr address);
++// The screen shows another buffer than the one at `address` now. As on the PS4, whose GPU waits for
++// this before it draws to a buffer again, a new picture for it is only submitted then: without the
++// wait the game runs ahead, and each picture waits behind the ones before it.
++void OffScreen(VAddr address);
+ 
+ } // namespace Rb4::Renderer
+diff --git a/src/video_core/host_shaders/post_process.frag b/src/video_core/host_shaders/post_process.frag
+index fdcfa189..f3cf2915 100644
+--- a/src/video_core/host_shaders/post_process.frag
++++ b/src/video_core/host_shaders/post_process.frag
+@@ -10,8 +10,10 @@ layout (binding = 0) uniform sampler2D texSampler;
+ 
+ layout (push_constant) uniform settings {
+     float gamma;
+-    bool hdr;
++    uint hdr;
+     bool srgb_input;
++    float hdr_white;
++    float hdr_peak;
+ } pp;
+ 
+ const float cutoff = 0.0031308, a = 1.055, b = 0.055, d = 12.92;
+@@ -33,9 +35,27 @@ vec3 degamma(vec3 rgb) {
+     );
+ }
+ 
++// rb4: the native renderer's picture, linear with white at 1 and lights above it, as HDR10: Rec.2020
++// primaries and the PQ curve, white at hdr_white nits, what is above it stretched (the game's
++// tonemapping squeezed it) and eased into hdr_peak.
++vec3 toHdr10(vec3 rgb) {
++    const mat3 toRec2020 = mat3(0.6274, 0.0691, 0.0164, 0.3293, 0.9195, 0.0880, 0.0433, 0.0114, 0.8956);
++    const float stretch = 2.5;
++    rgb = pow(max(rgb, 0.0), vec3(2.4 / (3.4 - pp.gamma)));
++    float brightest = max(rgb.r, max(rgb.g, rgb.b));
++    if (brightest > 1.0) {
++        float room = max(pp.hdr_peak / pp.hdr_white - 1.0, 0.001);
++        rgb *= (1.0 + room * (1.0 - exp(-(brightest - 1.0) * stretch / room))) / brightest;
++    }
++    vec3 y = pow(toRec2020 * rgb * pp.hdr_white / 10000.0, vec3(0.1593017578125));
++    return pow((0.8359375 + 18.8515625 * y) / (1.0 + 18.6875 * y), vec3(78.84375));
++}
++
+ void main() {
+     vec4 color_linear = texture(texSampler, uv);
+-    if (pp.hdr) {
++    if (pp.hdr == 2) {
++        color = vec4(toHdr10(color_linear.rgb), color_linear.a);
++    } else if (pp.hdr == 1) {
+         color = color_linear;
+     } else {
+         if (pp.srgb_input) color_linear.rgb = degamma(color_linear.rgb);
+diff --git a/src/video_core/renderer_vulkan/host_passes/pp_pass.h b/src/video_core/renderer_vulkan/host_passes/pp_pass.h
+index 6aebb2dc..145d011a 100644
+--- a/src/video_core/renderer_vulkan/host_passes/pp_pass.h
++++ b/src/video_core/renderer_vulkan/host_passes/pp_pass.h
+@@ -18,6 +18,8 @@ public:
+         float gamma = 1.0f;
+         u32 hdr = 0;
+         u32 srgb_input = 0;
++        float hdr_white = 200.0f;
++        float hdr_peak = 1000.0f;
+     };
+ 
+     void Create(vk::Device device, vk::Format surface_format);
+diff --git a/src/video_core/renderer_vulkan/vk_instance.cpp b/src/video_core/renderer_vulkan/vk_instance.cpp
+index 56c68396..7f0f4eaa 100644
+--- a/src/video_core/renderer_vulkan/vk_instance.cpp
++++ b/src/video_core/renderer_vulkan/vk_instance.cpp
+@@ -210,7 +210,8 @@ bool Instance::CreateDevice() {
+         vk::PhysicalDevicePrimitiveTopologyListRestartFeaturesEXT,
+         vk::PhysicalDeviceShaderAtomicFloat2FeaturesEXT,
+         vk::PhysicalDeviceWorkgroupMemoryExplicitLayoutFeaturesKHR,
+-        vk::PhysicalDeviceImage2DViewOf3DFeaturesEXT, vk::PhysicalDeviceShaderClockFeaturesKHR>();
++        vk::PhysicalDeviceImage2DViewOf3DFeaturesEXT, vk::PhysicalDeviceShaderClockFeaturesKHR,
++        vk::PhysicalDevicePresentIdFeaturesKHR, vk::PhysicalDevicePresentWaitFeaturesKHR>();
+     features = feature_chain.get().features;
+ 
+     const vk::StructureChain properties_chain = physical_device.getProperties2<
+@@ -228,7 +229,7 @@ bool Instance::CreateDevice() {
+         return false;
+     }
+ 
+-    boost::container::static_vector<const char*, 32> enabled_extensions;
++    boost::container::static_vector<const char*, 48> enabled_extensions;
+     const auto add_extension = [&](std::string_view extension) -> bool {
+         const auto result =
+             std::find_if(available_extensions.begin(), available_extensions.end(),
+@@ -354,6 +355,11 @@ bool Instance::CreateDevice() {
+         LOG_INFO(Render_Vulkan, "- shaderSubgroupClock: {}",
+                  shader_clock_features.shaderSubgroupClock);
+     }
++    // rb4: to know when a picture is on the screen (rb4/frame_pacing.h).
++    present_wait = feature_chain.get<vk::PhysicalDevicePresentIdFeaturesKHR>().presentId &&
++                   feature_chain.get<vk::PhysicalDevicePresentWaitFeaturesKHR>().presentWait &&
++                   add_extension(VK_KHR_PRESENT_ID_EXTENSION_NAME) &&
++                   add_extension(VK_KHR_PRESENT_WAIT_EXTENSION_NAME);
+     const bool calibrated_timestamps =
+         TRACY_GPU_ENABLED ? add_extension(VK_EXT_CALIBRATED_TIMESTAMPS_EXTENSION_NAME) : false;
+ 
+@@ -533,6 +539,12 @@ bool Instance::CreateDevice() {
+         vk::PhysicalDeviceShaderClockFeaturesKHR{
+             .shaderSubgroupClock = shader_clock_features.shaderSubgroupClock,
+         },
++        vk::PhysicalDevicePresentIdFeaturesKHR{
++            .presentId = true,
++        },
++        vk::PhysicalDevicePresentWaitFeaturesKHR{
++            .presentWait = true,
++        },
+     };
+ 
+     if (!custom_border_color) {
+@@ -587,6 +599,10 @@ bool Instance::CreateDevice() {
+     if (!shader_clock) {
+         device_chain.unlink<vk::PhysicalDeviceShaderClockFeaturesKHR>();
+     }
++    if (!present_wait) {
++        device_chain.unlink<vk::PhysicalDevicePresentIdFeaturesKHR>();
++        device_chain.unlink<vk::PhysicalDevicePresentWaitFeaturesKHR>();
++    }
+ 
+     auto [device_result, dev] = physical_device.createDeviceUnique(device_chain.get());
+     if (device_result != vk::Result::eSuccess) {
+diff --git a/src/video_core/renderer_vulkan/vk_instance.h b/src/video_core/renderer_vulkan/vk_instance.h
+index 621f020c..63fb4e64 100644
+--- a/src/video_core/renderer_vulkan/vk_instance.h
++++ b/src/video_core/renderer_vulkan/vk_instance.h
+@@ -268,6 +268,11 @@ public:
+         return features.tessellationShader;
+     }
+ 
++    /// Returns true when VK_KHR_present_id and VK_KHR_present_wait are supported.
++    bool IsPresentWaitSupported() const {
++        return present_wait;
++    }
++
+     /// Returns true when the shaderSubgroupClock feature of
+     /// VK_KHR_shader_clock is supported.
+     bool IsShaderSubgroupClockSupported() const {
+@@ -542,6 +547,7 @@ private:
+     bool image_2d_view_of_3d{};
+     bool image_view_min_lod{};
+     bool shader_clock{};
++    bool present_wait{};
+     bool supports_memory_budget{};
+     bool supports_block_texel_view{};
+     u64 total_memory_budget{};
+diff --git a/src/video_core/renderer_vulkan/vk_presenter.cpp b/src/video_core/renderer_vulkan/vk_presenter.cpp
+index 1f11c607..26ae95c0 100644
+--- a/src/video_core/renderer_vulkan/vk_presenter.cpp
++++ b/src/video_core/renderer_vulkan/vk_presenter.cpp
+@@ -514,6 +514,19 @@ Presenter::Presenter(Frontend::WindowSDL& window_, AmdGpu::Liverpool* liverpool_
+     pp_settings.gamma = Rb4::LauncherPicture().gamma;
+ 
+     fsr_pass.Create(device, instance.GetAllocator(), num_images);
++    // rb4: the launcher's HDR: the window's pictures in HDR10, where Windows and the screen have it on.
++    if (const auto& picture = Rb4::LauncherPicture(); picture.hdr) {
++        if (swapchain.HasHDR()) {
++            swapchain.SetHDR(true);
++            pp_settings.hdr = 2;
++            pp_settings.hdr_white = picture.hdr_white;
++            pp_settings.hdr_peak = picture.hdr_peak;
++            LOG_INFO(Render_Vulkan, "rb4: HDR10, white {} nits, peak {} nits", picture.hdr_white,
++                     picture.hdr_peak);
++        } else {
++            LOG_WARNING(Render_Vulkan, "rb4: HDR is not available: turn on HDR in Windows");
++        }
++    }
+     pp_pass.Create(device, swapchain.GetSurfaceFormat().format);
+ 
+     ImGui::Layer::AddLayer(Common::Singleton<Core::Devtools::Layer>::Instance());
+@@ -715,6 +728,7 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup&
+     }
+ 
+     Frame* frame = GetRenderFrame();
++    frame->begun = picture ? picture->begun : std::chrono::steady_clock::time_point{};
+ 
+     const auto frame_subresources = vk::ImageSubresourceRange{
+         .aspectMask = vk::ImageAspectFlagBits::eColor,
+@@ -795,8 +809,11 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup&
+         runtime.FlushBarriers();
+     }
+ 
+-    image_view = fsr_pass.Render(cmdbuf, image_view, image_size, {frame->width, frame->height},
+-                                 fsr_settings, frame->is_hdr);
++    // rb4: FSR and its sharpening work on colours up to white only: not for the launcher's HDR.
++    if (pp_settings.hdr != 2) {
++        image_view = fsr_pass.Render(cmdbuf, image_view, image_size, {frame->width, frame->height},
++                                     fsr_settings, frame->is_hdr);
++    }
+ 
+     // Vulkan has no sRGB variant of the 10-bit format, so an A2R10G10B10Srgb buffer reaches
+     // the post process pass still sRGB encoded and has to be decoded there instead.
+@@ -819,9 +836,6 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup&
+     frame->ready_tick = draw_scheduler.CurrentTick();
+     SubmitInfo info{};
+     draw_scheduler.Flush(info);
+-    if (picture) {
+-        Rb4::Renderer::Presented(cpu_address);
+-    }
+     return frame;
+ }
+ 
+diff --git a/src/video_core/renderer_vulkan/vk_presenter.h b/src/video_core/renderer_vulkan/vk_presenter.h
+index 64ab2900..7f98f59c 100644
+--- a/src/video_core/renderer_vulkan/vk_presenter.h
++++ b/src/video_core/renderer_vulkan/vk_presenter.h
+@@ -3,6 +3,7 @@
+ 
+ #pragma once
+ 
++#include <chrono>
+ #include <condition_variable>
+ 
+ #include "core/libraries/videoout/buffer.h"
+@@ -36,6 +37,7 @@ struct Frame {
+     u64 ready_tick;
+     bool is_hdr{false};
+     u8 id{};
++    std::chrono::steady_clock::time_point begun{}; // rb4: when the game began to draw it
+ 
+     ImTextureID imgui_texture;
+ };
+@@ -61,6 +63,11 @@ public:
+         return fsr_settings;
+     }
+ 
++    // rb4: the present thread's pacing (rb4/frame_pacing.h).
++    Swapchain& GetSwapchain() {
++        return swapchain;
++    }
++
+     Frontend::WindowSDL& GetWindow() const {
+         return window;
+     }
+@@ -74,7 +81,8 @@ public:
+     }
+ 
+     void SetHDR(bool enable) {
+-        if (!IsHDRSupported()) {
++        // rb4: the launcher's HDR is on for the whole run (the constructor).
++        if (!IsHDRSupported() || pp_settings.hdr == 2) {
+             return;
+         }
+         swapchain.SetHDR(enable);
+diff --git a/src/video_core/renderer_vulkan/vk_swapchain.cpp b/src/video_core/renderer_vulkan/vk_swapchain.cpp
+index f2d6bbab..280751f2 100644
+--- a/src/video_core/renderer_vulkan/vk_swapchain.cpp
++++ b/src/video_core/renderer_vulkan/vk_swapchain.cpp
+@@ -74,6 +74,7 @@ void Swapchain::Create(u32 width_, u32 height_) {
+     ASSERT_MSG(swapchain_result == vk::Result::eSuccess, "Failed to create swapchain: {}",
+                vk::to_string(swapchain_result));
+     swapchain = chain;
++    first_id = present_id + 1;
+ 
+     SetupImages();
+     RefreshSemaphores();
+@@ -85,6 +86,11 @@ void Swapchain::Recreate(u32 width_, u32 height_) {
+     Create(width_, height_);
+ }
+ 
++// rb4: HDR's while it is on: its frames in 8 bits showed bands.
++vk::SurfaceFormatKHR Swapchain::GetSurfaceFormat() const {
++    return needs_hdr ? SURFACE_FORMAT_HDR : surface_format;
++}
++
+ void Swapchain::SetHDR(bool hdr) {
+     if (needs_hdr == hdr) {
+         return;
+@@ -128,7 +134,13 @@ bool Swapchain::AcquireNextImage() {
+ }
+ 
+ bool Swapchain::Present() {
++    const u64 id = ++present_id;
++    const vk::PresentIdKHR present_info_id = {
++        .swapchainCount = 1,
++        .pPresentIds = &id,
++    };
+     const vk::PresentInfoKHR present_info = {
++        .pNext = instance.IsPresentWaitSupported() ? &present_info_id : nullptr,
+         .waitSemaphoreCount = 1,
+         .pWaitSemaphores = &present_ready[image_index],
+         .swapchainCount = 1,
+@@ -149,6 +161,18 @@ bool Swapchain::Present() {
+     return !needs_recreation;
+ }
+ 
++bool Swapchain::CanWaitShown() const {
++    return instance.IsPresentWaitSupported() && present_mode == vk::PresentModeKHR::eFifo;
++}
++
++bool Swapchain::WaitShown(u64 picture, u64 timeout_ns) const {
++    if (needs_recreation || picture < first_id) {
++        return false;
++    }
++    return instance.GetDevice().waitForPresentKHR(swapchain, picture, timeout_ns) ==
++           vk::Result::eSuccess;
++}
++
+ void Swapchain::FindPresentFormat() {
+     const auto [formats_result, formats] =
+         instance.GetPhysicalDevice().getSurfaceFormatsKHR(surface);
+diff --git a/src/video_core/renderer_vulkan/vk_swapchain.h b/src/video_core/renderer_vulkan/vk_swapchain.h
+index 826705d4..69a1ea36 100644
+--- a/src/video_core/renderer_vulkan/vk_swapchain.h
++++ b/src/video_core/renderer_vulkan/vk_swapchain.h
+@@ -34,6 +34,18 @@ public:
+     /// Presents the current image and move to the next one
+     bool Present();
+ 
++    /// rb4: whether WaitShown can tell when a picture is on the screen: V-Sync on, and the driver
++    /// knows.
++    bool CanWaitShown() const;
++
++    /// rb4: the last picture presented; each has the number after the one before it.
++    u64 LastPicture() const {
++        return present_id;
++    }
++
++    /// rb4: waits until that picture is on the screen, at most `timeout_ns`: whether it is.
++    bool WaitShown(u64 picture, u64 timeout_ns) const;
++
+     vk::SurfaceKHR GetSurface() const {
+         return surface;
+     }
+@@ -46,9 +58,7 @@ public:
+         return images_view[image_index];
+     }
+ 
+-    vk::SurfaceFormatKHR GetSurfaceFormat() const {
+-        return surface_format;
+-    }
++    vk::SurfaceFormatKHR GetSurfaceFormat() const;
+ 
+     vk::SwapchainKHR GetHandle() const {
+         return swapchain;
+@@ -131,6 +141,8 @@ private:
+     u32 image_count = 0;
+     u32 image_index = 0;
+     u32 frame_index = 0;
++    u64 present_id = 0; // of the last picture presented
++    u64 first_id = 1;   // of this swapchain's first
+     bool needs_recreation = true;
+     bool needs_hdr = false;    // The game requested HDR swapchain
+     bool supports_hdr = false; // SC supports HDR output
+-- 
+2.43.0
+

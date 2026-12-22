@@ -1,0 +1,292 @@
+From ecb23c30ce75bfc5828fe9d7444883ea55a9fdff Mon Sep 17 00:00:00 2001
+From: RB4Recomp <rb4@local>
+Date: Tue, 22 Dec 2026 13:27:09 -0500
+Subject: [PATCH 145/146] rb4: a MIDI kit's pads as menu buttons, the D-pad's
+ left and right remappable, guitars and drum kits of one adapter told apart,
+ our own renderer by default
+
+---
+ src/input/midi_drums.cpp           | 74 ++++++++++++++++++++++++++++--
+ src/input/midi_drums.h             |  7 +++
+ src/rb4/controller_remap.cpp       | 19 ++++++--
+ src/rb4/launcher_mode.cpp          | 10 ++--
+ src/rb4native/host/lib_pad.cpp     |  3 ++
+ src/rb4native/host/quit_prompt.cpp | 15 ++++++
+ 6 files changed, 115 insertions(+), 13 deletions(-)
+
+diff --git a/src/input/midi_drums.cpp b/src/input/midi_drums.cpp
+index d4938643..0a2d3a14 100644
+--- a/src/input/midi_drums.cpp
++++ b/src/input/midi_drums.cpp
+@@ -103,6 +103,54 @@ static void ApplyNoteOverrides(std::array<Lane, 128>& map, const std::string& ov
+     }
+ }
+ 
++// The menus' buttons a note can press, by their names in the launcher's option.
++using Buttons = Libraries::Pad::OrbisPadButtonDataOffset;
++struct MenuButton {
++    std::string_view name;
++    Buttons button;
++};
++constexpr std::array<MenuButton, 11> MenuButtons = {{
++    {"Cross", Buttons::Cross},
++    {"Circle", Buttons::Circle},
++    {"Square", Buttons::Square},
++    {"Triangle", Buttons::Triangle},
++    {"L1", Buttons::L1},
++    {"R1", Buttons::R1},
++    {"Up", Buttons::Up},
++    {"Down", Buttons::Down},
++    {"Left", Buttons::Left},
++    {"Right", Buttons::Right},
++    {"Options", Buttons::Options},
++}};
++static std::array<s8, 128> menu_map = [] {
++    std::array<s8, 128> map;
++    map.fill(-1);
++    return map;
++}();
++static bool (*menu_check)() = nullptr;
++
++void SetMenuNotes(const std::string& notes) {
++    menu_map.fill(-1);
++    for (const std::string& entry : Common::SplitString(notes, ',')) {
++        const auto separator = entry.find('=');
++        if (separator == std::string::npos) {
++            continue;
++        }
++        const int note = std::atoi(entry.substr(0, separator).c_str());
++        const std::string_view name = std::string_view{entry}.substr(separator + 1);
++        const auto it = std::ranges::find(MenuButtons, name, &MenuButton::name);
++        if (note < 0 || note >= static_cast<int>(menu_map.size()) || it == MenuButtons.end()) {
++            LOG_WARNING(Input, "Ignoring invalid MIDI menu note '{}'", entry);
++            continue;
++        }
++        menu_map[note] = static_cast<s8>(it - MenuButtons.begin());
++    }
++}
++
++void SetMenuCheck(bool (*in_menus)()) {
++    menu_check = in_menus;
++}
++
+ // The game only registers a hit when it reads the lane pressed after reading it released, so every
+ // hit is held for at least one read and the pulse width, then released for at least one read.
+ // Hits arriving in the meantime wait their turn instead of being merged or lost when reads stall.
+@@ -156,6 +204,7 @@ struct Kit {
+     std::string device; // part of its MIDI input's name; empty for every input
+     std::mutex lanes_mutex;
+     std::array<LaneState, NumLanes> lanes;
++    std::array<LaneState, MenuButtons.size()> menu;
+     // The watcher thread's own.
+     std::vector<std::unique_ptr<RtMidiIn>> inputs;
+     std::vector<std::string> ports; // the inputs the PC had when they were opened
+@@ -188,20 +237,29 @@ static void OnMessage(double, std::vector<unsigned char>* message, void* user_da
+         return; // a note off
+     }
+     const Lane lane = note_map[note];
+-    const bool plays = lane != Lane::None && velocity >= min_velocity;
++    const bool hard_enough = velocity >= min_velocity;
++    // In the menus the note's button there; it plays its pad only in a song.
++    const s8 menu = menu_map[note];
++    const bool navigates = menu >= 0 && (lane == Lane::None || (menu_check && menu_check()));
++    const bool plays = !navigates && lane != Lane::None && hard_enough;
+     // The first hits logged, to see from a player's log what their kit sends.
+     static std::atomic<int> logged{0};
+     if (logged.load(std::memory_order_relaxed) < 200 && logged.fetch_add(1) < 200) {
+         LOG_INFO(Input, "MIDI note {} velocity {}: {}", note, velocity,
+-                 lane == Lane::None ? "no pad has this note"
+-                 : plays            ? LaneNames[static_cast<size_t>(lane)]
+-                                    : "softer than the lightest hit");
++                 navigates && hard_enough ? MenuButtons[static_cast<size_t>(menu)].name
++                 : lane == Lane::None && !navigates ? "no pad has this note"
++                 : plays ? std::string_view{LaneNames[static_cast<size_t>(lane)]}
++                         : "softer than the lightest hit");
+     }
+-    if (!plays) {
++    if (!hard_enough || (!plays && !navigates)) {
+         return;
+     }
+     auto* kit = static_cast<Kit*>(user_data);
+     std::scoped_lock lock{kit->lanes_mutex};
++    if (navigates) {
++        kit->menu[static_cast<size_t>(menu)].Queue(velocity, Clock::now());
++        return;
++    }
+     kit->lanes[static_cast<size_t>(lane)].Queue(velocity, Clock::now());
+ }
+ 
+@@ -311,6 +369,12 @@ void Apply(const std::string& device, Libraries::Pad::OrbisPadData& data) {
+     }
+     state.kick1 = kit->lanes[static_cast<size_t>(Lane::Kick)].Read(now, pulse_width) != 0;
+     InstrumentReport::EncodeDrums(state, data);
++    // A button without a hit's velocity: what a kit's own buttons report, the menus take nothing else.
++    for (size_t i = 0; i < MenuButtons.size(); i++) {
++        if (kit->menu[i].Read(now, std::max(pulse_width, std::chrono::milliseconds{50})) != 0) {
++            data.buttons |= MenuButtons[i].button;
++        }
++    }
+ }
+ 
+ } // namespace Input::MidiDrums
+diff --git a/src/input/midi_drums.h b/src/input/midi_drums.h
+index 022b7038..be6b9d95 100644
+--- a/src/input/midi_drums.h
++++ b/src/input/midi_drums.h
+@@ -16,4 +16,11 @@ namespace Input::MidiDrums {
+ // told apart by their velocity bytes, while the kick pedal is L1.
+ void Apply(const std::string& device, Libraries::Pad::OrbisPadData& data);
+ 
++// What a pad does in the menus, apart from what it plays in a song: "36=Cross,49=Up" (Cross, Circle,
++// Square, Triangle, L1, R1, Up, Down, Left, Right or Options). in_menus says whether the menus take
++// the hits now; a note that plays nothing in a song keeps its button there too, to pause with it.
++// Both before the first Apply.
++void SetMenuNotes(const std::string& notes);
++void SetMenuCheck(bool (*in_menus)());
++
+ } // namespace Input::MidiDrums
+diff --git a/src/rb4/controller_remap.cpp b/src/rb4/controller_remap.cpp
+index 18819ee9..bcbcce05 100644
+--- a/src/rb4/controller_remap.cpp
++++ b/src/rb4/controller_remap.cpp
+@@ -29,11 +29,12 @@ constexpr int kInputStickLast = 43;
+ constexpr u64 Bit(int input) {
+     return u64(1) << input;
+ }
+-constexpr int kControls = 15;
+-enum Control : int { kA, kB, kX, kY, kLB, kRB, kLT, kRT, kLS, kRS, kStart, kBack, kGuide, kDpUp, kDpDown };
+-// The D-pad's up and down too: a guitar's strum, which can be put on a stick.
++constexpr int kControls = 17;
++enum Control : int { kA, kB, kX, kY, kLB, kRB, kLT, kRT, kLS, kRS, kStart, kBack, kGuide, kDpUp, kDpDown, kDpLeft, kDpRight };
++// The D-pad too: a guitar's strum, which can be put on a stick, and Overdrive on left.
+ constexpr const char* kControlNames[kControls] = {"a",  "b",  "x",  "y",     "lb",   "rb",   "lt",   "rt",
+-                                                  "ls", "rs", "start", "back", "guide", "dpup", "dpdown"};
++                                                  "ls", "rs", "start", "back", "guide", "dpup", "dpdown",
++                                                  "dpleft", "dpright"};
+ // The standard button each control is (the triggers are axes).
+ constexpr std::array<int, kControls> kControlButton = {
+     SDL_GAMEPAD_BUTTON_SOUTH,          SDL_GAMEPAD_BUTTON_EAST,
+@@ -43,7 +44,8 @@ constexpr std::array<int, kControls> kControlButton = {
+     SDL_GAMEPAD_BUTTON_LEFT_STICK,     SDL_GAMEPAD_BUTTON_RIGHT_STICK,
+     SDL_GAMEPAD_BUTTON_START,          SDL_GAMEPAD_BUTTON_BACK,
+     SDL_GAMEPAD_BUTTON_GUIDE,          SDL_GAMEPAD_BUTTON_DPAD_UP,
+-    SDL_GAMEPAD_BUTTON_DPAD_DOWN,
++    SDL_GAMEPAD_BUTTON_DPAD_DOWN,      SDL_GAMEPAD_BUTTON_DPAD_LEFT,
++    SDL_GAMEPAD_BUTTON_DPAD_RIGHT,
+ };
+ struct InputName {
+     const char* name;
+@@ -104,6 +106,8 @@ constexpr Sources kDefaultSources = {
+     Bit(SDL_GAMEPAD_BUTTON_GUIDE) | Bit(SDL_GAMEPAD_BUTTON_MISC1) | Bit(SDL_GAMEPAD_BUTTON_TOUCHPAD),
+     Bit(SDL_GAMEPAD_BUTTON_DPAD_UP),
+     Bit(SDL_GAMEPAD_BUTTON_DPAD_DOWN),
++    Bit(SDL_GAMEPAD_BUTTON_DPAD_LEFT),
++    Bit(SDL_GAMEPAD_BUTTON_DPAD_RIGHT),
+ };
+ 
+ std::string_view Trim(std::string_view s) {
+@@ -280,6 +284,11 @@ bool SameController(SDL_Gamepad* gamepad, std::string_view key) {
+     if (key.size() != 32 || guid.size() != 32 || guid.substr(8, 4) == "0000") {
+         return false;
+     }
++    // XInput's ("78") last byte is the kind of controller: a wireless guitar and drum kit differ in it.
++    if (key.substr(28, 2) == "78" && guid.substr(28, 2) == "78" &&
++        !EqualsCI(key.substr(30, 2), guid.substr(30, 2))) {
++        return false;
++    }
+     return EqualsCI(key.substr(0, 4), guid.substr(0, 4)) && EqualsCI(key.substr(8, 4), guid.substr(8, 4)) &&
+            EqualsCI(key.substr(16, 4), guid.substr(16, 4));
+ }
+diff --git a/src/rb4/launcher_mode.cpp b/src/rb4/launcher_mode.cpp
+index b9e355d6..a518f6e9 100644
+--- a/src/rb4/launcher_mode.cpp
++++ b/src/rb4/launcher_mode.cpp
+@@ -19,6 +19,7 @@
+ #include "common/logging/log.h"
+ #include "core/emulator_settings.h"
+ #include "input/instruments.h"
++#include "input/midi_drums.h"
+ #include "core/user_settings.h"
+ #include "rb4/game_image.h"
+ #include "rb4/native_hooks.h"
+@@ -383,6 +384,9 @@ void ApplyLauncherOptions() {
+             if (const auto* notes = get("midi_drums_notes")) {
+                 EmulatorSettings.SetMidiDrumsNoteOverrides(*notes);
+             }
++            if (const auto* notes = get("midi_drums_menu_notes")) {
++                Input::MidiDrums::SetMenuNotes(*notes);
++            }
+         }
+         if (changed) {
+             EmulatorSettings.SetPlayers(players);
+@@ -522,10 +526,10 @@ void ApplyLauncherOptions() {
+         const auto* value = get("rb4_native_materials");
+         std::string choice =
+             value && (*value == "all" || *value == "off") ? *value : std::string{"track"};
+-        // rb4_renderer = "native": the game draws through our own renderer (rb4/renderer), whose
+-        // programs are the native ones, all of them.
++        // rb4_renderer: the game draws through our own renderer (rb4/renderer), whose programs are
++        // the native ones, all of them, unless it is "emulated".
+         const auto* renderer = get("rb4_renderer");
+-        if (renderer && *renderer == "native") {
++        if (!renderer || *renderer != "emulated") {
+             choice = "all";
+             Renderer::Enable(true);
+         }
+diff --git a/src/rb4native/host/lib_pad.cpp b/src/rb4native/host/lib_pad.cpp
+index 2af01ed4..3b64fbbd 100644
+--- a/src/rb4native/host/lib_pad.cpp
++++ b/src/rb4native/host/lib_pad.cpp
+@@ -33,6 +33,7 @@
+ #include "imports.h"
+ #include "input/instrument_report.h"
+ #include "input/instruments.h"
++#include "input/midi_drums.h"
+ #include "log.h"
+ #include "options.h"
+ #include "rb4/controller_remap.h"
+@@ -41,6 +42,7 @@ namespace rb4 {
+ 
+ void QuitPromptFilter(s32 handle, Libraries::Pad::OrbisPadData* data, s32 count);
+ bool InSong();  // quit_prompt.cpp: the song screen is up
++bool InMenus();  // quit_prompt.cpp: no song, or the song paused
+ 
+ namespace {
+ 
+@@ -701,6 +703,7 @@ const Handle* FindHandle(s32 handle) {
+ SYSV s32 scePadInit() {
+     std::lock_guard lock(g_mutex);
+     g_initialized = true;
++    Input::MidiDrums::SetMenuCheck(&InMenus);
+     ScanControllers();
+     LoginDevicePlayers();
+     return 0;
+diff --git a/src/rb4native/host/quit_prompt.cpp b/src/rb4native/host/quit_prompt.cpp
+index 70e89c23..634d6923 100644
+--- a/src/rb4native/host/quit_prompt.cpp
++++ b/src/rb4native/host/quit_prompt.cpp
+@@ -111,6 +111,21 @@ bool InSong() {
+            (pending == -1 || pending == kLayoutGame);
+ }
+ 
++// The menus take the pads: no song on, or the song paused (its pause menu): the "seconds" clock of
++// TheTimeMgr (0x19F2520 holds its address; its timelines at +240, 32 bytes each, paused at +24).
++bool InMenus() {
++    if (!InSong()) return true;
++    u64 base = 0;
++    for (const LoadedModule& m : Modules()) {
++        if (m.is_executable) base = m.base;
++    }
++    u64 manager = 0, timelines = 0;
++    std::memcpy(&manager, reinterpret_cast<const u8*>(base + 0x19F2520), 8);
++    if (!manager) return false;
++    std::memcpy(&timelines, reinterpret_cast<const u8*>(manager + 240), 8);
++    return timelines && *reinterpret_cast<const u8*>(timelines + 24) != 0;
++}
++
+ // The buttons of a pad's latest reads, before the game sees them (lib_pad.cpp).
+ void QuitPromptFilter(s32 handle, PadData* data, s32 count) {
+     if (count <= 0) return;
+-- 
+2.43.0
+

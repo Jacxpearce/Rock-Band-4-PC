@@ -275,6 +275,54 @@ int PadOf(const std::map<int, int>& notes, int note) {
   return given != notes.end() ? given->second : UsualPad(note);
 }
 
+// The menus' buttons a pad can press (src/input/midi_drums.cpp's MenuButtons), in the rows' order.
+struct MenuControl {
+  const char* name;  // in midi_drums_menu_notes
+  const char* label;
+  const char* desc;
+};
+constexpr MenuControl kMenuControls[] = {
+    {"Cross", "Select (Cross)", "Chooses what is highlighted."},
+    {"Circle", "Back (Circle)", "Goes back."},
+    {"Up", "Up", "Moves up."},
+    {"Down", "Down", "Moves down."},
+    {"Left", "Left", "Moves left."},
+    {"Right", "Right", "Moves right."},
+    {"Square", "Square", "The menus' Square."},
+    {"Triangle", "Triangle", "The menus' Triangle."},
+    {"L1", "L1", "The menus' L1."},
+    {"R1", "R1", "The menus' R1."},
+    {"Options", "Options (pause)",
+     "To pause during a song, use a pad or pedal that plays nothing there: hit pads that play notes only play notes "
+     "until the song is paused."},
+};
+constexpr int kMenuListen = 100;  // midi_listen_ of the first of them
+
+// midi_drums_menu_notes ("36=Cross,49=Up"): note to control (kMenuControls' index).
+std::map<int, int> MenuNotesOf(const std::string& text) {
+  std::map<int, int> notes;
+  for (size_t at = 0; at < text.size();) {
+    const size_t end = std::min(text.find(',', at), text.size());
+    const std::string entry = text.substr(at, end - at);
+    at = end + 1;
+    const size_t equals = entry.find('=');
+    if (equals == std::string::npos) continue;
+    const int note = std::atoi(entry.c_str());
+    for (size_t c = 0; c < std::size(kMenuControls); ++c) {
+      if (entry.substr(equals + 1) == kMenuControls[c].name && note >= 0 && note < 128) notes[note] = int(c);
+    }
+  }
+  return notes;
+}
+
+std::string MenuNotesText(const std::map<int, int>& notes) {
+  std::string text;
+  for (const auto& [note, control] : notes) {
+    text += (text.empty() ? "" : ",") + std::to_string(note) + "=" + kMenuControls[control].name;
+  }
+  return text;
+}
+
 int InstrumentChoice(int player) {
   const std::string cvar = "rb4_player" + std::to_string(player) + "_instrument";
   for (size_t i = 0; i < game::kChoices.size(); ++i) {
@@ -306,7 +354,13 @@ void App::MidiControlRows(std::vector<ControlRow>& rows) {
   std::map<int, int> notes = NotesOf(o.midi_notes);
 
   // The pad waiting for its note takes the first one hit.
-  if (midi_listen_ >= 0 && hit.count != midi_listen_seen_) {
+  std::map<int, int> menu_notes = MenuNotesOf(o.midi_menu_notes);
+  if (midi_listen_ >= kMenuListen && hit.count != midi_listen_seen_) {
+    menu_notes[hit.note] = midi_listen_ - kMenuListen;
+    o.midi_menu_notes = MenuNotesText(menu_notes);
+    StopListening();
+    Changed();
+  } else if (midi_listen_ >= 0 && hit.count != midi_listen_seen_) {
     if (UsualPad(hit.note) == midi_listen_) {
       notes.erase(hit.note);
     } else {
@@ -325,8 +379,8 @@ void App::MidiControlRows(std::vector<ControlRow>& rows) {
     row.label = "Played by";
     row.desc = "The player who plays drums with a MIDI kit: any electronic kit connected by USB or through a MIDI "
                "interface. That player's instrument becomes Drums. Pro Drums, cymbals and how hard you hit all work.";
-    row.affects = "The menus still need the keyboard or a controller given to the same player: a MIDI kit has no arrows "
-                  "or Options button.";
+    row.affects = "For the menus, give pads a button under In the menus, below, or use the keyboard or a controller given "
+                  "to the same player.";
     row.values = {t_.off, "Player 1", "Player 2", "Player 3", "Player 4"};
     row.index = o.midi_player;
     row.default_index = 0;
@@ -421,6 +475,9 @@ void App::MidiControlRows(std::vector<ControlRow>& rows) {
                     (pad < 0 ? "no pad"
                      : hit.velocity < o.midi_min_velocity ? "too soft"
                                                           : Pads()[size_t(pad)].label)};
+      if (const auto menu = menu_notes.find(hit.note); menu != menu_notes.end()) {
+        row.values[0] += std::string(" \xC2\xB7 menus: ") + kMenuControls[menu->second].label;
+      }
     }
     rows.push_back(std::move(row));
   }
@@ -440,6 +497,7 @@ void App::MidiControlRows(std::vector<ControlRow>& rows) {
     row.kind = ControlRow::Kind::kBind;
     row.id = std::string("midi_") + pads[size_t(p)].piece;
     if (p == 0) {
+      row.section = t_.section_song;
       row.group = "Pads and cymbals";
       row.group_note = "already set for most kits";
     }
@@ -472,6 +530,45 @@ void App::MidiControlRows(std::vector<ControlRow>& rows) {
     }
     rows.push_back(std::move(row));
   }
+
+  // The same pads in the menus: a button each, apart from what they play in a song.
+  for (int c = 0; c < int(std::size(kMenuControls)); ++c) {
+    ControlRow row;
+    row.kind = ControlRow::Kind::kBind;
+    row.id = std::string("midi_menu_") + kMenuControls[c].name;
+    if (c == 0) {
+      row.section = t_.section_menus;
+      row.group = "Menu buttons";
+      row.group_note = "a pad keeps what it plays in songs";
+    }
+    row.label = kMenuControls[c].label;
+    row.desc = std::string(kMenuControls[c].desc) + " Assign it and hit a pad, cymbal or pedal.";
+    row.slot_name = "Note";
+    ControlSlot slot;
+    for (const auto& [note, control] : menu_notes) {
+      if (control == c) slot.text += (slot.text.empty() ? "" : ", ") + std::to_string(note);
+    }
+    const bool given = !slot.text.empty();
+    row.slots.push_back(slot);
+    if (midi_listen_ == kMenuListen + c) row.listening = 0;
+    row.listen_text = "Hit the pad\xE2\x80\xA6";
+    row.default_text = t_.unbound;
+    row.listen = [this, c](int) {
+      StopListening();
+      midi_listen_ = kMenuListen + c;
+      midi_listen_seen_ = midi_kit::LastHit().count;
+      listen_started_ = std::chrono::steady_clock::now();
+    };
+    if (given) {
+      row.clear = [this, c](int) {
+        std::map<int, int> kept = MenuNotesOf(settings_.o.midi_menu_notes);
+        std::erase_if(kept, [c](const auto& entry) { return entry.second == c; });
+        settings_.o.midi_menu_notes = MenuNotesText(kept);
+        Changed();
+      };
+    }
+    rows.push_back(std::move(row));
+  }
 }
 
 void App::OpenMidiTips() {
@@ -479,7 +576,7 @@ void App::OpenMidiTips() {
            "Any kit or drum module that Windows sees as a MIDI device plays Rock Band 4's Drums and Pro Drums.",
            {"Choose the player under Played by, then hit each pad and watch Last hit.",
             "If a pad plays the wrong thing, assign it: choose the row, press A and hit the pad.",
-            "Keep the keyboard or a controller for that player, to move through the menus.",
+            "To use the kit in the menus, give pads a button under In the menus. They still play notes in songs.",
             "Two notes from one hit, or notes you did not play: raise Lightest hit that counts."});
 }
 

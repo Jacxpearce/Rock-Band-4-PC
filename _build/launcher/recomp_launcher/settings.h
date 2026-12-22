@@ -246,6 +246,10 @@ struct Options {
   // guitar's stay as they were: launcher_drums_keybind_* in the options file. While the keyboard is a drum kit
   // (gamepad_device_subtypes' keyboard=8) they are written as keybind_*, the guitar's as launcher_guitar_keybind_*.
   std::array<std::string, int(Bind::kCount)> drum_binds;
+  // A PlayStation 4 game: each instrument's keys (rb4_player<N>_instrument's values: vocals, guitar, drums); those of the
+  // one the keyboard plays are `binds`, these its last ones (FitKeyboardInstrument).
+  std::array<std::array<std::string, int(Bind::kCount)>, 3> instrument_binds;
+  int binds_instrument = 0;
   // The keyboard's keys while it is the singer's controller (game::kHasMicrophones, its Instrument on Vocals; launcher
   // 3.41): an Xbox 360 controller's, apart from the guitar's and the drums' so that neither changes:
   // launcher_pad_keybind_* in the options file, written as keybind_* while the keyboard sings (the guitar's then as
@@ -288,6 +292,8 @@ struct Options {
   std::string midi_device;
   int midi_min_velocity = 10;
   std::string midi_notes;
+  // What a pad does in the menus instead ("36=Cross,49=Up"; a note without one does nothing there).
+  std::string midi_menu_notes;
 
   // Singing (game::kHasMicrophones, the Controls tab): the recording device of each of the game's USB microphones
   // (the SDK's usb_microphone_1 and _2, recomp change 55: a device's name, kSystemMicrophone for the system's default,
@@ -537,6 +543,17 @@ Settings LoadSettings(const std::filesystem::path& exe_dir);
 
 // Writes the options file. False if it could not be written.
 bool SaveOptions(const Settings& s);
+
+// A controller's GUID as this launcher keys its bindings: without the checksum of its name (SDL's bytes 2 and 3), which
+// changes when Windows numbers the controller differently ("... #1", "... #2") and made its bindings look unsaved.
+// Every GUID in `text` (a key alone, or a list of an options file); serial numbers and GUIDs without a USB vendor stay.
+std::string StableGuids(std::string text);
+
+#ifdef GAME_PS4_TITLE_ID
+// The keyboard's keys follow what its player plays (vocals, guitar, drums): the keys of the instrument left are kept and
+// the new one's taken. Called when a setting changed, before it is saved.
+void FitKeyboardInstrument(Options& o);
+#endif
 
 // Reads the game's own rows (its switches and its rows with several values, game::kToggles and game::kChoices, and the
 // module's options) from the options file again, as LoadSettings does: the game may have changed them while it ran
