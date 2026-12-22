@@ -10,17 +10,24 @@
 # Output: build-linux/RB4 and build-linux/"Rock Band 4 Launcher", with fonts/ and native_shaders/
 # beside them. Log: build-linux.log.
 #
+# build_linux_portable.sh runs it in a container of an older distribution, with these set:
+#   RB4_BUILD_DIR, RB4_LAUNCHER_BUILD_DIR, RB4_BUILD_LOG  other folders and log than the above
+#   RB4_PORTABLE=1  the C++ runtime linked in, so that only the C library's version matters
+#
 # No part of Rock Band 4 is built into anything here.
 
 set -euo pipefail
 root="$(cd "$(dirname "$0")" && pwd)"
 src="$root/src"
-build="$root/build-linux"
-log="$root/build-linux.log"
+build="${RB4_BUILD_DIR:-$root/build-linux}"
+launcher_build="${RB4_LAUNCHER_BUILD_DIR:-$root/launcher/launcher_build_linux}"
+log="${RB4_BUILD_LOG:-$root/build-linux.log}"
+linker_flags=""
+[ "${RB4_PORTABLE:-0}" = 1 ] && linker_flags="-static-libstdc++ -static-libgcc"
 : > "$log"
 
 say() { echo "$*" | tee -a "$log"; }
-run() { "$@" >> "$log" 2>&1 || { say "FAILED: $* (see build-linux.log)"; exit 1; }; }
+run() { "$@" >> "$log" 2>&1 || { say "FAILED: $* (see $log)"; exit 1; }; }
 
 for tool in git cmake ninja clang clang++; do
     command -v "$tool" > /dev/null || { say "$tool was not found"; exit 1; }
@@ -53,17 +60,17 @@ pkg-config --exists libudev 2> /dev/null || { udev=OFF; say "no libudev headers:
 say "Compiling RB4 (20-60 minutes the first time, less after)..."
 run cmake -S "$src" -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DENABLE_DISCORD_RPC=OFF \
-    -DLIBUSB_ENABLE_UDEV=$udev
+    -DLIBUSB_ENABLE_UDEV=$udev -DCMAKE_EXE_LINKER_FLAGS="$linker_flags"
 run cmake --build "$build" --parallel --target RB4Native
-[ -x "$build/RB4" ] || { say "RB4 was not produced (see build-linux.log)"; exit 1; }
+[ -x "$build/RB4" ] || { say "RB4 was not produced (see $log)"; exit 1; }
 say "RB4 built: $build/RB4"
 
 say "Compiling the launcher..."
-run cmake -S "$root/launcher" -B "$root/launcher/launcher_build_linux" -G Ninja -DCMAKE_BUILD_TYPE=Release \
-    -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
-run cmake --build "$root/launcher/launcher_build_linux" --parallel --target rb4_launcher
-launcher="$root/launcher/launcher_build_linux/Rock Band 4 Launcher"
-[ -x "$launcher" ] || { say "the launcher was not produced (see build-linux.log)"; exit 1; }
+run cmake -S "$root/launcher" -B "$launcher_build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_EXE_LINKER_FLAGS="$linker_flags"
+run cmake --build "$launcher_build" --parallel --target rb4_launcher
+launcher="$launcher_build/Rock Band 4 Launcher"
+[ -x "$launcher" ] || { say "the launcher was not produced (see $log)"; exit 1; }
 cp -f "$launcher" "$build/"
 # Its button glyphs and fonts are inside it; RB4's quit prompt reads the fonts (SIL OFL) from
 # fonts/ beside it, since Linux has no gxnova.dll to read them from.
