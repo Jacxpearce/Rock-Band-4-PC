@@ -2,11 +2,15 @@
 
 #include "prepare.h"
 
+#ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
 #include <windows.h>
 #include <shellapi.h>
+#else
+#include "posix.h"
+#endif
 
 #include <toml.hpp>
 
@@ -48,10 +52,15 @@ void Say(const char* format, ...) {
   va_end(args);
   Log("prepare: %s", text);
   std::string line = std::string(text) + "\n";
+#ifdef _WIN32
   if (HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE); out && out != INVALID_HANDLE_VALUE) {
     DWORD written = 0;
     WriteFile(out, line.data(), DWORD(line.size()), &written, nullptr);
   }
+#else
+  std::fwrite(line.data(), 1, line.size(), stdout);
+  std::fflush(stdout);
+#endif
 }
 
 std::string Utf8(const fs::path& path) {
@@ -73,6 +82,21 @@ std::string Gigabytes(uint64_t bytes) {
 
 // --game=<path> or --game <path>.
 fs::path GameArgument() {
+#ifndef _WIN32
+  const std::vector<std::string> arguments = posix::SplitArguments(posix::CommandLineArguments());
+  fs::path game;
+  for (size_t i = 0; i < arguments.size(); ++i) {
+    std::string_view argument(arguments[i]);
+    constexpr std::string_view kName = "--game";
+    if (argument.rfind(kName, 0) != 0) continue;
+    if (argument.size() > kName.size() && argument[kName.size()] == '=') {
+      game = std::string(argument.substr(kName.size() + 1));
+    } else if (argument.size() == kName.size() && i + 1 < arguments.size()) {
+      game = arguments[i + 1];
+    }
+  }
+  return game;
+#else
   int count = 0;
   LPWSTR* arguments = CommandLineToArgvW(GetCommandLineW(), &count);
   fs::path game;
@@ -88,6 +112,7 @@ fs::path GameArgument() {
   }
   LocalFree(arguments);
   return game;
+#endif
 }
 
 std::string MarkerVersion(const fs::path& marker) {
@@ -174,7 +199,7 @@ int CopyFolder(const fs::path& from, const fs::path& assets) {
   }
   const std::wstring xex = fs::path(game::kDiscExecutable).wstring();
   std::stable_partition(files.begin(), files.end(), [&from, &xex](const fs::path& f) {
-    return !SameFolder(f.parent_path(), from) || _wcsicmp(f.filename().c_str(), xex.c_str()) != 0;
+    return !SameFolder(f.parent_path(), from) || _wcsicmp(f.filename().wstring().c_str(), xex.c_str()) != 0;
   });
   Reporter reporter(0.05f, 0.8f);
   uint64_t done = 0;

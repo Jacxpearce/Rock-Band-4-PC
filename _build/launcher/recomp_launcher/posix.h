@@ -130,6 +130,11 @@ inline int localtime_s(std::tm* out, const std::time_t* time) { return localtime
 inline int gmtime_s(std::tm* out, const std::time_t* time) { return gmtime_r(time, out) ? 0 : 1; }
 inline std::time_t _mkgmtime(std::tm* time) { return timegm(time); }
 #define sscanf_s std::sscanf
+// Case-insensitive comparisons (Windows' _wcsicmp, _stricmp).
+#include <strings.h>
+#include <wchar.h>
+inline int _wcsicmp(const wchar_t* a, const wchar_t* b) { return wcscasecmp(a, b); }
+inline int _stricmp(const char* a, const char* b) { return strcasecmp(a, b); }
 // a * b / c, rounded to the nearest (Windows' MulDiv; -1 when c is 0).
 inline int MulDiv(int a, int b, int c) {
   if (c == 0) return -1;

@@ -33,12 +33,22 @@ enum class Mode {
 namespace detail {
 
 inline std::wstring Environment(const wchar_t* name) {
+#ifdef _WIN32
   wchar_t* value = nullptr;
   size_t length = 0;
   if (_wdupenv_s(&value, &length, name) != 0 || !value) return {};
   std::wstring text(value);
   std::free(value);
   return text;
+#else
+  // The variables' names are ASCII; their values UTF-8.
+  std::string narrow;
+  for (const wchar_t* c = name; *c; ++c) narrow.push_back(char(*c));
+  const char* value = std::getenv(narrow.c_str());
+  if (!value) return {};
+  const std::string text(value);
+  return std::filesystem::path(std::u8string(text.begin(), text.end())).wstring();
+#endif
 }
 
 struct State {

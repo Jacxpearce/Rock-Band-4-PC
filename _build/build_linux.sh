@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
 # Builds RB4 (the game's executable) on Linux: the fork at its release commit, this project's
-# patches (patches/*.patch), then the RB4Native target with clang. The Linux side of
-# build_all.ps1's steps 2 and 3; the launcher and the package are not built here yet.
+# patches (patches/*.patch), then the RB4Native target with clang; then the launcher
+# ("Rock Band 4 Launcher", launcher/). The Linux side of build_all.ps1's steps 2 to 4; the
+# package is not made here yet.
 #
 # Needs: git, cmake, ninja, clang/clang++, and the development packages of X11, Wayland, ALSA,
 # PulseAudio and udev (Ubuntu: libx11-dev libxrandr-dev libxcursor-dev libxi-dev libxext-dev
 # libwayland-dev libxkbcommon-dev libasound2-dev libpulse-dev libudev-dev).
-# Output: build-linux/RB4. Log: build-linux.log.
+# Output: build-linux/RB4 and build-linux/"Rock Band 4 Launcher", with glyphs/ and fonts/ beside
+# them. Log: build-linux.log.
 #
 # No part of Rock Band 4 is built into anything here.
 
@@ -55,3 +57,22 @@ run cmake -S "$src" -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
 run cmake --build "$build" --parallel --target RB4Native
 [ -x "$build/RB4" ] || { say "RB4 was not produced (see build-linux.log)"; exit 1; }
 say "RB4 built: $build/RB4"
+
+say "Compiling the launcher..."
+run cmake -S "$root/launcher" -B "$root/launcher/launcher_build_linux" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
+run cmake --build "$root/launcher/launcher_build_linux" --parallel --target rb4_launcher
+launcher="$root/launcher/launcher_build_linux/Rock Band 4 Launcher"
+[ -x "$launcher" ] || { say "the launcher was not produced (see build-linux.log)"; exit 1; }
+cp -f "$launcher" "$build/"
+# Its button glyphs (CC0) and fonts (SIL OFL), which RB4's quit prompt also uses, as build_all.ps1.
+mkdir -p "$build/glyphs" "$build/fonts"
+cp -rf "$root/launcher/glyphs/." "$build/glyphs/"
+fonts="$root/launcher/recomp_launcher/fonts"
+cp -f "$fonts"/Oswald-SemiBold.ttf "$fonts"/SourceSans3-Regular.ttf "$fonts"/SourceSans3-SemiBold.ttf \
+    "$fonts"/OFL-*.txt "$build/fonts/"
+# The native renderer's shader headers (NativeRenderer/shaders/include): RB4 compiles the game's
+# material shaders against them, as build_all.ps1 ships them.
+mkdir -p "$build/native_shaders/include"
+cp -rf "$root/../NativeRenderer/shaders/include/." "$build/native_shaders/include/"
+say "launcher built: $build/Rock Band 4 Launcher"

@@ -21,6 +21,7 @@ _build/build-linux/
 _build/linux-test/
 _build/launcher/launcher_build/
 _build/userdata/
+_build/launcher/launcher_build_linux/
 _build/launcher/launcher_build_failed_old/
 NativeRuntime/build/
 

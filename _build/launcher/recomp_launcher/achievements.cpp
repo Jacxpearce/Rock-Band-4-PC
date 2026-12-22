@@ -661,6 +661,26 @@ bool WriteAchievementList(const std::filesystem::path& exe_dir) {
   return false;
 #endif
   std::filesystem::path game = exe_dir / game::kRecompExecutable;
+#ifndef _WIN32
+  posix::Child child;
+  posix::Child::Options options;
+  options.folder = exe_dir;
+  options.quiet = true;
+  std::string error;
+  if (!child.Start(game, {"--achievements_cache_only=true"}, options, &error)) {
+    Log("achievements: the game could not be started to write their list (%s)", error.c_str());
+    return false;
+  }
+  Log("achievements: the game writes their list (process %u)", child.id());
+  if (!child.Wait(30000)) {
+    Log("achievements: the game did not finish in 30 s: stopped");
+    child.Kill();
+    child.Wait(5000);
+  } else {
+    Log("achievements: the list written");
+  }
+  return true;
+#else
   std::wstring command_line = GameCommandLine(game) + L" --achievements_cache_only=true";
   STARTUPINFOW startup = {sizeof(startup)};
   PROCESS_INFORMATION process = {};
@@ -680,6 +700,7 @@ bool WriteAchievementList(const std::filesystem::path& exe_dir) {
   }
   CloseHandle(process.hProcess);
   return true;
+#endif
 }
 
 std::string FormatDate(uint64_t filetime, uint32_t language) {

@@ -1798,10 +1798,37 @@ void DlcInstall::Run(std::filesystem::path exe_dir, std::vector<DlcPackage> pack
     std::filesystem::remove(header, ec);  // written last: its presence afterwards is the success
     const std::wstring install_args = L"\"--install_content=" + package.path.wstring() + L"\"";
 #endif
+    bool ok = false;
+#ifndef _WIN32
+    (void)install_args;
+#ifdef GAME_PS4_TITLE_ID
+    const std::vector<std::string> arguments = {install_arg, to_arg};
+#else
+    const std::vector<std::string> arguments = {"--install_content=" + package.path.string()};
+#endif
+    posix::Child child;
+    posix::Child::Options options;
+    options.folder = exe_dir;
+    options.quiet = true;
+    if (child.Start(game, arguments, options)) {
+      // As on Windows: the folder grows towards the package's content size; 30 minutes at most.
+      auto deadline = std::chrono::steady_clock::now() + std::chrono::minutes(30);
+      while (!child.Wait(250)) {
+        if (std::chrono::steady_clock::now() > deadline) {
+          child.Kill();
+          child.Wait(5000);
+          break;
+        }
+        uint64_t bytes = std::min(FolderBytes(dlc_folder / folder), package.content_size);
+        std::lock_guard lock(mutex_);
+        progress_.done = base + bytes;
+      }
+      ok = child.Exited() && child.ExitCode() == 0 && std::filesystem::exists(header, ec);
+    }
+#else
     std::wstring command_line = GameCommandLine(game) + L" " + install_args;
     STARTUPINFOW startup = {sizeof(startup)};
     PROCESS_INFORMATION process = {};
-    bool ok = false;
     if (CreateProcessW(game.c_str(), command_line.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr,
                        exe_dir.c_str(), &startup, &process)) {
       CloseHandle(process.hThread);
@@ -1823,6 +1850,7 @@ void DlcInstall::Run(std::filesystem::path exe_dir, std::vector<DlcPackage> pack
       CloseHandle(process.hProcess);
       ok = exit_code == 0 && std::filesystem::exists(header, ec);
     }
+#endif
     base += package.content_size;
     std::lock_guard lock(mutex_);
     progress_.done = base;

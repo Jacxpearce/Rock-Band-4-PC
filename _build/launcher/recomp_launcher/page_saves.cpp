@@ -16,6 +16,9 @@
 #include "game.h"
 #include "launcher_log.h"
 #include "pages.h"
+#ifndef _WIN32
+#include "posix.h"  // localtime_s
+#endif
 #include "ui/board.h"
 
 namespace launcher {

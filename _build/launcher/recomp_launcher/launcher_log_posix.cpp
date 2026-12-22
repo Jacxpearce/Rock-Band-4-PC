@@ -22,6 +22,7 @@
 #include <vector>
 
 #include "game.h"
+#include "gxnova_mode.h"
 #include "posix.h"
 
 namespace launcher {
@@ -31,6 +32,7 @@ constexpr int kKeptRuns = 20;
 constexpr auto kStallAfter = std::chrono::seconds(3);
 
 std::mutex g_mutex;
+std::filesystem::path g_folder;  // where the log is
 FILE* g_file = nullptr;
 int g_run = 0;
 
@@ -112,8 +114,15 @@ void WatchdogRun(WatchdogState* state) {
 
 }  // namespace
 
+std::filesystem::path LogFolder() {
+  std::lock_guard lock(g_mutex);
+  return g_folder;
+}
+
 void OpenLog(const std::filesystem::path& exe_dir) {
-  std::filesystem::path folder = exe_dir / "logs";
+  // RecompLauncher's data folder (gxnova_mode.h), as on Windows.
+  const std::filesystem::path data_logs = gxnova::DataLogFolder();
+  std::filesystem::path folder = data_logs.empty() ? exe_dir / "logs" : data_logs;
   int run = 0;
   FILE* file = OpenIn(folder, run);
   if (!file) {
@@ -125,6 +134,7 @@ void OpenLog(const std::filesystem::path& exe_dir) {
   std::lock_guard lock(g_mutex);
   g_file = file;
   g_run = run;
+  g_folder = folder;
 }
 
 void Log(const char* format, ...) {

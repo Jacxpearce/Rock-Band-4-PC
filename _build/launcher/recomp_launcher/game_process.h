@@ -7,7 +7,9 @@
 #include <string>
 
 #include "game.h"
-#include "gxnova.h"
+#ifdef _WIN32
+#include "gxnova.h"  // the game's program can hold the launcher (IN_GAME) on Windows only
+#endif
 
 namespace launcher {
 

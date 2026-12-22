@@ -588,6 +588,9 @@ std::string Trim(const std::string& s) {
 }
 
 std::string Utf8(const wchar_t* text) {
+#ifndef _WIN32
+  return posix::Utf8(text);
+#else
   int length = WideCharToMultiByte(CP_UTF8, 0, text, -1, nullptr, 0, nullptr, nullptr);
   if (length <= 1) {
     return {};
@@ -595,6 +598,7 @@ std::string Utf8(const wchar_t* text) {
   std::string out(size_t(length - 1), '\0');
   WideCharToMultiByte(CP_UTF8, 0, text, -1, out.data(), length, nullptr, nullptr);
   return out;
+#endif
 }
 
 }  // namespace

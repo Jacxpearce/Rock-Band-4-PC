@@ -137,7 +137,11 @@ App::App(Settings settings, uint32_t language)
     }
     LoadAchievements();
   }
+#ifdef _WIN32
   old_pages_ = std::wstring(GetCommandLineW()).find(L"--launcher_old_pages") != std::wstring::npos;
+#else
+  old_pages_ = posix::CommandLineArguments().find(L"--launcher_old_pages") != std::wstring::npos;
+#endif
   // Updates: what an update left is cleaned up, and a new version is looked for if allowed.
   update_url_ = CommandLineValue(L"--launcher_update_url=");
   if (update_url_.empty()) {
@@ -147,6 +151,10 @@ App::App(Settings settings, uint32_t language)
   if (!ModuleOn(gxnova::Module::kUpdates)) {
     update_url_.clear();
   }
+#ifndef _WIN32
+  // The releases are Windows builds: on Linux no update until there are Linux releases.
+  update_url_.clear();
+#endif
   updated_from_ = CommandLineValue(L"--launcher_updated_from=");
   CleanUpAfterUpdate(exe_dir_);
   if (!installing_ && settings_.o.online_play) online_.Start(exe_dir_, L"online.cmd");
