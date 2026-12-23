@@ -1,19 +1,19 @@
-From 8bae25075ccf3514addfb70d05327fd03f24efb3 Mon Sep 17 00:00:00 2001
+From 33c0bc420ce3ab264768abee890d31c08bbea111 Mon Sep 17 00:00:00 2001
 From: RB4Recomp <rb4@local>
 Date: Tue, 22 Dec 2026 21:21:13 +0000
-Subject: [PATCH 150/151] common: on Linux, the user folder beside the
+Subject: [PATCH 151/152] common: on Linux, the user folder beside the
  executable, as on Windows
 
 user/ next to RB4, where the launcher reads the trophies and saves (not the working folder's); $XDG_DATA_HOME/RB4Recomp when it already has the player's data or the game's folder cannot be written.
 ---
- src/common/path_util.cpp | 29 ++++++++++++++++++++++++++++-
- 1 file changed, 28 insertions(+), 1 deletion(-)
+ src/common/path_util.cpp | 33 ++++++++++++++++++++++++++++++++-
+ 1 file changed, 32 insertions(+), 1 deletion(-)
 
 diff --git a/src/common/path_util.cpp b/src/common/path_util.cpp
-index 5c07806a..21930925 100644
+index 4c843d12..88b9f1f8 100644
 --- a/src/common/path_util.cpp
 +++ b/src/common/path_util.cpp
-@@ -111,10 +111,37 @@ static std::filesystem::path Rb4UserDir() {
+@@ -115,10 +115,41 @@ static std::filesystem::path Rb4UserDir() {
      }
      return roaming;
  }
@@ -22,6 +22,10 @@ index 5c07806a..21930925 100644
 +// $XDG_DATA_HOME/RB4Recomp (~/.local/share/RB4Recomp) when it already has the player's data, or
 +// where the game's folder cannot be written.
 +static std::filesystem::path Rb4UserDir() {
++    // An online player's own folder, made before the game starts (as on Windows).
++    if (const char* own = getenv("RB4_USER_DIR"); own && *own) {
++        return own;
++    }
 +    std::error_code ec;
 +    const auto exe = std::filesystem::read_symlink("/proc/self/exe", ec);
 +    const char* xdg_data_home = getenv("XDG_DATA_HOME");

@@ -1006,7 +1006,9 @@ Options OptionsFromConfig(const Config& c, unsigned primary_dpi) {
   o.launcher_language = uint32_t(std::max(GetInt(c, "launcher_language", 0), 0));
   if (TextsLanguage(o.launcher_language) != o.launcher_language) o.launcher_language = 0;
   o.check_updates = GetBool(c, "launcher_check_updates", true);
-  o.online_play = GetBool(c, "launcher_online", false);
+#ifdef _WIN32
+  o.online_play = GetBool(c, "launcher_online", false);  // on Linux not yet: always off
+#endif
   o.beta_updates = GetBool(c, "launcher_beta_updates", false);
   o.save_backups = GetBool(c, "launcher_save_backups", true);
   o.save_backups_kept = std::clamp(int(GetInt(c, "launcher_save_backups_kept", 10)), 1, 50);
