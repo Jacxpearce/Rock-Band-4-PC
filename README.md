@@ -12,7 +12,7 @@
   <a href="https://discord.gg/GzQ2yq6QhM"><img src="https://img.shields.io/badge/Discord-Join%20the%20server-5865F2?logo=discord&logoColor=white" alt="Discord: join the server" title="Join the Discord server"></a>
 </p>
 
-**Latest version: 0.9.116**
+**Latest version: 0.9.117**
 
 > [!IMPORTANT]
 > **The game is not included.** This project and its releases contain no game code, data, art or keys. You need your
@@ -103,6 +103,8 @@ game, add-ons, saves and settings. Turn on beta versions there to get pre-releas
 - **Discord status:** your profile shows *Playing Rock Band 4* with the song and artist.
 - **Your name in the game:** the launcher's profile name is player 1's.
 - **Quit from the main menu:** hold B (Circle) for 3 seconds for a "Quit the game?" prompt.
+- **No store button:** **Get More Songs** is gone from the main menu, since the PlayStation Store doesn't exist on PC.
+- **Fixed: a black screen with sound** on some starts, when the game's renderer found no free memory near the game.
 - **Saves and logs where you can find them:** `user\` and `logs\` next to the game.
 
 ##The launcher
@@ -148,6 +150,8 @@ from that session. They're all in `logs\` next to the game: `RB4Native.log` (the
 - [shadPS4](https://github.com/shadps4-emu/shadPS4) and the [shadPS4-rb4](https://github.com/mothership-q/shadPS4-rb4)
   fork (GPL-2.0-or-later): the renderer and PS4 libraries
 - The [Bloodborne PC port](https://github.com/Supermedo/bloodborne_pc) (GPL-2.0-or-later): several graphics fixes
+- [carlallen](https://github.com/carlallen): hid **Get More Songs** ([#8](https://github.com/Jacxpearce/Rock-Band-4-PC/pull/8)) and
+  fixed the black screen ([#9](https://github.com/Jacxpearce/Rock-Band-4-PC/pull/9))
 - The players who sent builds and logs, including ultrawide support and the quad permute fix (shreddingvegeta)
 - [GXNova Launcher](https://github.com/ElGuslml/GXNovaLauncher)) by Gustavo Garcia (MIT)
 - [My LibForge Fork](https://github.com/Jacxpearce/LibForge) (LGPL 2.1): for song conversion
