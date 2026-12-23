@@ -1,32 +1,28 @@
-From 4a35e0dbe4251531840eb13a7a48840c76829369 Mon Sep 17 00:00:00 2001
+From 683a17db595772f351e9d9be9dca5f017ab0b3f3 Mon Sep 17 00:00:00 2001
 From: RB4Recomp <rb4@local>
 Date: Tue, 22 Dec 2026 22:14:23 +0000
-Subject: [PATCH 152/152] rb4: the native renderer's patches of the game's code
+Subject: [PATCH 153/153] rb4: the native renderer's patches of the game's code
  on Linux
 
 The game's code is read and execute on Linux too (runtime.cpp): its backend functions and the
-quality patches make it writable around the writes, as VirtualProtect does on Windows. The
-replacements' stubs come from shadPS4's memory manager, above the game, since the address space
-near the game is its reservation (address_space.cpp): a plain mmap there landed out of a 5-byte
-jump's reach.
+quality patches make it writable around the writes, as VirtualProtect does on Windows.
 ---
- src/rb4/renderer/backend.cpp | 35 ++++++++++++++++++++++++++++++++---
- 1 file changed, 32 insertions(+), 3 deletions(-)
+ src/rb4/renderer/backend.cpp | 21 +++++++++++++++++++++
+ 1 file changed, 21 insertions(+)
 
 diff --git a/src/rb4/renderer/backend.cpp b/src/rb4/renderer/backend.cpp
-index 679a7e24..cb012562 100644
+index 5c519b10..7a851d9e 100644
 --- a/src/rb4/renderer/backend.cpp
 +++ b/src/rb4/renderer/backend.cpp
-@@ -26,6 +26,8 @@
+@@ -26,6 +26,7 @@
  #include <windows.h>
  #else
  #include <sys/mman.h>
 +#include <unistd.h>
-+#include "core/memory.h"
  #endif
  #ifndef RB4_RENDERER_TEST
- #include "core/platform.h"
-@@ -793,6 +795,18 @@ void SetQuality() {
+ #include "core/memory.h"
+@@ -794,6 +795,18 @@ void SetQuality() {
      }
  }
  
@@ -45,7 +41,7 @@ index 679a7e24..cb012562 100644
  // Those that are not: code in the game that returns at once, before it runs.
  void PatchQuality() {
      const auto patch = [](u64 address, std::initializer_list<u8> bytes) {
-@@ -800,11 +814,15 @@ void PatchQuality() {
+@@ -801,11 +814,15 @@ void PatchQuality() {
  #ifdef _WIN32
          DWORD protection = 0;
          VirtualProtect(at, bytes.size(), PAGE_EXECUTE_READWRITE, &protection);
@@ -61,27 +57,7 @@ index 679a7e24..cb012562 100644
  #endif
      };
      const auto& picture = LauncherPicture();
-@@ -1063,9 +1081,16 @@ u8* AllocateCode(size_t size, uintptr_t near_address) {
-     }
-     return nullptr;
- #else
--    void* memory = mmap(reinterpret_cast<void*>((near_address & ~0xFFFULL) + 0x4000000), size,
--                        PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
--    return memory == MAP_FAILED ? nullptr : static_cast<u8*>(memory);
-+    // Near the game is inside shadPS4's reservation of the address space (address_space.cpp), so
-+    // its memory manager places the block, above the game (as hooks.cpp's AllocateNear).
-+    void* address = nullptr;
-+    if (Core::Memory::Instance()->MapMemory(
-+            &address, (near_address & ~0xFFFFULL) + 0x4000000, (size + 0x3FFF) & ~size_t(0x3FFF),
-+            Core::MemoryProt::CpuRead | Core::MemoryProt::CpuWrite | Core::MemoryProt::CpuExec,
-+            Core::MemoryMapFlags::NoFlags, Core::VMAType::Code, "rb4 renderer") != 0) {
-+        return nullptr;
-+    }
-+    return static_cast<u8*>(address);
- #endif
- }
- 
-@@ -1098,6 +1123,8 @@ void Install(uintptr_t eboot_base) {
+@@ -1111,6 +1128,8 @@ void Install(uintptr_t eboot_base) {
      DWORD protection = 0;
      VirtualProtect(reinterpret_cast<void*>(eboot_base + kFirst), kLast - kFirst,
                     PAGE_EXECUTE_READWRITE, &protection);
@@ -90,7 +66,7 @@ index 679a7e24..cb012562 100644
  #endif
      std::unordered_set<u64> seen;
      size_t installed = 0;
-@@ -1134,6 +1161,8 @@ void Install(uintptr_t eboot_base) {
+@@ -1147,6 +1166,8 @@ void Install(uintptr_t eboot_base) {
                     &protection);
      FlushInstructionCache(GetCurrentProcess(), reinterpret_cast<void*>(eboot_base + kFirst),
                            kLast - kFirst);
