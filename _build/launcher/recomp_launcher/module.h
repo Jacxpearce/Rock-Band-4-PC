@@ -47,7 +47,7 @@ enum class Page : int {
   kConvert,  // launcher next (convert.h, game::kHasConvert): after the others, their numbers unchanged
   kControlsGlyphs,  // launcher next: the Controls tab's Glyphs section (its first, Controllers, is kControls)
   kCharacters,      // launcher next: a PlayStation 4 game's Mods tab, its custom characters (character_mods.h)
-  kOnlineTab,       // launcher next: a PlayStation 4 game's Online tab, coming soon (kOnline is Settings > Online)
+  kOnlineTab,       // launcher next: a PlayStation 4 game's Online tab (kOnline is Settings > Online)
   kCount
 };
 // The Controls tab's sections (launcher next): Controllers (kControls) and Glyphs.

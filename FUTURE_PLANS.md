@@ -23,35 +23,16 @@ Last revised 2026-12-21. Items are numbered for discussion; the numbers can chan
 
 12. A bot for vocals; it covers guitar, bass and drums now.
 
-## Online (researched 2026-12-21, not started)
+## Online (a first version in _build/online, 2026-12-22)
 
-Harmonix's official servers can't be used: their sign-in takes a PlayStation Network authorization code, and online features also need the PSN account linked to an Epic account. shadNet is not needed and would not help: it replaces PSN's matchmaking and presence, not a game's own servers, and Rock Band 4's online is Harmonix's own servers.
+A player's private replacement for Sony's sign-in and Harmonix's servers, brought in from RB4PC Online: `_build/online/README.md`, and `docs/` there for what the game sends and expects.
 
-What the game does (from the executable):
+Left, in order:
 
-- **The server ("Dingo")**: its address is in the game's config, `net` → `dingo` → `servers` (`hostname`, `port`, `use_ssl`), with `default_server`, `default_environment` and the Sony client IDs. The value is inside the encrypted archives and was not read.
-- **About 150 calls**: sign-in (`auth/authenticate_by_auth_code/`, `auth/refresh_auth/`), leaderboards (`leaderboards/*`, `events/leaderboards/*`), Rivals crews (`wars/clan/*`, `wars/invites/*`, `wars/requests/*`), events and challenges (`events/*`), messages (`client_alerts/get/`, `feed/*`), the store wishlist (`store/wishlist/*`), entitlements (`client_entitlements/get/`) and online sessions (`somp/*`).
-- **Format**: form posts (`application/x-www-form-urlencoded`) answered in JSON (JsonCpp).
-- **Sign-in**: `sceNpAuthGetAuthorizationCodeA`, then a post of `auth_code`, `env_id` and the issuer (`psn`).
-- **Online Quickplay (SOMP)**: the `somp/*` calls plus RakNet over plain sockets (`libScePosix` socket, bind, sendto, recv), with session heartbeats (`ClientToServerHeartbeat`, `ClientToServerSetSessionStatus`).
-- **Our build today**: `sceNpGetState` reports signed out unless shadNet is on, so the game stays offline. `libSceHttp` already makes real requests.
-
-What it takes:
-
-1. **Local sign-in** in RB4.exe: signed in, the launcher's player name as the online ID, a made-up authorization code. Small.
-2. **Our own Dingo server**: point the game at it and answer the calls. Each call's reply has to be worked out from the game's JSON reading code. This is most of the work.
-3. **Online Quickplay**: the `somp/*` calls plus a server for the RakNet sessions. Hardest.
-
-Easy first steps, in order:
-
-1. Log every request (address, form fields) and every RakNet connection to `RB4Native.log`. No risk; it maps what the game asks for.
-2. An `online_server` option in `rb4_options.toml`: RB4.exe sends `*.hmxservices.com` requests there instead.
-3. A sign-in switch in Developer Settings, off by default, no shadNet. Until a server exists, the game will show connection errors.
-4. A first small server: sign-in, an empty message list, and score submit and read, for personal leaderboards.
-
-Then Rivals crews, then Online Quickplay.
-
-Not checked: the official server address (encrypted archives), whether Harmonix's servers are up now, and how the RakNet sessions connect.
+1. Three and four players, and drums and vocals. Two guitarists have finished a song together (2026-12-22, in the author's own version).
+2. Online on our own code: the sign-in, web requests and sockets under it are still shadPS4's (its shadNet client, connected to the host's server only).
+3. The other players' outfits, leaderboards, crews, feed.
+4. A public server needs TLS first: the sign-in sends passwords unencrypted.
 
 ## Native renderer (the default since 0.9.101)
 

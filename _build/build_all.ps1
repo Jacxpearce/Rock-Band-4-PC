@@ -2,7 +2,7 @@
 #   1. the Visual Studio tools (with the "C++ Clang Compiler for Windows" component)
 #   2. the source: the fork at its release commit, then this project's patches (patches\*.patch)
 #   3. RB4.exe, compiled (its output is also in build.log)
-#   4. the launcher, compiled (also in launcher\launcher_build.log)
+#   4. the launcher and online play's programs, compiled (also in launcher\launcher_build.log)
 #   5. the package, staged in build\package (not kept anywhere else)
 #   6. the release: ..\Releases\RB4PC-<version> and RB4PC-<version>.zip
 # Every build is a new version, one more than the last: 0.1.5 -> 0.1.6, 0.1.9 -> 0.2.0. After 0.9.9
@@ -205,6 +205,16 @@ if (-not (Test-Path -LiteralPath $stub)) { Finish 43 'the RB4Native.exe stand-in
 $gxnova = Join-Path $LauncherDir 'launcher_build\gxnova.dll'
 if (-not (Test-Path -LiteralPath $gxnova)) { Finish 44 'gxnova.dll was not produced (see launcher\launcher_build.log)' }
 Say 'launcher built' 'Green'
+# Online play (online\): the game server, and the two programs that carry a friend's connection through Steam.
+$Online = Join-Path $Root 'online'
+$onlinePrograms = @('somp\build\somp_server.exe', 'steam\build\steam_host.exe', 'steam\build\steam_join.exe')
+foreach ($part in 'somp', 'steam') {
+    $at = Join-Path $Online $part
+    if ((Run $LauncherLog 'cmake' @('-S', $at, '-B', (Join-Path $at 'build'), '-G', 'Ninja', '-DCMAKE_BUILD_TYPE=Release', '-DCMAKE_CXX_COMPILER=clang-cl')) -ne 0 -or
+        (Run $LauncherLog 'cmake' @('--build', (Join-Path $at 'build'))) -ne 0) { Finish 46 "online play's $part did not compile (see launcher\launcher_build.log)" }
+}
+foreach ($program in $onlinePrograms) { if (-not (Test-Path -LiteralPath (Join-Path $Online $program))) { Finish 47 "$program was not produced (see launcher\launcher_build.log)" } }
+Say 'online play built' 'Green'
 # RB4.exe needs Microsoft's C++ runtime, which a new Windows does not have ("0xC0000135"): its files go next to it, from
 # Visual Studio's folder of what may be shipped.
 $runtime = @(Get-ChildItem -Path (Join-Path $vs 'VC\Redist\MSVC\*\x64\Microsoft.VC*.CRT') -Directory -ErrorAction SilentlyContinue |
@@ -250,6 +260,17 @@ CopyFiles (Join-Path $LauncherDir 'recomp_launcher\fonts') 'OFL-*.txt' (Join-Pat
 # The native renderer's shader headers (RB4Recomp's own, NativeRenderer\shaders\include): RB4.exe compiles the game's
 # material shaders against them, from the player's archives (the emulator's rb4/native_materials_source.h).
 CopyTree (Join-Path $Root '..\NativeRenderer\shaders\include') (Join-Path $Out 'native_shaders\include')
+# Online play: the scripts, the server and the built programs. No accounts: those are made in userdata\online\.
+$onlineOut = Folder (Join-Path $Out 'online')
+CopyFiles $Online '*.cmd' $onlineOut
+CopyFiles $Online 'README.md' $onlineOut
+foreach ($part in 'client', 'server') { CopyTree (Join-Path $Online $part) (Join-Path $onlineOut $part) }
+CopyFiles (Join-Path $Online 'steam') 'valve.mjs' (Join-Path $onlineOut 'steam')
+foreach ($program in $onlinePrograms) {
+    Copy-Item -LiteralPath (Join-Path $Online $program) -Destination (Folder (Split-Path (Join-Path $onlineOut $program) -Parent)) -Force
+}
+Copy-Item -LiteralPath (Join-Path $Online 'third_party\raknet\LICENSE') -Destination (Join-Path $Out 'licenses\RakNet-BSD.txt') -Force
+Copy-Item -LiteralPath (Join-Path $Online 'third_party\raknet\PATENTS') -Destination (Join-Path $Out 'licenses\RakNet-PATENTS.txt') -Force
 # ForgeTool, the LibForge fork's command line (LGPL 2.1, D:\LibForge-RE\LibForge): the Convert tab's converter, in
 # forgetool\ next to the launcher. Built there with its build.ps1; skipped with a warning when it is not built.
 $LibForge = 'D:\LibForge-RE\LibForge'
@@ -310,6 +331,7 @@ foreach ($file in @('RB4.exe', 'RB4Native.exe', 'Rock Band 4 Launcher.exe', 'gxn
 }
 CopyTree (Join-Path $Out 'licenses') (Join-Path $dist 'licenses')
 CopyTree (Join-Path $Out 'native_shaders') (Join-Path $dist 'native_shaders')
+CopyTree (Join-Path $Out 'online') (Join-Path $dist 'online')
 if (Test-Path -LiteralPath (Join-Path $Out 'onyx')) { CopyTree (Join-Path $Out 'onyx') (Join-Path $dist 'onyx') }
 if (Test-Path -LiteralPath (Join-Path $Out 'forgetool\ForgeTool.exe')) {
     CopyTree (Join-Path $Out 'forgetool') (Join-Path $dist 'forgetool')

@@ -330,7 +330,7 @@ void App::Header(const ImRect& rect) {
   // The tabs, in the window's middle (not left of the brand's block), between LB and RB; the profile's pages have no
   // bumpers (LB and RB change their sections there).
   const char* labels[] = {t_.nav_play,   t_.nav_dlc,          t_.nav_mods,     t_.nav_convert, t_.nav_achievements,
-                          t_.nav_mods,   t_.nav_custom,       t_.nav_controls, t_.nav_settings};
+                          t_.nav_mods,   t_.nav_custom,       t_.nav_online,   t_.nav_controls, t_.nav_settings};
   static_assert(std::size(labels) == std::size(kTabs));
   constexpr Type kTab{Font::kDisplayMedium, 18, 0.02f};
   constexpr float kPill = 22.0f;
@@ -742,8 +742,6 @@ std::vector<App::Hint> App::PageHints() const {
           return {{HintKey::kA, t_.hint_select}, {HintKey::kY, t_.more_info}, {HintKey::kB, t_.hint_back}};
       }
     }
-    case Page::kOnlineTab:
-      return {{HintKey::kB, t_.hint_back}};
     case Page::kAchievements:
       // A reveals a secret one in focus (or hides it again); the strip shows the one in focus without a key.
       if (achievement_focus_secret_) {

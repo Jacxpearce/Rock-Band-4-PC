@@ -12,7 +12,7 @@
   <a href="https://discord.gg/GzQ2yq6QhM"><img src="https://img.shields.io/badge/Discord-Join%20the%20server-5865F2?logo=discord&logoColor=white" alt="Discord: join the server" title="Join the Discord server"></a>
 </p>
 
-**Latest version: 0.9.106**
+**Latest version: 0.9.108**
 
 > [!IMPORTANT]
 > **The game is not included.** This project and its releases contain no game code, data, art or keys. You need your
@@ -131,7 +131,7 @@ from that session. They're all in `logs\` next to the game: `RB4Native.log` (the
 
 **Known issues**
 
-- Online play is off: the game runs as if PlayStation Network were unavailable.
+- Online play with friends (the launcher's Online tab) is a first test, with two players so far. Leaderboards, crews and the store are not there.
 - The first songs after an update can stutter while shaders compile again.
 - Drum kits, MIDI kits among them, haven't been tested with real hardware yet; guitars work.
 - Custom characters' hair doesn't swing.

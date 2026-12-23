@@ -1,0 +1,137 @@
+# Plays Rock Band 4 on an RB4PC Online server, from a folder of its own: this one's "user" folder has
+# the settings, account and saves, so nothing of the normal game changes. Deleting the folder undoes it.
+# player.json has the account and the server's address.
+param(
+    [string]$Folder,
+    [string]$Server,     # another address than player.json's
+    [switch]$NoStart     # only prepare the folder; asks nothing
+)
+$ErrorActionPreference = 'Stop'
+$Game = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent # the folder with game_code
+$IdentityPort = 31313
+$WebApiPort = 31315
+$ApiPort = 8460
+$ExeName = 'RB4.exe'
+$SteamQuitEvent = 'Local\rb4pc_steam_join_quit' # steam/src/join.cpp
+# Hosts the game is built to contact. The server answers for all of them, so it contacts no one else.
+$GameHosts = 'rb-rivals-prod-p16.hmxservices.com', 'rb-rivals-dev.hmxservices.com',
+    'rb-cdn-dev.hmxservices.com', 'rb4-activityfeed.s3.amazonaws.com'
+
+function Read-Json($Path) { [IO.File]::ReadAllText($Path) | ConvertFrom-Json }
+function Write-Json($Path, $Value) { [IO.File]::WriteAllText($Path, (ConvertTo-Json $Value -Depth 50)) }
+function Set-Value($Object, $Name, $Value) { $Object | Add-Member -NotePropertyName $Name -NotePropertyValue $Value -Force }
+function Stop-With($Message) { Stop-Steam; Write-Host "`n$Message" -ForegroundColor Yellow; exit 1 }
+
+# Playing through Steam: a program in its own window gives this PC the server's ports.
+$script:steam = $null
+function Start-Steam {
+    if ($script:steam -and -not $script:steam.HasExited) { return }
+    $build = Join-Path (Split-Path $PSScriptRoot -Parent) 'steam\build'
+    $script:steam = Start-Process -FilePath (Join-Path $build 'steam_join.exe') -ArgumentList "--listen=$($player.server)" -WorkingDirectory $build -PassThru
+}
+function Stop-Steam {
+    if (-not $script:steam -or $script:steam.HasExited) { return }
+    try { [void][Threading.EventWaitHandle]::OpenExisting($SteamQuitEvent).Set() } catch { }
+    if (-not $script:steam.WaitForExit(3000)) { $script:steam.Kill() }
+}
+
+# The server greets every connection with a 3. Another program on the port would not.
+function Test-Server($Address) {
+    $client = New-Object Net.Sockets.TcpClient
+    try {
+        if (-not $client.ConnectAsync($Address, $IdentityPort).Wait(5000)) { return $false }
+        $stream = $client.GetStream()
+        $stream.ReadTimeout = 3000
+        return $stream.ReadByte() -eq 3
+    } catch {
+        return $false
+    } finally {
+        $client.Close()
+    }
+}
+
+$playerFile = Join-Path $Folder 'player.json'
+if (-not (Test-Path -LiteralPath $playerFile)) { Stop-With "There is no player in $Folder." }
+$player = Read-Json $playerFile
+
+if (-not (Test-Path -LiteralPath (Join-Path $Game 'game_code\eboot.bin'))) { Stop-With 'Rock Band 4 is not installed here yet. Install it with Rock Band 4 Launcher first.' }
+if ($Server) { Set-Value $player 'server' $Server }
+
+$exe = Join-Path $Game $ExeName
+if (-not (Test-Path -LiteralPath $exe)) { Stop-With "$ExeName is missing. If Windows Security removed it, see its Protection history." }
+
+$user = Join-Path $Folder 'user'
+if (-not (Test-Path -LiteralPath (Join-Path $user 'users.json'))) {
+    # Where the normal game keeps its own, only ever read.
+    $base = Join-Path $Game 'user'
+    if (-not (Test-Path -LiteralPath $base)) { $base = Join-Path $env:APPDATA 'RB4Recomp' }
+    foreach ($name in 'config.json', 'users.json') {
+        if (-not (Test-Path -LiteralPath (Join-Path $base $name))) { Stop-With 'Start the normal game once from Rock Band 4 Launcher, close it, then start this again.' }
+    }
+    New-Item -ItemType Directory -Force $user | Out-Null
+    foreach ($name in 'home', 'cache', 'input_config', 'keys.json', 'config.json', 'users.json') {
+        $from = Join-Path $base $name
+        if (Test-Path -LiteralPath $from) { Copy-Item -LiteralPath $from -Destination $user -Recurse -Force }
+    }
+}
+
+if ($player.steam -and -not $NoStart) {
+    Start-Steam
+    Write-Host 'Waiting for the connection to your friend. The Steam window says how it goes.'
+    while (-not (Test-Server $player.server)) {
+        if ($script:steam.HasExited) {
+            [void](Read-Host 'The Steam window was closed. Press Enter to try again')
+            Start-Steam
+        }
+        Start-Sleep 1
+    }
+}
+while (-not $NoStart -and -not (Test-Server $player.server)) {
+    Write-Host "`nThe server at $($player.server) does not answer. Check that:" -ForegroundColor Yellow
+    Write-Host '  - your friend is hosting (their launcher''s Online tab), and the server window is open'
+    Write-Host '  - both of you are connected to the same VPN network'
+    $answer = Read-Host 'Press Enter to try again, or type another address'
+    if ($answer.Trim()) { Set-Value $player 'server' $answer.Trim() }
+}
+Write-Json $playerFile $player
+
+$configFile = Join-Path $user 'config.json'
+$config = Read-Json $configFile
+if (-not $config.Network) { Set-Value $config 'Network' (New-Object PSObject) }
+Set-Value $config.Network 'connected_to_network' $true
+Set-Value $config.Network 'shad_net_enabled' $true
+Set-Value $config.Network 'shadnet_server' "$($player.server):$IdentityPort"
+Set-Value $config.Network 'shadnet_webapi_server' "http://$($player.server):$WebApiPort"
+Set-Value $config.Network 'enable_upnp' $false
+Write-Json $configFile $config
+
+# The emulator signs in with what is in this file, so the password is in it as plain text.
+$usersFile = Join-Path $user 'users.json'
+$users = Read-Json $usersFile
+foreach ($entry in $users.Users.user) {
+    $first = $entry.player_index -eq 1
+    Set-Value $entry 'shadnet_enabled' $first
+    if ($first) {
+        Set-Value $entry 'user_name' $player.online_id
+        Set-Value $entry 'shadnet_npid' $player.online_id
+        Set-Value $entry 'shadnet_password' $player.password
+    }
+}
+Write-Json $usersFile $users
+
+$overrides = [ordered]@{}
+foreach ($name in $GameHosts) { $overrides[$name] = "http://$($player.server):$ApiPort" }
+Write-Json (Join-Path $user 'host_overrides.json') $overrides
+
+if ($NoStart) { exit 0 }
+Write-Host "Starting Rock Band 4 as $($player.online_id). This can take a minute."
+$env:RB4_USER_DIR = $user # RB4.exe takes this folder in place of its own user\
+$process = Start-Process -FilePath $exe -WorkingDirectory $Game -PassThru
+if ($process.WaitForExit(20000)) {
+    Stop-With "The game closed again. Its logs are in $(Join-Path $Folder 'logs')."
+}
+if ($player.steam) {
+    Write-Host 'Leave this window and the Steam window open while you play. Both close with the game.'
+    $process.WaitForExit()
+    Stop-Steam
+}

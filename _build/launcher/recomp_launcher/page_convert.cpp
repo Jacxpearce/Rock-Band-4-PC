@@ -235,6 +235,7 @@ void App::StartCloneHeroScan() {
     return;
   }
   clone_hero_folder_ = CloneHeroFolder(exe_dir_);
+  clone_hero_left_ = 0;
   if (clone_hero_folder_.empty()) return;
   clone_hero_note_ = t_.clone_hero_reading;
   clone_hero_scan_ = std::async(std::launch::async, [dir = exe_dir_] { return ScanCloneHero(dir); });
@@ -299,6 +300,16 @@ void App::PollCloneHero() {
     if (failed) {
       std::snprintf(text, sizeof(text), t_.clone_hero_failed, failed);
       clone_hero_note_ += text;
+    }
+    if (state == Conversion::State::kCancelled) {
+      clone_hero_left_ = int(progress.songs.size()) - made - failed;
+      if (clone_hero_left_ > 0) {
+        std::snprintf(text, sizeof(text), t_.clone_hero_stopped, clone_hero_left_);
+        clone_hero_note_ += text;
+        // A folder or a source changed meanwhile waits for Continue too, which reads the library again.
+        clone_hero_folder_ = CloneHeroFolder(exe_dir_);
+        clone_hero_rescan_ = false;
+      }
     }
     clone_hero_conversion_.Reset();
     ListDlc();
@@ -719,12 +730,29 @@ void App::CloneHeroBoard(const ImRect& window) {
     const ImVec2 pos(card.Max.x - Px(22.0f) - PillWidth(spec, label), cy - Px(24.0f));
     const ItemState pill = PillButton("##clone_hero_choose", pos, spec, label);
     const ImGuiID pill_id = ImGui::GetItemID();
-    nav.push_back({pill_id, pill_id});
     if (pill.pressed) BrowseCloneHero();
     choose("f", pill.hovered, pill_id);
     page_focus_ = pill_id;
+    // While songs are made, Stop at its left; then Continue, for those left.
+    float buttons_left = pos.x;
+    ImGuiID stop_id = pill_id;
+    if (running || (clone_hero_left_ > 0 && !reading)) {
+      spec.icon = running ? Icon::kClose : Icon::kPlay;
+      const char* stop_label = running ? t_.convert_stop : t_.clone_hero_continue;
+      buttons_left -= Px(12.0f) + PillWidth(spec, stop_label);
+      const ItemState stop = PillButton("##clone_hero_stop", ImVec2(buttons_left, pos.y), spec, stop_label);
+      stop_id = ImGui::GetItemID();
+      if (stop.focused || stop.hovered) chosen = "f";
+      if (stop.pressed && running) {
+        Log("clone hero: stopped by the player");
+        clone_hero_conversion_.Cancel();
+      } else if (stop.pressed) {
+        StartCloneHeroScan();
+      }
+    }
+    nav.push_back({stop_id, pill_id});
     const float tx = tile.Max.x + Px(20.0f);
-    const float tw = pos.x - Px(24.0f) - tx;
+    const float tw = buttons_left - Px(24.0f) - tx;
     LabelMid(kBoardCaps, tx, card.Min.y + Px(30.0f), ink::kWarmNote, Upper(t_.clone_hero_folder));
     LabelMid(kBoardPath, tx, card.Min.y + Px(56.0f), has ? col::kText : ink::kWarmQuiet,
              FitPath(kBoardPath, has ? folder_text : std::string(t_.gx_dlc_no_folder), tw));

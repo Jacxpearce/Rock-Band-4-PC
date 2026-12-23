@@ -18,6 +18,7 @@ _build/build/
 _build/cache/
 _build/src/
 _build/launcher/launcher_build/
+_build/userdata/
 _build/launcher/launcher_build_failed_old/
 NativeRuntime/build/
 

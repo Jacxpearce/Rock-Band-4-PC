@@ -1,0 +1,94 @@
+// The players of this PC: their accounts and folders. What is in a folder is made by play.ps1.
+import { execFileSync } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { ONLINE_DATA } from '../server/config.mjs';
+import { Database } from '../server/db.mjs';
+
+export const GAME_FOLDER = resolve(fileURLToPath(new URL('../..', import.meta.url)));
+export const PLAYERS = join(ONLINE_DATA, 'players');
+const SCRIPT = fileURLToPath(new URL('play.ps1', import.meta.url));
+const HOST = join(ONLINE_DATA, 'host.txt');
+const MESSAGES = {
+  'invalid-name': 'A name has 3 to 16 letters, digits, "-" or "_", and starts with a letter.',
+  exists: 'That name is taken.',
+};
+
+const file = (folder) => join(folder, 'player.json');
+
+export function readPlayer(folder) {
+  return existsSync(file(folder)) ? JSON.parse(readFileSync(file(folder), 'utf8')) : null;
+}
+
+export function writePlayer(folder, player) {
+  mkdirSync(folder, { recursive: true });
+  writeFileSync(file(folder), `${JSON.stringify(player, null, 4)}\n`);
+}
+
+// A name from the launcher as an online ID, or the one for a player without a usable name.
+export function toOnlineId(name) {
+  const id = name.normalize('NFKD').replace(/[^A-Za-z0-9_-]/g, '').replace(/^[^A-Za-z]+/, '').slice(0, 16);
+  return id.length >= 3 ? id : 'RB4Host';
+}
+
+// The host's own online ID: the launcher's profile name. When that has changed, the account and its folder
+// are renamed, so its friends and saves stay. A name that somebody has already is not taken.
+export function hostId({ database }) {
+  const options = join(GAME_FOLDER, 'rb4_options.toml');
+  const name = existsSync(options) ? /^rb4_profile_name\s*=\s*"(.*)"/m.exec(readFileSync(options, 'utf8'))?.[1] : '';
+  const wanted = toOnlineId(name ?? '');
+  const before = existsSync(HOST) ? readFileSync(HOST, 'utf8').trim() : wanted;
+  const player = readPlayer(join(PLAYERS, before));
+  if (player && before !== wanted) {
+    const db = new Database(database);
+    try {
+      if (!db.renameAccount(before, wanted)) {
+        return before;
+      }
+      try {
+        renameSync(join(PLAYERS, before), join(PLAYERS, wanted));
+      } catch { // the game or a log in it is still open
+        db.renameAccount(wanted, before);
+        return before;
+      }
+      writePlayer(join(PLAYERS, wanted), { ...player, online_id: wanted });
+    } finally {
+      db.close();
+    }
+  }
+  mkdirSync(ONLINE_DATA, { recursive: true });
+  writeFileSync(HOST, wanted);
+  return wanted;
+}
+
+// The player's account and folder, made when there are none. Their password is random. The server keeps a
+// hash of it only, so it is in the folder too. `friendOf`: an account to be friends with.
+export async function ensurePlayer(onlineId, { database, players = PLAYERS, friendOf = null }) {
+  const known = readPlayer(join(players, onlineId));
+  if (known) {
+    return known;
+  }
+  const db = new Database(database);
+  try {
+    const password = randomBytes(18).toString('base64url');
+    const { account, error } = await db.createAccount(onlineId, password);
+    if (error) {
+      throw new Error(`${onlineId}: ${MESSAGES[error] ?? error}`);
+    }
+    const friend = friendOf && db.account(friendOf);
+    if (friend) {
+      db.addFriend(friend.id, account.id);
+      db.addFriend(account.id, friend.id);
+    }
+    const player = { online_id: account.online_id, password };
+    writePlayer(join(players, onlineId), player);
+    return player;
+  } finally {
+    db.close();
+  }
+}
+
+export const play = (folder, server) => execFileSync('powershell',
+  ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', SCRIPT, '-Folder', folder, '-Server', server], { stdio: 'inherit' });

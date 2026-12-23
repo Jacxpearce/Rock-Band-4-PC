@@ -12,6 +12,7 @@ Rock Band 4 (PlayStation 4, USA, CUSA02084, update 2.21) on Windows, from your o
   addcont\                   its add-ons, such as the Rivals Expansion Pack (written by the first run)
   user\                      settings, saves and shader cache
   rb4_options.toml           the launcher's options
+  online\                    play with friends: the server and what the launcher's Online tab starts (README.md there)
 
 First run
 ---------

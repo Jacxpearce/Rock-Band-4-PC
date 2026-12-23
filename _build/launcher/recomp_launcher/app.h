@@ -850,6 +850,7 @@ class App {
   std::string clone_hero_note_;  // what the library's last reading or making did
   bool clone_hero_started_ = false;
   int clone_hero_known_ = 0;  // songs made before the running making
+  int clone_hero_left_ = 0;   // songs the player's Stop left unmade: Continue, or the next start, makes them
   bool clone_hero_rescan_ = false;  // the folder changed while it was read or made: again after
   Conversion::State clone_hero_seen_ = Conversion::State::kIdle;
   std::string convert_notice_;
@@ -866,7 +867,7 @@ class App {
     bool rebuild = false;  // a change: build once read
   };
   void CharactersBoard(const ImRect& window);
-  // A PlayStation 4 game's Online tab: that it is coming soon (board_shell.cpp).
+  // A PlayStation 4 game's Online tab: hosting, inviting and joining, by online\'s scripts (board_shell.cpp).
   void OnlineBoard(const ImRect& window);
   void PollCharacters();
   // Reads the folder again on a thread: `add` (UTF-8 folders) added first; `rebuild` builds once read.

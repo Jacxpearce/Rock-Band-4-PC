@@ -3,7 +3,9 @@
 // redrawn yet keep shell.cpp's.
 
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <filesystem>
 #include <functional>
 #include <string>
 #include <utility>
@@ -11,6 +13,7 @@
 
 #include "app.h"
 #include "game.h"
+#include "launcher_log.h"
 #include "launcher_version.h"
 #include "pages.h"
 #include "ui/backdrop.h"
@@ -70,15 +73,84 @@ void App::PageBackground(const ImRect& window) {
 }
 
 void App::OnlineBoard(const ImRect& window) {
-  constexpr Type kTitle{Font::kTitle, 64, -0.02f};
-  constexpr Type kText{Font::kUiRegular, 22};
-  const ImVec2 center = window.GetCenter();
-  float y = center.y - Px(120.0f);
-  DrawIcon(Icon::kGlobe, ImVec2(center.x - Px(36.0f), y), 72.0f, col::kAccent, 1.6f);
-  y += Px(72.0f + 28.0f);
-  LabelCenter(kTitle, center.x, y, col::kText, std::string(t_.gx_soon) + "!");
-  y += Px(64.0f * 1.1f + 18.0f);
-  LabelCenter(kText, center.x, y, ink::kWarmQuiet, "Online play for Rock Band 4 is on its way.");
+  // Hosting, inviting and joining: a row each. Its buttons open online\'s scripts, in a window that says how it goes.
+  constexpr Type kTitle{Font::kTitle, 44, -0.02f};
+  constexpr Type kIntro{Font::kUiRegular, 20};
+  constexpr Type kName{Font::kUiBold, 22};
+  constexpr Type kText{Font::kUiRegular, 17};
+  struct Action {
+    const char* label;
+    const wchar_t* script;
+  };
+  struct Row {
+    Icon icon;
+    const char* name;
+    const char* text;
+    std::vector<Action> actions;
+  };
+  const Row rows[] = {
+      {Icon::kUpload, "Join a friend", "Opens the invitation your friend sent you, then starts the game.",
+       {{"Join a friend", L"join-friend.cmd"}}},
+      {Icon::kGlobe, "Host a game", "Starts the server on this PC, then the game. Needs Node.js 24.",
+       {{"Through Steam", L"host-online-steam.cmd"}, {"Over a VPN", L"host-online.cmd"}}},
+      {Icon::kPlus, "Invite a friend", "Makes a file for one friend, with the account they play with. Send it to no one else.",
+       {{"For Steam", L"invite-friend-steam.cmd"}, {"For a VPN", L"invite-friend.cmd"}}},
+  };
+  const std::filesystem::path scripts = exe_dir_ / L"online";
+  std::error_code ec;
+  const bool enabled = !game_running_ && std::filesystem::exists(scripts / L"join-friend.cmd", ec);
+  const float left = window.Min.x + Px(72.0f);
+  const float right = window.Max.x - Px(72.0f);
+  float y = window.Min.y + Px(150.0f);
+  DrawLabel(kTitle, ImVec2(left, y), col::kText, t_.nav_online, Px(44.0f * 1.1f));
+  y += Px(44.0f * 1.1f + 8.0f);
+  y += DrawParagraph(kIntro, ImVec2(left, y), right - left, 1.4f, ink::kWarmQuiet,
+                     "Play with friends. This is a test: meeting in the green room works, playing a whole song together "
+                     "is new. Everyone needs the same version of Rock Band 4 PC.");
+  y += Px(24.0f);
+  std::vector<std::array<ImGuiID, 2>> nav;
+  for (const Row& row : rows) {
+    const ImRect card(ImVec2(left, y), ImVec2(right, y + Px(114.0f)));
+    const float cy = card.GetCenter().y;
+    FillRect(card, Hex(0xFFFFFF, 9), 18.0f);
+    StrokeRect(card, Hex(0xFFFFFF, 22), 18.0f);
+    const ImRect tile(ImVec2(card.Min.x + Px(24.0f), cy - Px(26.0f)), ImVec2(card.Min.x + Px(76.0f), cy + Px(26.0f)));
+    FillRect(tile, Fade(col::kAccent, 0.16f), 12.0f);
+    DrawIcon(row.icon, ImVec2(tile.GetCenter().x - Px(13.0f), tile.GetCenter().y - Px(13.0f)), 26.0f, col::kAccent, 1.9f);
+    PillSpec spec = SoftPill(PadButton::kA);
+    spec.has_key = false;
+    spec.height = 48.0f;
+    spec.font = 18.0f;
+    spec.pad = 22.0f;
+    float x = card.Max.x - Px(10.0f);
+    for (const Action& action : row.actions) x -= Px(12.0f) + PillWidth(spec, action.label);
+    const float text_right = x - Px(24.0f);
+    std::array<ImGuiID, 2> ids{};
+    for (const Action& action : row.actions) {
+      const bool pressed =
+          PillButton(action.label, ImVec2(x, cy - Px(24.0f)), spec, action.label, enabled).pressed;
+      const ImGuiID id = ImGui::GetItemID();
+      if (!ids[0]) ids[0] = id;
+      ids[1] = id;
+      if (!page_focus_) page_focus_ = id;
+      x += Px(12.0f) + PillWidth(spec, action.label);
+      if (pressed) {
+        Log("online: %ls", action.script);
+        OpenFolder(scripts / action.script);  // the shell's "open": a script runs
+      }
+    }
+    nav.push_back(ids);
+    const float tx = tile.Max.x + Px(20.0f);
+    LabelMid(kName, tx, cy - Px(15.0f), col::kText, row.name);
+    LabelMid(kText, tx, cy + Px(16.0f), ink::kWarmQuiet, Ellipsize(kText, row.text, text_right - tx));
+    y = card.Max.y + Px(16.0f);
+  }
+  ColumnNav(nav);
+  DrawParagraph(kText, ImVec2(left, y + Px(8.0f)), right - left, 1.4f, ink::kWarmQuiet,
+                enabled || game_running_
+                    ? "Online play uses a copy of your saves, so your normal ones do not change. Never open the server to the "
+                      "internet: use Steam or a VPN."
+                    : "The online folder is missing next to the launcher. Unzip the whole release again.");
 }
 
 void App::PageBar(const ImRect& window, float margin, float bottom, bool version) {

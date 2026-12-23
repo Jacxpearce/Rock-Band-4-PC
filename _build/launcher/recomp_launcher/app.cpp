@@ -622,7 +622,7 @@ const char* PageName(Page page) {
       "Settings: Updates", "Settings: Saves",
       "Profiles",       "Profile",       "Profile: a game",   "Profile: edit",
       "DLC: Import",    "DLC: a game",   "DLC: Custom",   "DLC: Custom characters", "DLC: Custom songs",
-      "Convert",        "Controls: Glyphs", "Mods: Characters"};
+      "Convert",        "Controls: Glyphs", "Mods: Characters", "Online"};
   static_assert(std::size(kNames) == size_t(Page::kCount));
   return page < Page::kCount ? kNames[int(page)] : "?";
 }

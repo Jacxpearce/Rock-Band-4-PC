@@ -1,0 +1,1144 @@
+From 6833a58a8150b322c8e79fe0f64c69153c31ccdd Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 22 Dec 2026 18:29:05 -0500
+Subject: [PATCH] rb4: online play: the game's sockets, /dev/random, eleven
+ functions for songs online, an online player's own user folder, no sign-in
+ codes in the logs
+
+Online play is off unless the player's own folder (RB4_USER_DIR) has it on: with it off, the game's code and functions stay as they were.
+
+The sockets, /dev/random, the replacements for songs and the hidden authorization codes are patches 0065 to 0069 of RB4PC Online, by the player who made it, brought from RB4PC 0.1.1 to this version. The song library hides songs that not everyone has when a session begins, as his build of 2026-12-22 18:34 does. The jumps to the replacements are in the runtime's own memory near the game.
+---
+ CMakeLists.txt                       |   4 +
+ src/common/logging/credentials.h     |  23 ++
+ src/common/path_util.cpp             |   4 +
+ src/core/file_sys/devices/logger.cpp |   6 +-
+ src/rb4/hooks.cpp                    |  56 ++-
+ src/rb4/hooks.h                      |  25 +-
+ src/rb4/launcher_mode.cpp            |   3 +-
+ src/rb4/replacements/online_song.cpp | 516 +++++++++++++++++++++++++++
+ src/rb4native/host/lib_files.cpp     |  36 +-
+ src/rb4native/host/lib_network.cpp   |  87 +++++
+ src/rb4native/host/runtime.cpp       |  30 +-
+ src/rb4native/host/sockets.h         |  24 ++
+ 12 files changed, 798 insertions(+), 16 deletions(-)
+ create mode 100644 src/common/logging/credentials.h
+ create mode 100644 src/rb4/replacements/online_song.cpp
+ create mode 100644 src/rb4native/host/lib_network.cpp
+ create mode 100644 src/rb4native/host/sockets.h
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index a8767c7d..93542374 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -1220,6 +1220,7 @@ set(SHADPS4_OBJECT_SOURCES
+     src/rb4/profiler.h
+     src/rb4/replacements/lookups.cpp
+     src/rb4/replacements/math.cpp
++    src/rb4/replacements/online_song.cpp
+     src/rb4/native_hooks.cpp
+     src/rb4/native_hooks.h
+     src/sdl_window.h
+@@ -1429,6 +1430,7 @@ set(RB4NATIVE_SOURCES
+     src/rb4native/host/lib_devices.cpp
+     src/rb4native/host/lib_files.cpp
+     src/rb4native/host/lib_kernel.cpp
++    src/rb4native/host/lib_network.cpp
+     src/rb4native/host/lib_pad.cpp
+     src/rb4native/host/lib_pthread.cpp
+     src/rb4native/host/lib_savedata.cpp
+@@ -1444,6 +1446,7 @@ set(RB4NATIVE_SOURCES
+     src/rb4native/host/quit_prompt.cpp
+     src/rb4native/host/runtime.cpp
+     src/rb4native/host/runtime.h
++    src/rb4native/host/sockets.h
+     src/rb4native/host/sysv.h
+ )
+ add_executable(RB4Native src/main.cpp ${RB4NATIVE_SOURCES} $<TARGET_OBJECTS:shadps4_objs>)
+@@ -1467,4 +1470,5 @@ if(link_options)
+ endif()
+ if(WIN32)
+     target_sources(RB4Native PRIVATE src/dist/shadps4.rc)
++    target_link_libraries(RB4Native PRIVATE bcrypt)  # /dev/random
+ endif()
+diff --git a/src/common/logging/credentials.h b/src/common/logging/credentials.h
+new file mode 100644
+index 00000000..cc6bf6b6
+--- /dev/null
++++ b/src/common/logging/credentials.h
+@@ -0,0 +1,23 @@
++// SPDX-FileCopyrightText: Copyright 2026 RB4Recomp
++// SPDX-License-Identifier: GPL-2.0-or-later
++
++#pragma once
++
++#include <string>
++#include <string_view>
++
++namespace Common::Log {
++
++// Rock Band 4 prints the authorization code it signs in to its server with: a credential. Every
++// place that logs the game's own output passes it through here.
++inline std::string HideCredentials(std::string_view text) {
++    constexpr std::string_view label = "Authorization Code:";
++    std::string result{text};
++    for (size_t at = 0; (at = result.find(label, at)) != std::string::npos;) {
++        at += label.size();
++        result.replace(at, result.find('\n', at) - at, " <hidden>");
++    }
++    return result;
++}
++
++} // namespace Common::Log
+diff --git a/src/common/path_util.cpp b/src/common/path_util.cpp
+index 5c07806a..4c843d12 100644
+--- a/src/common/path_util.cpp
++++ b/src/common/path_util.cpp
+@@ -92,6 +92,10 @@ static std::optional<std::filesystem::path> GetBundleParentDirectory() {
+ // version (0.1.4 to 0.1.7, which made no user\) already put a player's data there; otherwise user\ is
+ // made, and %APPDATA%\RB4Recomp is used only where the game's folder cannot be written.
+ static std::filesystem::path Rb4UserDir() {
++    // An online player's own folder (online\client\play.ps1), made before the game starts.
++    if (const wchar_t* own = _wgetenv(L"RB4_USER_DIR"); own && *own) {
++        return own;
++    }
+     std::wstring exe(32768, L'\0');
+     const DWORD length = GetModuleFileNameW(nullptr, exe.data(), DWORD(exe.size()));
+     exe.resize(length);
+diff --git a/src/core/file_sys/devices/logger.cpp b/src/core/file_sys/devices/logger.cpp
+index ae9edc0e..9175d828 100644
+--- a/src/core/file_sys/devices/logger.cpp
++++ b/src/core/file_sys/devices/logger.cpp
+@@ -1,6 +1,7 @@
+ // SPDX-FileCopyrightText: Copyright 2025 shadPS4 Emulator Project
+ // SPDX-License-Identifier: GPL-2.0-or-later
+ 
++#include "common/logging/credentials.h"
+ #include "common/logging/log.h"
+ #include "core/file_sys/devices/logger.h"
+ #include "core/libraries/kernel/file_system.h"
+@@ -56,10 +57,11 @@ void Logger::log_flush() {
+     if (buffer.empty()) {
+         return;
+     }
++    const std::string line = Common::Log::HideCredentials({buffer.data(), buffer.size()});
+     if (is_err) {
+-        LOG_ERROR(Tty, "[{}] {}", prefix, std::string_view{buffer});
++        LOG_ERROR(Tty, "[{}] {}", prefix, line);
+     } else {
+-        LOG_INFO(Tty, "[{}] {}", prefix, std::string_view{buffer});
++        LOG_INFO(Tty, "[{}] {}", prefix, line);
+     }
+     buffer.clear();
+ }
+diff --git a/src/rb4/hooks.cpp b/src/rb4/hooks.cpp
+index 601ef942..5c4b2052 100644
+--- a/src/rb4/hooks.cpp
++++ b/src/rb4/hooks.cpp
+@@ -18,6 +18,7 @@
+ #include <chrono>
+ #include <fmt/chrono.h>
+ #include "common/logging/log.h"
++#include "core/emulator_settings.h"
+ #include "core/memory.h"
+ #include "rb4/game_install.h"
+ #ifdef _WIN32
+@@ -341,10 +342,63 @@ private:
+ #endif
+ };
+ 
++// Those for online play are never part of RB4Game.dll: without online play the game's code is the
++// game's own.
++std::vector<Definition> Wanted() {
++    const bool online = !GameImage::Building() && EmulatorSettings.IsShadNetEnabledSetting();
++    std::vector<Definition> wanted;
++    for (const auto& definition : Registry()) {
++        if (!definition.online || online) {
++            wanted.push_back(definition);
++        }
++    }
++    return wanted;
++}
++
+ } // namespace
+ 
++size_t InstallOnline(uintptr_t eboot_base, const std::filesystem::path& eboot_path,
++                     std::span<u8> stubs) {
++    game_base = eboot_base;
++    auto registry = Wanted();
++    std::erase_if(registry, [](const Definition& definition) { return !definition.online; });
++    if (registry.empty() || GetMode() == Mode::kOff) {
++        return 0;
++    }
++    const auto hash = Sha256Hex(eboot_path);
++    if (!hash || *hash != kEbootSha256) {
++        Log("eboot.bin is not Rock Band 4 2.21's: songs cannot be played online");
++        return 0;
++    }
++    size_t used = 0;
++    const auto allocate = [&](size_t size, uintptr_t) -> u8* {
++        size = (size + 15) & ~size_t(15);
++        if (size > stubs.size() - used) {
++            return nullptr;
++        }
++        used += size;
++        return stubs.data() + used - size;
++    };
++    size_t installed = 0;
++    for (const auto& definition : registry) {
++        const auto result = Install(reinterpret_cast<u8*>(eboot_base + definition.address),
++                                    definition.replacement, definition.original, allocate);
++        if (!result.ok) {
++            Log(fmt::format("{} at {:#x}: not installed: {}", definition.name, definition.address,
++                            result.error));
++            continue;
++        }
++        ++installed;
++        Installed().push_back(
++            {definition.name, definition.address, result.stub, result.trampoline});
++    }
++    Log(fmt::format("online play: {} of {} replacements installed", installed, registry.size()));
++    return installed;
++}
++
+ void InstallAll(uintptr_t eboot_base, const std::filesystem::path& eboot_path) {
+-    const auto& registry = Registry();
++    game_base = eboot_base;
++    const auto registry = Wanted();
+     if (registry.empty()) {
+         return;
+     }
+diff --git a/src/rb4/hooks.h b/src/rb4/hooks.h
+index 5c8e5ec9..b85ef058 100644
+--- a/src/rb4/hooks.h
++++ b/src/rb4/hooks.h
+@@ -32,6 +32,7 @@
+ #include <cstddef>
+ #include <filesystem>
+ #include <functional>
++#include <span>
+ #include <string>
+ #include <vector>
+ 
+@@ -44,9 +45,10 @@ Mode GetMode();
+ 
+ struct Definition {
+     const char* name;
+-    u64 address;       // in eboot.bin, as loaded at base 0
+-    void* replacement; // PS4_SYSV_ABI, the function's signature
+-    void** original;   // set to the original's trampoline; null when not needed
++    u64 address;         // in eboot.bin, as loaded at base 0
++    void* replacement;   // PS4_SYSV_ABI, the function's signature
++    void** original;     // set to the original's trampoline; null when not needed
++    bool online = false; // only for online play: installed only when that is on
+ };
+ 
+ std::vector<Definition>& Registry();
+@@ -68,13 +70,17 @@ struct Registrar {
+ 
+ #define RB4_REPLACE_CONCAT2(a, b) a##b
+ #define RB4_REPLACE_CONCAT(a, b) RB4_REPLACE_CONCAT2(a, b)
+-#define RB4_REPLACE(address, name, replacement, original)                                          \
++#define RB4_REPLACE_AS(address, name, replacement, original, online)                               \
+     static ::Rb4::Hooks::Registrar RB4_REPLACE_CONCAT(rb4_replace_, __LINE__) {                    \
+         ::Rb4::Hooks::Definition {                                                                 \
+             name, address, reinterpret_cast<void*>(&replacement),                                  \
+-                reinterpret_cast<void**>(original)                                                 \
++                reinterpret_cast<void**>(original), online                                         \
+         }                                                                                          \
+     }
++#define RB4_REPLACE(address, name, replacement, original)                                          \
++    RB4_REPLACE_AS(address, name, replacement, original, false)
++#define RB4_REPLACE_ONLINE(address, name, replacement, original)                                   \
++    RB4_REPLACE_AS(address, name, replacement, original, true)
+ 
+ // Calls and mismatches of a replacement in shadow mode: logged at the first mismatches and at every
+ // power of two of calls (1, 2, 4, ...), so a busy function does not flood the log.
+@@ -108,6 +114,9 @@ InstallResult Install(u8* target, void* replacement, void** original,
+ 
+ // --- In the emulator ---
+ 
++// Where eboot.bin is loaded, for replacements that call the game's other functions.
++inline uintptr_t game_base = 0;
++
+ // A line in rb4.log and in the emulator's log.
+ void Log(const std::string& line);
+ 
+@@ -115,4 +124,10 @@ void Log(const std::string& line);
+ // update 2.21's.
+ void InstallAll(uintptr_t eboot_base, const std::filesystem::path& eboot_path);
+ 
++// For the native runtime (rb4native), which runs the game without replacements: only those for
++// online play, if it is on. The game's code must be writable. `stubs` is writable memory within
++// reach of it, for the caller to make executable. Returns how many are installed.
++size_t InstallOnline(uintptr_t eboot_base, const std::filesystem::path& eboot_path,
++                     std::span<u8> stubs);
++
+ } // namespace Rb4::Hooks
+diff --git a/src/rb4/launcher_mode.cpp b/src/rb4/launcher_mode.cpp
+index 9f947161..4f1f95da 100644
+--- a/src/rb4/launcher_mode.cpp
++++ b/src/rb4/launcher_mode.cpp
+@@ -413,7 +413,8 @@ void ApplyLauncherOptions() {
+             }
+             name.resize(cut);
+         }
+-        if (!name.empty()) {
++        // Online the name is the account's.
++        if (!name.empty() && !EmulatorSettings.IsShadNetEnabledSetting()) {
+             bool renamed = false;
+             for (auto& user : UserManagement.GetUsers().user) {
+                 if (user.player_index == 1 && user.user_name != name) {
+diff --git a/src/rb4/replacements/online_song.cpp b/src/rb4/replacements/online_song.cpp
+new file mode 100644
+index 00000000..cf3f89c8
+--- /dev/null
++++ b/src/rb4/replacements/online_song.cpp
+@@ -0,0 +1,516 @@
++// SPDX-FileCopyrightText: Copyright 2026 shadPS4 Emulator Project
++// SPDX-License-Identifier: GPL-2.0-or-later
++
++// A song played online. In a session, Rock Band 4 sends what a player presses to its server, which
++// had the songs and counted everybody's score. The band's own server (source\online) has no songs.
++// So here each game counts for its own player, exactly as it does offline, and tells the server,
++// which passes it on. The other games then show it as they always did: with their own code for what
++// a server says of another player.
++//
++// Everything here is for a session only: without a connection to a server each function is the
++// game's own. The messages are described in source\online\docs\PROTOCOL.md, "Playing a song".
++// Addresses are eboot.bin 2.21's.
++
++#include <algorithm>
++#include <array>
++#include <bit>
++#include <cfloat>
++#include <chrono>
++#include <cstring>
++#include <vector>
++#include <fmt/format.h>
++
++#include "rb4/hooks.h"
++
++namespace Rb4::Replacements {
++
++namespace {
++
++// --- The game's objects ---
++
++template <typename T>
++T Load(const void* base, size_t offset) {
++    T value;
++    std::memcpy(&value, static_cast<const u8*>(base) + offset, sizeof(T));
++    return value;
++}
++
++template <typename T>
++void Store(void* base, size_t offset, T value) {
++    std::memcpy(static_cast<u8*>(base) + offset, &value, sizeof(T));
++}
++
++template <typename Return, typename... Args>
++Return Call(u64 address, Args... args) {
++    using Function = Return(PS4_SYSV_ABI*)(Args...);
++    return reinterpret_cast<Function>(Hooks::game_base + address)(args...);
++}
++
++template <typename Return, typename... Args>
++Return CallVirtual(void* object, size_t offset, Args... args) {
++    using Function = Return(PS4_SYSV_ABI*)(void*, Args...);
++    return Load<Function>(Load<const void*>(object, 0), offset)(object, args...);
++}
++
++template <typename T = u8*>
++T Global(u64 address) {
++    return Load<T>(reinterpret_cast<const void*>(Hooks::game_base + address), 0);
++}
++
++constexpr u64 kSong = 0x1aef770; // the song being played, and the tempo it is played at
++constexpr u64 kTempo = 0x1aefce0;
++constexpr size_t kTracks = 6; // drums, guitar, bass, vocals, and two places that are not used
++constexpr u32 kVocals = 3;
++constexpr size_t kVocalParts = 3;
++constexpr u32 kNone = 0xffffffff;
++enum PlayerState : u32 { kPlaying = 0, kFailed = 1, kSaved = 2 };
++
++struct List {
++    u8** first;
++    u8** last;
++    u8** begin() const {
++        return first;
++    }
++    u8** end() const {
++        return last;
++    }
++};
++
++u8* Client(const u8* song) {
++    return song ? Load<u8*>(song, 0x400) : nullptr;
++}
++
++u32 SongIndex(const u8* song) {
++    return Load<u32>(song, 0x14c);
++}
++
++List Players(u8* song) {
++    return *Call<const List*>(0xa45f40, song);
++}
++
++u8* User(const u8* player) {
++    return Load<u8*>(player, 0x508);
++}
++
++bool IsLocal(const u8* player) {
++    return CallVirtual<bool>(User(player), 0xc0);
++}
++
++u32 Track(const u8* player) {
++    return Load<u32>(player, 0x510);
++}
++
++u32 State(const u8* player) {
++    return Load<u32>(player, 0x514);
++}
++
++// --- Messages ---
++
++// A message as the game writes and sends its own (98b690), but under a name of ours.
++class Message {
++public:
++    Message() {
++        Call<void>(0x11b30e0, stream.data());
++    }
++    ~Message() {
++        Call<void>(0x11b3220, stream.data());
++    }
++    Message(const Message&) = delete;
++    Message& operator=(const Message&) = delete;
++
++    Message& Number(u32 value) {
++        const u32 swapped = std::byteswap(value);
++        Call<void>(0x11b42c0, stream.data(), &swapped, u32{32}, true);
++        return *this;
++    }
++    Message& Float(float value) {
++        const u32 swapped = std::byteswap(std::bit_cast<u32>(value));
++        Call<void>(0x11b3470, stream.data(), &swapped, u32{32}, true);
++        return *this;
++    }
++    Message& Flag(bool value) {
++        Call<void>(value ? 0x11b3c70 : 0x11b3b80, stream.data());
++        return *this;
++    }
++
++    enum Reliability : s32 { kLatestOnly = 1, kReliable = 3 }; // RakNet's: sequenced, ordered
++    void Send(u8* client, const char* name, Reliability reliability) {
++        auto* peer = Load<u8*>(client, 8);
++        alignas(16) std::array<u8, 0x40> server{};
++        Load<void(PS4_SYSV_ABI*)(void*, void*, u32)>(Load<const void*>(peer, 0),
++                                                     0xf8)(server.data(), peer, 0);
++        alignas(16) std::array<u8, 0x40> to{};
++        Call<void>(0x8f0970, to.data());
++        Call<void>(0x8f0380, to.data() + 0x10);
++        Store(to.data(), 0, Global<u64>(0x1ae5030)); // no GUID: the address says who
++        Store(to.data(), 8, Global<u16>(0x1ae5038));
++        Call<void>(0x8efda0, to.data() + 0x10, server.data());
++        Call<void>(0x11e8c30, client + 0x140, name, stream.data(), s32{1}, s32{reliability}, s32{0},
++                   to.data(), false, false);
++    }
++
++private:
++    alignas(16) std::array<u8, 0x140> stream{};
++};
++
++// --- The local player ---
++
++// The band's own meter is empty, and nothing is left that could fill it: what the game itself asks
++// before it fails a song offline.
++bool BandFailed(u8* song) {
++    const u8* band = Load<u8*>(Load<u8*>(song, 0xb8), 8);
++    const u8* meter = Load<u8*>(band, 8);
++    if (Load<float>(meter, 8) >= Load<float>(meter, 0x10) || !Load<bool>(song, 0x4d) ||
++        Call<bool>(0xa4c070, Load<u8*>(song, 0x98)) ||
++        Call<bool>(0xa3cef0, Load<u8*>(band, 0x10))) {
++        return false;
++    }
++    for (const u8* player : Players(song)) {
++        if (!Load<bool>(player, 0x5a2) && State(player) != 4) {
++            return true;
++        }
++    }
++    return false;
++}
++
++// How this player did on their latest notes: the number of the last one that was hit or missed, plus 1,
++// in the upper half, and in the lower half a bit for each of the last 16, set if it was hit. The last
++// note is bit 0. It goes where the game's own state has a number that no code reads (+0x14), so the server
++// passes it on as it is. A game without this always says 1, which is below any of these.
++constexpr u32 kNotesTold = 16;
++
++u32 LatestNotes(const u8* player) {
++    const u8* results = Load<u8*>(player, 0x5e0); // a byte for each note, 0 while it is ahead
++    const u8* first = Load<u8*>(results, 0);
++    s64 last = std::min<s64>(Load<u8*>(results, 8) - first, 0xffff) - 1;
++    while (last >= 0 && first[last] == 0) {
++        --last;
++    }
++    u32 hits = 0;
++    for (u32 i = 0; i < kNotesTold && i <= last; ++i) {
++        hits |= u32{(first[last - i] & 9) != 0} << i; // as the game asks it (0xA56290)
++    }
++    return static_cast<u32>(last + 1) << kNotesTold | hits;
++}
++
++void SendReport(u8* song, const u8* player, const void* position) {
++    Message message;
++    message.Number(1).Number(SongIndex(song)).Number(Track(player));
++    std::array<u32, kTracks> notes;
++    notes.fill(kNone);
++    for (const u8* each : Players(song)) {
++        if (Track(each) < kTracks) {
++            notes[Track(each)] = Load<u32>(each, 0x518);
++        }
++    }
++    for (const u32 number : notes) {
++        message.Number(number);
++    }
++    const auto whole = [&](size_t offset) {
++        return static_cast<u32>(static_cast<s32>(Load<float>(player, offset) + 0.5f));
++    };
++    const float time = Load<float>(player, 0x51c);
++    message.Float(time).Flag(BandFailed(song)).Number(Load<u32>(player, 0x540));
++    message.Number(whole(0x524)).Number(whole(0x528)).Number(Load<u32>(player, 0x1ec));
++    message.Number(Load<u32>(player, 0x644));
++    message.Float(Load<float>(Load<u8*>(player, 0x4e8), 4))
++        .Number(Track(player) == kVocals ? 1 : LatestNotes(player));
++    // The other games let the overdrive run out by themselves, from this beat on.
++    float beat = -FLT_MAX;
++    if (Load<bool>(player, 0x591)) {
++        beat = Call<float>(0xa3260, Load<u8*>(Global(kTempo), 0x48) + 0xb0,
++                           static_cast<float>(Load<s32>(position, 4)));
++    }
++    message.Float(Load<float>(player, 0x568)).Float(beat);
++    message.Number(State(player)).Float(Load<float>(player, 0x4a8));
++    message.Float(Load<float>(player, 0x544));
++
++    std::array<u32, kVocalParts * 2> vocals{};
++    size_t parts = 1;
++    if (Track(player) == kVocals) {
++        const auto list = Load<List>(player, 0x648);
++        parts = std::min<size_t>(list.last - list.first, kVocalParts);
++        for (size_t i = 0; i < parts; ++i) {
++            if (list.first[i]) {
++                vocals[i * 2] = Load<u32>(list.first[i], 0x64);
++                vocals[i * 2 + 1] = Load<u32>(list.first[i], 0x68);
++            }
++        }
++    }
++    message.Float(time).Number(static_cast<u32>(parts));
++    for (const u32 number : vocals) {
++        message.Number(number);
++    }
++    message.Send(Client(song), "RB4PC_PlayerState", Message::kLatestOnly);
++}
++
++// --- 0x9AEA30: every frame of a song ---
++// The game's own applies what the server said of each player.
++
++void(PS4_SYSV_ABI* original_frame)(u8* song, const void* position, float time);
++
++void PS4_SYSV_ABI Frame(u8* song, const void* position, float time) {
++    original_frame(song, position, time);
++    if (!Client(song)) {
++        return;
++    }
++    using Clock = std::chrono::steady_clock;
++    static Clock::time_point sent;
++    static u32 told_of = kNone;
++    const auto now = Clock::now();
++    if (now - sent < std::chrono::milliseconds{50}) {
++        return;
++    }
++    sent = now;
++    for (const u8* player : Players(song)) {
++        if (!IsLocal(player) || Load<bool>(player, 0x5a5)) { // finished
++            continue;
++        }
++        if (told_of != SongIndex(song)) {
++            told_of = SongIndex(song);
++            Hooks::Log(fmt::format("online: song {} runs, sharing the score of track {}", told_of,
++                                   Track(player)));
++        }
++        SendReport(song, player, position);
++    }
++}
++RB4_REPLACE_ONLINE(0x9aea30, "OnlineSong::Frame", Frame, &original_frame);
++
++// --- 0x9AE9A0: may the song start? ---
++// Asked while the song loads. The game tells the server that it is ready only once the song's loading is at
++// its last step (10) and its sound can play. What is missing goes to the log.
++
++bool(PS4_SYSV_ABI* original_may_start)(u8* song, u8* waits);
++
++bool PS4_SYSV_ABI MayStart(u8* song, u8* waits) {
++    const bool result = original_may_start(song, waits);
++    using Clock = std::chrono::steady_clock;
++    static Clock::time_point logged;
++    if (Client(song) && Clock::now() - logged > std::chrono::seconds{2}) {
++        logged = Clock::now();
++        const u8* loader = Global(0x1adf7d0);
++        const bool has_song = loader && Load<u64>(loader, 0x48) != 0;
++        Hooks::Log(fmt::format(
++            "online: song {} waits to start: loading step {}, sound {}, server told {}", SongIndex(song),
++            has_song ? Load<s32>(Load<u8*>(loader, 0x38), 0xe8) : -1,
++            loader && Call<bool>(0x8f4910, loader) ? "ready" : "not ready",
++            Load<u8>(song, 0x418) == 1 ? "yes" : "no"));
++    }
++    return result;
++}
++RB4_REPLACE_ONLINE(0x9ae9a0, "OnlineSong::MayStart", MayStart, &original_may_start);
++
++// --- 0x12381B0: does this game count the player's score? ---
++// Also decides whether the player can fail, and save others. In a session the game says no to all.
++
++bool(PS4_SYSV_ABI* original_counts)(const u8* self);
++
++bool PS4_SYSV_ABI Counts(const u8* self) {
++    return original_counts(self) || IsLocal(Load<u8*>(self, 8));
++}
++RB4_REPLACE_ONLINE(0x12381b0, "OnlineSong::Counts", Counts, &original_counts);
++
++// --- The notes of the other players ---
++// The game plays them itself, exactly on the strike line, with the code of its autoplay. That has a chance
++// for each note to be hit. Only their looks and sound come from it: the score, the phrases and failing
++// are for the own player alone (0x12381B0 and 0x1238190).
++
++void PlayNotes(u8* player, u32 told) {
++    u8* matcher = Load<u8*>(player, 0x6a0);
++    u8* holder = matcher ? Load<u8*>(matcher, 0x80) : nullptr;
++    u8* watcher = holder ? Load<u8*>(holder, 0) : nullptr;
++    if (!watcher) {
++        return;
++    }
++    // What they did on this note, if their game was ahead. If not, they do as on their last one.
++    bool hit = true;
++    const u8* next = Load<u8*>(watcher, 0xf8);
++    if (next && (told >> kNotesTold) != 0) {
++        const s64 behind = s64{told >> kNotesTold} - 1 - Load<s32>(next, 0x20);
++        hit = behind >= kNotesTold || (told >> std::max<s64>(behind, 0) & 1) != 0;
++    }
++    Store(watcher, 0xe4, State(player) == kPlaying && !Load<bool>(player, 0x5a2)); // autoplay
++    Store(watcher, 0xe5, false); // not in the big ending, as the game has it for others (0xA55930)
++    Store(watcher, 0x100, hit ? 1.0f : 0.0f);
++}
++
++// --- 0x1237800: what the server says of one player ---
++
++void(PS4_SYSV_ABI* original_apply)(u8* self, u8* state, const void* position, float time);
++
++void PS4_SYSV_ABI Apply(u8* self, u8* state, const void* position, float time) {
++    u8* player = Load<u8*>(self, 8);
++    const u32 track = Track(player);
++    if (!Load<u8*>(self, 0x10) || track >= kTracks) {
++        original_apply(self, state, position, time);
++        return;
++    }
++    u8* entry = state + track * 0x3c; // of a copy of the state, made for this frame
++    const bool valid = Load<bool>(entry, 0x30);
++    const bool same_fail = Load<u32>(entry, 0x2c) == Load<u32>(player, 0x544);
++    if (IsLocal(player)) {
++        // Only one thing comes from the others: overdrive that brings this player back.
++        if (valid && same_fail && State(player) == kFailed && Load<u32>(entry, 0x24) == kSaved) {
++            Call<void>(0xa59310, player, u32{kSaved}, User(player), u32{0});
++            Hooks::Log("online: brought back by another player");
++        }
++        return;
++    }
++    // This game brought them back, and the server did not know yet.
++    if (valid && same_fail && State(player) == kSaved && Load<u32>(entry, 0x24) == kFailed) {
++        Store(entry, 0x24, u32{kSaved});
++    }
++    if (track == kVocals) { // the game does not check for how many it has a place
++        const auto list = Load<List>(player, 0x648);
++        const auto parts = static_cast<s32>(list.last - list.first);
++        if (Load<s32>(state, 0x184) > parts) {
++            Store(state, 0x184, parts);
++        }
++    } else if (valid) {
++        PlayNotes(player, Load<u32>(entry, 0x14));
++    }
++    original_apply(self, state, position, time);
++}
++RB4_REPLACE_ONLINE(0x1237800, "OnlineSong::Apply", Apply, &original_apply);
++
++// --- 0x1237130: the player finished the song ---
++// The game says so again when everybody has. Its own results are complete only offline (0xA48790).
++
++void(PS4_SYSV_ABI* original_finished)(u8* self, float time);
++
++void PS4_SYSV_ABI Finished(u8* self, float time) {
++    u8* player = Load<u8*>(self, 8);
++    u8* client = Load<u8*>(self, 0x10);
++    u8* song = Global(kSong);
++    static std::array<u32, kTracks> sent_for = [] {
++        std::array<u32, kTracks> none;
++        none.fill(kNone);
++        return none;
++    }();
++    if (client && song && IsLocal(player) && Track(player) < kTracks &&
++        sent_for[Track(player)] != SongIndex(song)) {
++        sent_for[Track(player)] = SongIndex(song);
++        Call<void>(0xa5e2f0, player);
++        Call<void>(0x98acb0, client, User(player), player + 0x20);
++        Hooks::Log(fmt::format("online: finished song {} with {}", SongIndex(song),
++                               Load<u32>(player, 0x388)));
++    }
++    original_finished(self, time);
++}
++RB4_REPLACE_ONLINE(0x1237130, "OnlineSong::Finished", Finished, &original_finished);
++
++// --- 0xA3C960: overdrive brings back every player who failed ---
++
++s64(PS4_SYSV_ABI* original_save)(u8* players, u8* user);
++
++s64 PS4_SYSV_ABI Save(u8* players, u8* user) {
++    u8* song = Global(kSong);
++    std::vector<u32> saved;
++    if (Client(song) && CallVirtual<bool>(user, 0xc0)) {
++        for (const u8* player : Load<List>(players, 0x10)) {
++            if (!IsLocal(player) && Call<bool>(0xa5c210, player)) {
++                saved.push_back(Track(player));
++            }
++        }
++    }
++    const s64 count = original_save(players, user);
++    for (const u32 track : saved) {
++        Message{}
++            .Number(SongIndex(song))
++            .Number(track)
++            .Send(Client(song), "RB4PC_Save", Message::kReliable);
++        Hooks::Log(fmt::format("online: brought back the player on track {}", track));
++    }
++    return count;
++}
++RB4_REPLACE_ONLINE(0xa3c960, "OnlineSong::Save", Save, &original_save);
++
++// --- 0xA42730 and 0xA42C50: a player finished, or missed, their part of a shared phrase ---
++// Also called for what the server says of the others.
++
++// `player` may be null: then it is whoever has these notes.
++void SendPhrase(u32 phrase, const u8* player, u32 notes, bool hit) {
++    u8* song = Global(kSong);
++    if (!Client(song)) {
++        return;
++    }
++    if (!player) {
++        player = Call<const u8*>(0xa485e0, song, notes, true);
++    }
++    if (player && IsLocal(player)) {
++        Message{}
++            .Number(SongIndex(song))
++            .Number(phrase)
++            .Flag(hit)
++            .Send(Client(song), "RB4PC_Phrase", Message::kReliable);
++    }
++}
++
++void(PS4_SYSV_ABI* original_phrase_hit)(void* phrases, u32 phrase, u32 notes);
++
++void PS4_SYSV_ABI PhraseHit(void* phrases, u32 phrase, u32 notes) {
++    SendPhrase(phrase, nullptr, notes, true);
++    original_phrase_hit(phrases, phrase, notes);
++}
++RB4_REPLACE_ONLINE(0xa42730, "OnlineSong::PhraseHit", PhraseHit, &original_phrase_hit);
++
++void(PS4_SYSV_ABI* original_phrase_missed)(void* phrases, u8* player, u32 phrase, u32 notes);
++
++void PS4_SYSV_ABI PhraseMissed(void* phrases, u8* player, u32 phrase, u32 notes) {
++    SendPhrase(phrase, player, notes, false);
++    original_phrase_missed(phrases, player, phrase, notes);
++}
++RB4_REPLACE_ONLINE(0xa42c50, "OnlineSong::PhraseMissed", PhraseMissed, &original_phrase_missed);
++
++// --- 0xA5EF70 and 0xA5ECE0: a player finished, or missed, the big ending ---
++
++void SendBigEnding(const u8* player, bool hit) {
++    u8* song = Global(kSong);
++    if (Client(song) && IsLocal(player)) {
++        Message{}
++            .Number(SongIndex(song))
++            .Flag(hit)
++            .Send(Client(song), "RB4PC_BigEnding", Message::kReliable);
++    }
++}
++
++void(PS4_SYSV_ABI* original_ending_hit)(u8* player);
++
++void PS4_SYSV_ABI EndingHit(u8* player) {
++    SendBigEnding(player, true);
++    original_ending_hit(player);
++}
++RB4_REPLACE_ONLINE(0xa5ef70, "OnlineSong::EndingHit", EndingHit, &original_ending_hit);
++
++void(PS4_SYSV_ABI* original_ending_missed)(u8* player);
++
++void PS4_SYSV_ABI EndingMissed(u8* player) {
++    SendBigEnding(player, false);
++    original_ending_missed(player);
++}
++RB4_REPLACE_ONLINE(0xa5ece0, "OnlineSong::EndingMissed", EndingMissed, &original_ending_missed);
++
++// --- 0xD29250: the player came into a session, or left it ---
++// The library shows songs that somebody in the band lacks, and the server refuses those. So the library's
++// own filter for them ("hide unavailable songs", 0xD67E70, in the options of the profile manager) is
++// turned on, once in each run of the game: a player who turns it off again keeps it off.
++
++constexpr u64 kProfileMgr = 0x1b1f7f0;
++constexpr size_t kSystemOptions = 0x158;
++
++void(PS4_SYSV_ABI* original_in_session)(u8* session, bool in);
++
++void PS4_SYSV_ABI InSession(u8* session, bool in) {
++    original_in_session(session, in);
++    static bool done = false;
++    u8* profiles = Global(kProfileMgr);
++    if (in && !done && profiles) {
++        done = true;
++        Call<void>(0xd67e70, profiles + kSystemOptions, true);
++    }
++}
++RB4_REPLACE_ONLINE(0xd29250, "OnlineLibrary::InSession", InSession, &original_in_session);
++
++} // namespace
++
++} // namespace Rb4::Replacements
+diff --git a/src/rb4native/host/lib_files.cpp b/src/rb4native/host/lib_files.cpp
+index a565e369..54252914 100644
+--- a/src/rb4native/host/lib_files.cpp
++++ b/src/rb4native/host/lib_files.cpp
+@@ -12,6 +12,9 @@
+ 
+ #include <windows.h>
+ 
++#include <bcrypt.h>
++
++#include "common/logging/credentials.h"
+ #ifdef RB4NATIVE_WITH_SHADPS4
+ #include "common/singleton.h"
+ #include "core/file_sys/fs.h"
+@@ -20,6 +23,7 @@
+ #include "imports.h"
+ #include "log.h"
+ #include "mounts.h"
++#include "sockets.h"
+ 
+ namespace fs = std::filesystem;
+ 
+@@ -41,6 +45,7 @@ struct File {
+     s64 position = 0;
+     bool append = false;
+     bool directory = false;
++    bool random = false;  // /dev/random: no file, see Read
+     std::string guest_path;
+     fs::path host_path;
+     std::vector<u8> listing;  // a directory's entries as dirent records
+@@ -161,8 +166,10 @@ void AppendDirent(std::vector<u8>& out, const std::string& name, bool directory,
+ s32 Open(const char* guest_path, s32 flags, s32 mode) {
+     (void)mode;
+     const std::string guest = guest_path ? guest_path : "";
+-    const fs::path host = HostPath(guest);
+-    if (host.empty()) {
++    // The game's online connection makes its encryption keys from it (and goes on without it).
++    const bool random = guest == "/dev/random" || guest == "/dev/urandom";
++    const fs::path host = random ? fs::path{} : HostPath(guest);
++    if (host.empty() && !random) {
+         Log("open %s: a place the runtime does not know", guest.c_str());
+         return -kENOENT;
+     }
+@@ -170,7 +177,9 @@ s32 Open(const char* guest_path, s32 flags, s32 mode) {
+     file->guest_path = guest;
+     file->host_path = host;
+     std::error_code ec;
+-    if (fs::is_directory(host, ec)) {
++    if (random) {
++        file->random = true;
++    } else if (fs::is_directory(host, ec)) {
+         file->directory = true;
+         AppendDirent(file->listing, ".", true, 1);
+         AppendDirent(file->listing, "..", true, 2);
+@@ -203,12 +212,16 @@ s32 Open(const char* guest_path, s32 flags, s32 mode) {
+         }
+     }
+     std::lock_guard lock(g_mutex);
++    if (g_next_fd == kFirstSocket) g_next_fd = kEndSockets;
+     const s32 fd = g_next_fd++;
+     g_files[fd] = file;
+     return fd;
+ }
+ 
+ s32 Close(s32 fd) {
++#ifdef RB4NATIVE_WITH_SHADPS4
++    if (IsSocketNumber(fd)) return CloseSocket(fd);
++#endif
+     std::shared_ptr<File> file;
+     {
+         std::lock_guard lock(g_mutex);
+@@ -227,6 +240,13 @@ s64 Read(s32 fd, void* buffer, u64 size, s64 offset) {
+     auto file = Get(fd);
+     if (!file) return -kEBADF;
+     if (file->directory) return -kEISDIR;
++    if (file->random) {
++        const ULONG bytes = ULONG(size < 0x100000 ? size : 0x100000);
++        return BCryptGenRandom(nullptr, static_cast<u8*>(buffer), bytes,
++                               BCRYPT_USE_SYSTEM_PREFERRED_RNG) < 0
++                   ? -kEIO
++                   : s64(bytes);
++    }
+     const s64 at = offset < 0 ? file->position : offset;
+     OVERLAPPED overlapped{};
+     overlapped.Offset = DWORD(at);
+@@ -244,7 +264,7 @@ s64 Write(s32 fd, const void* buffer, u64 size, s64 offset) {
+     if (fd == 1 || fd == 2) {
+         std::string text(static_cast<const char*>(buffer), size);
+         while (!text.empty() && (text.back() == '\n' || text.back() == '\r')) text.pop_back();
+-        Log("game: %s", text.c_str());
++        Log("game: %s", Common::Log::HideCredentials(text).c_str());
+         return s64(size);
+     }
+     auto file = Get(fd);
+@@ -466,7 +486,13 @@ SYSV s64 posix_write(s32 fd, const void* buffer, u64 size) {
+     return Posix(Write(fd, buffer, size, -1));
+ }
+ SYSV s32 fcntl(s32 fd, s32 command, s64 argument) {
+-    (void)argument;
++    constexpr s32 kSetFlags = 4;     // F_SETFL
++    constexpr s64 kNonBlocking = 4;  // O_NONBLOCK
++#ifdef RB4NATIVE_WITH_SHADPS4
++    if (IsSocketNumber(fd) && command == kSetFlags) {
++        return Posix(SetSocketNonBlocking(fd, (argument & kNonBlocking) != 0));
++    }
++#endif
+     if (!Get(fd) && fd > 2) return Posix<s32>(-kEBADF);
+     return command == 3 ? 2 : 0;  // F_GETFL: O_RDWR
+ }
+diff --git a/src/rb4native/host/lib_network.cpp b/src/rb4native/host/lib_network.cpp
+new file mode 100644
+index 00000000..cc001e6d
+--- /dev/null
++++ b/src/rb4native/host/lib_network.cpp
+@@ -0,0 +1,87 @@
++// BSD sockets (libScePosix's socket, bind, sendto...): shadPS4's, which the game's RakNet plays
++// online with. This adds what keeps them right beside the runtime's own kernel functions: the
++// error number where the game reads it, and descriptors no file of the game has.
++
++#ifdef RB4NATIVE_WITH_SHADPS4
++
++#include "common/singleton.h"
++#include "core/file_sys/fs.h"
++#include "core/libraries/kernel/kernel.h"
++#include "core/libraries/net/net_kernel.h"
++#include "errors.h"
++#include "imports.h"
++#include "log.h"
++#include "sockets.h"
++
++namespace rb4 {
++
++namespace {
++
++// Calls shadPS4's function; on failure, returns -1 with the game's errno set. `Name` tells
++// functions of the same signature apart.
++template <typename Name, typename Signature>
++struct Forward;
++template <typename Name, typename R, typename... Args>
++struct Forward<Name, R(Args...)> {
++    static inline u64 original = 0;
++    static SYSV R Call(Args... args) {
++        const R result = reinterpret_cast<SYSV R (*)(Args...)>(original)(args...);
++        if (result < 0) {
++            SetErrno(*Libraries::Kernel::__Error());
++            return R(-1);
++        }
++        return result;
++    }
++};
++
++#define RB4_SOCKET(nid, name, ...)                                                                 \
++    {                                                                                              \
++        struct Name;                                                                               \
++        using Function = Forward<Name, __VA_ARGS__>;                                               \
++        RegisterOverride("libScePosix", nid, name, reinterpret_cast<void*>(&Function::Call),       \
++                         &Function::original);                                                     \
++    }
++
++}  // namespace
++
++s32 CloseSocket(s32 fd) {
++    return Libraries::Net::KernelClose(fd) < 0 ? -*Libraries::Kernel::__Error() : 0;
++}
++
++s32 SetSocketNonBlocking(s32 fd, bool on) {
++    const s32 value = on;
++    return Libraries::Net::sys_setsockopt(fd, Libraries::Net::ORBIS_NET_SOL_SOCKET,
++                                          Libraries::Net::ORBIS_NET_SO_NBIO, &value,
++                                          sizeof(value)) < 0
++               ? -*Libraries::Kernel::__Error()
++               : 0;
++}
++
++void ReserveSocketNumbers() {
++    auto* table = Common::Singleton<Core::FileSys::HandleTable>::Instance();
++    while (table->CreateHandle() < kFirstSocket - 1) {
++    }
++}
++
++void RegisterNetwork() {
++    RB4_SOCKET("TU-d9PfIHPM", "socket", s32(s32, s32, s32));
++    RB4_SOCKET("KuOmgKoqCdY", "bind", s32(s32, const void*, u32));
++    RB4_SOCKET("XVL8So3QJUk", "connect", s32(s32, const void*, u32));
++    RB4_SOCKET("pxnCmagrtao", "listen", s32(s32, s32));
++    RB4_SOCKET("3e+4Iv7IJ8U", "accept", s32(s32, void*, u32*));
++    RB4_SOCKET("TUuiYS2kE8s", "shutdown", s32(s32, s32));
++    RB4_SOCKET("RenI1lL1WFk", "getsockname", s32(s32, void*, u32*));
++    RB4_SOCKET("TXFFFiNldU8", "getpeername", s32(s32, void*, u32*));
++    RB4_SOCKET("6O8EwYOgH9Y", "getsockopt", s32(s32, s32, s32, void*, u32*));
++    RB4_SOCKET("fFxGkxF2bVo", "setsockopt", s32(s32, s32, s32, const void*, u32));
++    RB4_SOCKET("fZOeZIOEmLw", "send", s32(s32, const void*, u64, s32));
++    RB4_SOCKET("oBr313PppNE", "sendto", s32(s32, const void*, u64, s32, const void*, u32));
++    RB4_SOCKET("Ez8xjo9UF4E", "recv", s64(s32, void*, u64, s32));
++    RB4_SOCKET("lUk6wrGXyMw", "recvfrom", s64(s32, void*, u64, s32, void*, u32*));
++    RB4_SOCKET("T8fER+tIGgk", "select", s32(s32, void*, void*, void*, void*));
++    RB4_SOCKET("4n51s0zEf0c", "inet_pton", s32(s32, const char*, void*));
++}
++
++}  // namespace rb4
++
++#endif
+diff --git a/src/rb4native/host/runtime.cpp b/src/rb4native/host/runtime.cpp
+index 747aed3a..6a27b54d 100644
+--- a/src/rb4native/host/runtime.cpp
++++ b/src/rb4native/host/runtime.cpp
+@@ -15,6 +15,7 @@
+ 
+ #include <windows.h>
+ 
++#include "core/emulator_settings.h"
+ #include "core/libraries/kernel/memory.h"
+ #include "core/linker.h"
+ #include "core/loader/symbols_resolver.h"
+@@ -22,12 +23,14 @@
+ #include "rb4/backend_trace.h"
+ #include "rb4/renderer/install.h"
+ #include "rb4/game_image.h"
++#include "rb4/hooks.h"
+ #include "rb4/launcher_mode.h"
+ #include "rb4/native_hooks.h"
+ #include "rb4native/host/game.h"
+ #include "rb4native/host/imports.h"
+ #include "rb4native/host/log.h"
+ #include "rb4native/host/options.h"
++#include "rb4native/host/sockets.h"
+ #include "rb4native/loader/linker.h"
+ 
+ namespace fs = std::filesystem;
+@@ -47,6 +50,7 @@ void RegisterTrophies();
+ void RegisterAudio();
+ void RegisterQuitPrompt();
+ void RegisterPad();
++void RegisterNetwork();
+ void RegisterDiscordPresence();
+ 
+ void RegisterAllImports() {
+@@ -63,6 +67,7 @@ void RegisterAllImports() {
+     RegisterAudio();
+     RegisterQuitPrompt();
+     RegisterPad();
++    RegisterNetwork();
+     RegisterDiscordPresence();
+ }
+ 
+@@ -523,6 +528,24 @@ void PrepareImage(const fs::path& game_folder) {
+     g_prepared = true;
+ }
+ 
++// The game's functions that online play needs to be other ones (rb4/replacements/online_song.cpp).
++// None when online play is off. The game's code is still writable.
++void InstallOnlineReplacements() {
++    if (!EmulatorSettings.IsShadNetEnabledSetting()) return;
++    constexpr size_t kStubsSize = 0x4000;
++    for (const PlacedModule& p : g_image.modules) {
++        if (!p.module.is_executable) continue;
++        u8* stubs = GameNearMemory(kStubsSize, p.base);
++        if (!stubs) {
++            Log("online play: no memory near the game's code; songs cannot be played online");
++            return;
++        }
++        const size_t installed = Rb4::Hooks::InstallOnline(p.base, p.module.path, {stubs, kStubsSize});
++        FlushInstructionCache(GetCurrentProcess(), stubs, kStubsSize);
++        Log("replacements for online play: %zu", installed);
++    }
++}
++
+ void RunGame(Core::Loader::SymbolsResolver& hle, const std::vector<std::string>& args) {
+     g_args = args;
+     if (!g_prepared) {
+@@ -574,6 +597,7 @@ void RunGame(Core::Loader::SymbolsResolver& hle, const std::vector<std::string>&
+                      record.virtual_address);
+     }
+     RegisterAllImports();
++    ReserveSocketNumbers();
+ 
+     size_t ours = 0, from_shad = 0, stubs = 0;
+     std::map<std::pair<std::string, std::string>, u64> shad_thunks;
+@@ -620,6 +644,7 @@ void RunGame(Core::Loader::SymbolsResolver& hle, const std::vector<std::string>&
+     Log("imports: %zu slots to the native runtime, %zu to shadPS4's libraries, %zu to stubs or "
+         "the runtime's fallbacks (%zu functions stubbed)",
+         ours, from_shad, stubs, StubCount());
++    InstallOnlineReplacements();
+ 
+     for (PlacedModule& p : g_image.modules) {
+         LoadedModule m;
+@@ -677,8 +702,9 @@ namespace Rb4Native {
+ void InstallHooks() {
+     char exe[MAX_PATH] = {};
+     GetModuleFileNameA(nullptr, exe, MAX_PATH);
+-    // logs\ next to the executable, with the launcher's and shadPS4's logs.
+-    const fs::path logs = fs::path(exe).parent_path() / "logs";
++    // logs\ next to the executable, with the launcher's and shadPS4's logs. An online player's folder has its own.
++    const wchar_t* user = _wgetenv(L"RB4_USER_DIR");
++    const fs::path logs = (user && *user ? fs::path(user).parent_path() : fs::path(exe).parent_path()) / "logs";
+     std::error_code ec;
+     fs::create_directories(logs, ec);
+     rb4::OpenLog((logs / "RB4Native.log").string().c_str());
+diff --git a/src/rb4native/host/sockets.h b/src/rb4native/host/sockets.h
+new file mode 100644
+index 00000000..25b8ab21
+--- /dev/null
++++ b/src/rb4native/host/sockets.h
+@@ -0,0 +1,24 @@
++// The descriptors of sockets. They are shadPS4's and files are the runtime's, so each has its own
++// numbers: close() must never take one for the other. A select() set holds numbers below 1024.
++
++#pragma once
++
++#include "sysv.h"
++
++namespace rb4 {
++
++constexpr s32 kFirstSocket = 512;
++constexpr s32 kEndSockets = 1024;
++
++inline bool IsSocketNumber(s32 fd) {
++    return fd >= kFirstSocket && fd < kEndSockets;
++}
++
++/// 0 or a negative errno.
++s32 CloseSocket(s32 fd);
++s32 SetSocketNonBlocking(s32 fd, bool on);
++
++/// Makes shadPS4 number sockets from kFirstSocket. Once, before the game starts.
++void ReserveSocketNumbers();
++
++}  // namespace rb4
+-- 
+2.43.0
+

@@ -1029,6 +1029,8 @@ struct Texts {
       "time the launcher starts.";
   const char* clone_hero_sources_empty_is = "Empty: Clone Hero";
   const char* clone_hero_no_folders = "No folders in your Clone Hero folder yet.";
+  const char* clone_hero_stopped = " Stopped: %d left.";  // after clone_hero_ready
+  const char* clone_hero_continue = "Continue";
   const char* convert_songs = "Songs to convert";
   const char* convert_songs_one = "1 song";
   const char* convert_songs_count = "%d songs";
