@@ -69,6 +69,15 @@ game, add-ons, saves and settings. Turn on beta versions there to get pre-releas
   need no setup, and any pad can be assigned by hitting it. Pads can also be menu buttons, apart from what they play.
 - **Microphone:** choose which mic vocals use, with a level meter.
 
+**Play online with friends**
+
+- **Private online play:** the launcher's **Online** tab. One player hosts and friends join from their own PC. It never
+  contacts Sony or Harmonix.
+- **Through Steam:** your Steam friends join without an invitation. Playing over a VPN works too, with an invitation file.
+- **Pick songs and play them together**, with everyone's scores. Up to three players have been tested so far.
+- **Your normal saves stay as they are:** online play uses its own copy.
+- Don't open the server to the internet: sign-ins aren't encrypted, so use Steam or a VPN only.
+
 **Custom Characters and songs**
 
 - **Your add-ons, on or off:** official DLC, add-on packs and converted songs are listed on the DLC tab, each one
@@ -114,6 +123,7 @@ game, add-ons, saves and settings. Turn on beta versions there to get pre-releas
 | **Play** | Starts the game, with your profile. |
 | **DLC** | Install `.pkg` add-ons; your Clone Hero library, with a source for each of its folders; convert Clone Hero songs and Rock Band 2 and 3 packages (with their source); turn your songs on or off. |
 | **Mods** | Your custom characters: add a mod's folder, turn each one on or off, choose male or female, see which Rock Shop costume it wears. |
+| **Online** | Host a game, join a Steam friend, or join with an invitation. |
 | **Trophies** | Your trophies, unlocked and locked. |
 | **Controls** | One table: each controller's player, instrument, auto strum, buttons and whammy/tilt calibration; the keyboard and the microphone below it. |
 | **Settings** | One page of cards: Display, Graphics, Game and Updates. |
@@ -134,7 +144,7 @@ from that session. They're all in `logs\` next to the game: `RB4Native.log` (the
 
 **Known issues**
 
-- Online play with friends (the launcher's Online tab) is a first test, with three players so far. Through Steam nobody needs an invitation: one hosts, their Steam friends join. Leaderboards, crews and the store are not there.
+- Online play is new: four players and vocals haven't been tested, and leaderboards, crews and the store aren't there.
 - The first songs after an update can stutter while shaders compile again.
 - Drum kits, MIDI kits among them, haven't been tested with real hardware yet; guitars work.
 - Custom characters' hair doesn't swing.
@@ -152,7 +162,8 @@ from that session. They're all in `logs\` next to the game: `RB4Native.log` (the
 - The [Bloodborne PC port](https://github.com/Supermedo/bloodborne_pc) (GPL-2.0-or-later): several graphics fixes
 - [carlallen](https://github.com/carlallen): hid **Get More Songs** ([#8](https://github.com/Jacxpearce/Rock-Band-4-PC/pull/8)) and
   fixed the black screen ([#9](https://github.com/Jacxpearce/Rock-Band-4-PC/pull/9))
-- The players who sent builds and logs, including ultrawide support and the quad permute fix (shreddingvegeta)
+- **shreddingvegeta:** online play (RB4PC Online), ultrawide support and the quad permute fix
+- The players who sent builds and logs
 - [GXNova Launcher](https://github.com/ElGuslml/GXNovaLauncher)) by Gustavo Garcia (MIT)
 - [My LibForge Fork](https://github.com/Jacxpearce/LibForge) (LGPL 2.1): for song conversion
 - [Onyx](https://github.com/mtolly/onyx) by mtolly (GPL v3): Clone Hero songs into Rock Band 3 packages
