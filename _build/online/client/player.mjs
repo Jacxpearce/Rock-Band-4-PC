@@ -4,13 +4,12 @@ import { randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ONLINE_DATA } from '../server/config.mjs';
+import { HOST, ONLINE_DATA } from '../server/config.mjs';
 import { Database } from '../server/db.mjs';
 
 export const GAME_FOLDER = resolve(fileURLToPath(new URL('../..', import.meta.url)));
 export const PLAYERS = join(ONLINE_DATA, 'players');
 const SCRIPT = fileURLToPath(new URL('play.ps1', import.meta.url));
-const HOST = join(ONLINE_DATA, 'host.txt');
 const MESSAGES = {
   'invalid-name': 'A name has 3 to 16 letters, digits, "-" or "_", and starts with a letter.',
   exists: 'That name is taken.',

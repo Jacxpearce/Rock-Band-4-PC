@@ -7,6 +7,8 @@
 // `result` 1 is success. An endpoint that is not implemented answers with a failure, never with an
 // invented success, and its parameter names are logged: that is how the next ones get traced.
 import { randomUUID } from 'node:crypto';
+import { existsSync, readFileSync } from 'node:fs';
+import { HOST } from './config.mjs';
 import { serveHttp } from './http.mjs';
 
 const Result = { Success: 1, Failed: -1, SignInAgain: -3 }; // -3: the game signs in again and retries
@@ -35,6 +37,44 @@ const SETTINGS_INFO = [{
     choice(Privacy.InviteOnly, 'Invite only', 'Only players you invite'),
   ],
 }, {
+  // Without these six the game shows their rows without a text. They offer what this server does, and nothing
+  // else: it does not act on a choice here. A value of 0 is what the game sends unless the player chooses.
+  setting_name: 'objective',
+  title: 'Objective',
+  description: 'What the band plays for',
+  has_threshold: false,
+  values: [choice(0, 'Just play', 'Play songs together')],
+}, {
+  setting_name: 'setlist_type',
+  title: 'Who picks',
+  description: 'Who picks the songs',
+  has_threshold: false,
+  values: [choice(0, 'Everyone', 'Every player picks a song')],
+}, {
+  setting_name: 'setlist_order',
+  title: 'Song order',
+  description: 'The order in which the songs are played',
+  has_threshold: false,
+  values: [choice(0, 'As picked', 'In the order in which they were picked')],
+}, {
+  setting_name: 'setlist_length',
+  title: 'Setlist length',
+  description: 'How many songs are in a setlist',
+  has_threshold: false,
+  values: [choice(0, 'One each', 'One song for each player')],
+}, {
+  setting_name: 'gameplay_mods', // the row with the checkbox. The games act on it themselves
+  title: 'Modifiers',
+  description: 'Changes to how songs are played',
+  has_threshold: false,
+  values: [choice(0, 'No fail', 'Nobody can fail a song')],
+}, {
+  setting_name: 'song_picks',
+  title: 'Songs',
+  description: 'Which songs can be picked',
+  has_threshold: false,
+  values: [choice(0, 'Shared songs', 'Songs that every player has')],
+}, {
   // The game joins a listed session only if it finds that session's values of the next two here.
   setting_name: 'min_skill',
   title: 'Skill',
@@ -57,6 +97,20 @@ const listedSettings = (settings) => ({
   })),
 });
 
+// The messages of the pause menu. The numbers go from game to game over the game server.
+const MESSAGES = {
+  Hello: ['Hi everyone!', 'Ready when you are', 'Give me a moment', 'Thanks for playing', 'Last one for me'],
+  Cheers: ['Nice one!', 'Great solo!', 'What a band!', 'So close!', 'You saved us!'],
+  Songs: ['Great pick!', 'I love this song', 'One more time?', 'Something harder?', 'Something easier?'],
+  Band: ['Use overdrive!', 'Save me!', 'I need a break', 'My mistake', 'Swap instruments?'],
+};
+const message = (id, parent_id, text) => ({ id, parent_id, text, long_text: text, action_id: 0 });
+const EMOTE_INFO = {
+  categories: Object.keys(MESSAGES).map((name, i) => message(i + 1, -1, name)),
+  messages: Object.values(MESSAGES).flatMap((texts, i) =>
+    texts.map((text, j) => message((i + 1) * 100 + j, i + 1, text))),
+};
+
 const success = (response = {}, note = {}) => ({ result: Result.Success, response, note });
 const failure = (reason, result = Result.Failed) => ({ result, response: {}, note: { reason } });
 
@@ -78,6 +132,7 @@ export class Api {
       ['somp/somp_hub', { run: (p, me) => this.#hub(me) }],
       ['somp/browse_sessions', { run: (p, me) => this.#browse(p, me) }],
       ['somp/get_settings_info', { run: () => success({ settings: SETTINGS_INFO }) }],
+      ['somp/get_emote_info', { run: () => success(EMOTE_INFO) }],
       ['somp/create_session', { run: (p, me) => this.#createSession(p, me) }],
       ['somp/join_by_session', { run: (p) => this.#joinBySession(p) }],
       ['somp/quick_join', { run: (p, me) => this.#quickJoin(p, me) }],
@@ -102,7 +157,37 @@ export class Api {
     return this.http.close();
   }
 
-  async #handle({ method, path, body }) {
+  // A player who joins through Steam brings their own name and password (client/join-steam.ps1). steam_host lets
+  // in only Steam friends of whoever hosts, so the account is made here, as a friend of the host's.
+  async #join(body) {
+    let wanted = null;
+    try {
+      wanted = JSON.parse(body.toString('utf8'));
+    } catch { /* said below */ }
+    const { online_id: name, password } = wanted ?? {};
+    if (typeof name !== 'string' || typeof password !== 'string' || password.length < 16 || password.length > 100) {
+      return { status: 400, json: {} };
+    }
+    if (this.db.account(name)) {
+      const known = await this.db.checkPassword(name, password);
+      return { json: { result: known ? 'ok' : 'taken' }, note: { online_id: name } };
+    }
+    const { account, error } = await this.db.createAccount(name, password);
+    if (error) {
+      return { json: { result: error }, note: { reason: error } };
+    }
+    const host = existsSync(HOST) && this.db.account(readFileSync(HOST, 'utf8').trim());
+    if (host) {
+      this.db.addFriend(host.id, account.id);
+      this.db.addFriend(account.id, host.id);
+    }
+    return { json: { result: 'ok' }, note: { online_id: name, made: true } };
+  }
+
+  async #handle({ method, path, body, fromSteam }) {
+    if (method === 'POST' && path === '/rb4pc/join' && fromSteam) {
+      return this.#join(body);
+    }
     const match = /^\/1\/([a-z0-9]{1,8})\/(.+?)\/?$/.exec(path);
     if (!match || method !== 'POST') {
       return { status: 404, json: {} };

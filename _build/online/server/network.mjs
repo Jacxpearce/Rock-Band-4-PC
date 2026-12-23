@@ -17,6 +17,8 @@ export function findVpn(interfaces = networkInterfaces()) {
 
 // Whether a connection comes from this PC. One to the VPN address comes from that same address, not
 // from 127.0.0.1, and no other PC can have it.
+export const isSteamFriend = ({ remoteAddress }) => STEAM_FRIENDS.test(remoteAddress ?? '');
+
 export function isThisPc({ remoteAddress, localAddress }) {
   if (STEAM_FRIENDS.test(remoteAddress ?? '')) {
     return false;

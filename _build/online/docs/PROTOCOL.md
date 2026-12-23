@@ -54,6 +54,7 @@ A failed sign-in is tried four times in a row, then again when the player does s
 | `somp/invite_players`, `somp/cancel_invites` | `players`: a list of `platform_uid` | Not looked at beyond success. After an invitation the game also sends one through PSN |
 | `somp/get_invite_status` | | **A list**, not an object: a listed session (below) for each invited player, of which `invitee_username` and `has_accepted` matter (40d3c730) |
 | `somp/get_settings_info` | | `settings: [{setting_name, title, description, has_threshold, values: [{title, description, long_title, value, threshold}]}]` |
+| `somp/get_emote_info` | | `categories` and `messages`, both `[{id, parent_id, text, long_text, action_id}]`. A category's `parent_id` is -1, a message's is its category. The game shows `text` as it is |
 
 `platform_session_guid` is the ID of a PSN session, which the game creates first: always
 `"sessionPrivacy": "private"` and `owner-migration`, for a public lobby too (40372240), and it has never been seen to
@@ -90,12 +91,12 @@ Settings and their values, from the game's own name tables:
 | `setlist_order` | RoundRobin, InOrder, Shuffle |
 | `setlist_length` | Short, Long, Epic |
 | `gameplay_mods` | NoFail, BrutalMode, SuperMode |
-| `objective`, `song_picks` | Numbers, not traced |
+| `objective`, `song_picks` | Numbers, not traced. The menu has a row for every setting here, also the first of `gameplay_mods`, and shows it without a text if `get_settings_info` does not name it |
 | `min_skill`, `min_shared_dlc` | A `value` from `get_settings_info`. When the player picks a listed session, the game looks both up there (40d734b0, 40d323b0) and **does nothing, silently, if one is missing**. Then it compares the value's `threshold` with the player's skill and `current_shared_dlc` (40d3cf80), and joins the PSN session (`POST /v1/sessions/<id>/members?index=`), then `join_by_session`. From the list, unlike quick join, it first checks that the player is online and has PS Plus (40370e30, 40375870): two `sceNpPollAsync` lines in the emulator's log mean that the join began |
 
 ### Endpoints seen, replies not traced
 
-- `somp/`: check_name_for_profanity, get_emote_info, player_kicked, session_ended
+- `somp/`: check_name_for_profanity, player_kicked, session_ended
 - `leaderboards/`: scores/submit, scores/campaign/submit, player/update, player/update_songs,
   song/player, song/friends, rb4/player, rb4/friends, player, friends, rb4/campaign,
   rb4/campaign/friends, player/featured_icon/get, player/featured_icon/set
@@ -189,7 +190,7 @@ A second player may ready up before the first: nothing in the game waits for the
 | Name, account ID as text, online name, featured icon | str x 4 |
 | Unlocks (names; not traced further) | set of str |
 | IDs of the disc's and Rivals' songs this player has (40f31930). The add-on songs come with `ReadyUp` | set of c32 |
-| Session options (40a84260): privacy, setlist type, order, length; 8 flags, the first is no-fail; objective, song preference, two not traced | c32 x 4, bool x 8, c32 x 4 |
+| Session options (40a84260): privacy, setlist type, order, length; 8 flags, the first is no-fail; objective, song picks, skill, shared songs | c32 x 4, bool x 8, c32 x 4 |
 
 `JoinGreenRoom_Response`, server to client (handled at 4098da10):
 
@@ -330,6 +331,17 @@ size unpacked, c64 bytes in this piece (8192 at most), then those bytes.
 
 The venue is a name from `config/rb_venues.dta`. The server picks one of the seven that need no expansion.
 
+**The c64** of `StartSong`, `SongWin`, `SongLose`, `PrepareToRestart` and the answers to `ContinueToNextSong` and
+`SkipToNextSong` is how many songs of the setlist are finished (40d323a0 keeps it). "Song 2 of 3" is made from it.
+
+**Another difficulty during a song.** The game sends `ChangeDifficultyInGame`, and `DifficultySelectSetDifficulty` as
+before a song. In a session it also takes the player out of the song, notes and score (40a5f1b0, when the song's +0x54
+is set), and waited for the server to bring them back. The emulator leaves that out, so it goes as it does offline.
+
+**The messages of the pause menu.** `UserEmoteRequest`: GUID, str online name, str name, c32 slot, c32 number of the
+message. `UserEmoteResponse` to the sender: GUID, bool sent, c32 reason (1 too many, 3 none).
+`UserEmoteNotification` to the others (40bf2670): str name, str online name, c32 slot, c32 number.
+
 Messages of our own, during the song. All begin with the c32 number of the song (`RB4PC_PlayerState` with its
 version first, 1).
 
@@ -340,7 +352,7 @@ version first, 1).
 | `RB4PC_Phrase` | c32 phrase, bool hit | `CommonPhraseHitLastGem` or `CommonPhraseFail` for the others: c32 phrase, c32 the receiver's own number of those notes |
 | `RB4PC_BigEnding` | bool hit | `BreFinish` for the others: c32 track, bool |
 
-The emulator replaces nine functions for playing, only while online play is switched on, and each does what the game
+The emulator replaces ten functions for playing, only while online play is switched on, and each does what the game
 does when there is no session (`src/rb4/replacements/online_song.cpp`):
 
 | | |

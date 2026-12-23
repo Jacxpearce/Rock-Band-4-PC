@@ -124,7 +124,8 @@ The user chose App ID 480 (Spacewar, the example in Valve's SDK) for this on 202
 - The game, the emulator and the server know nothing of it, and nothing of it is needed for the VPN way.
 - `steam_host` lets in the host's Steam friends only, and only to the server's own ports. It announces
   itself with rich presence, which is how `steam_join` finds it: nobody types an address.
-- Friends reach the server from 127.0.0.4, so it can tell them from its own PC.
+- Friends reach the server from 127.0.0.4, so it can tell them from its own PC. Only from there it makes an account
+  for a name it does not know (`POST /rb4pc/join`, `client/join-steam.ps1`): nobody has to be invited.
 - They are programs of their own, not part of the GPL-licensed emulator, and load Valve's
   `steam_api64.dll` when they start. The file is not in this repository. The host gets it from Valve,
   after reading and accepting Valve's agreement themselves (`steam/valve.mjs`).

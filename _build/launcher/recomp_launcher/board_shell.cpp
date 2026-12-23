@@ -89,12 +89,12 @@ void App::OnlineBoard(const ImRect& window) {
     std::vector<Action> actions;
   };
   const Row rows[] = {
-      {Icon::kUpload, "Join a friend", "Opens the invitation your friend sent you, then starts the game.",
-       {{"Join a friend", L"join-friend.cmd"}}},
+      {Icon::kUpload, "Join a friend", "Through Steam: they host, you join. Over a VPN: open the invitation they sent you.",
+       {{"Through Steam", L"join-steam.cmd"}, {"Open an invitation", L"join-friend.cmd"}}},
       {Icon::kGlobe, "Host a game", "Starts the server on this PC, then the game. Needs Node.js 24.",
        {{"Through Steam", L"host-online-steam.cmd"}, {"Over a VPN", L"host-online.cmd"}}},
-      {Icon::kPlus, "Invite a friend", "Makes a file for one friend, with the account they play with. Send it to no one else.",
-       {{"For Steam", L"invite-friend-steam.cmd"}, {"For a VPN", L"invite-friend.cmd"}}},
+      {Icon::kPlus, "Invite a friend", "Not needed through Steam. For a VPN: a file for one friend. Send it to no one else.",
+       {{"For a VPN", L"invite-friend.cmd"}, {"For Steam", L"invite-friend-steam.cmd"}}},
   };
   const std::filesystem::path scripts = exe_dir_ / L"online";
   std::error_code ec;
@@ -105,8 +105,8 @@ void App::OnlineBoard(const ImRect& window) {
   DrawLabel(kTitle, ImVec2(left, y), col::kText, t_.nav_online, Px(44.0f * 1.1f));
   y += Px(44.0f * 1.1f + 8.0f);
   y += DrawParagraph(kIntro, ImVec2(left, y), right - left, 1.4f, ink::kWarmQuiet,
-                     "Play with friends. This is a test: meeting in the green room works, playing a whole song together "
-                     "is new. Everyone needs the same version of Rock Band 4 PC.");
+                     "Play with friends. Through Steam there is nothing to send: one of you hosts, and your Steam friends "
+                     "join. Everyone needs the same version of Rock Band 4 PC.");
   y += Px(24.0f);
   std::vector<std::array<ImGuiID, 2>> nav;
   for (const Row& row : rows) {
@@ -126,6 +126,7 @@ void App::OnlineBoard(const ImRect& window) {
     for (const Action& action : row.actions) x -= Px(12.0f) + PillWidth(spec, action.label);
     const float text_right = x - Px(24.0f);
     std::array<ImGuiID, 2> ids{};
+    ImGui::PushID(row.name);  // two rows have a "Through Steam"
     for (const Action& action : row.actions) {
       const bool pressed =
           PillButton(action.label, ImVec2(x, cy - Px(24.0f)), spec, action.label, enabled).pressed;
@@ -139,6 +140,7 @@ void App::OnlineBoard(const ImRect& window) {
         OpenFolder(scripts / action.script);  // the shell's "open": a script runs
       }
     }
+    ImGui::PopID();
     nav.push_back(ids);
     const float tx = tile.Max.x + Px(20.0f);
     LabelMid(kName, tx, cy - Px(15.0f), col::kText, row.name);

@@ -298,15 +298,15 @@ bool Fields(F& f, Is<StartSongLoad> auto& m) {
 }
 template <class F>
 bool Fields(F& f, Is<PrepareToRestart> auto& m) {
-    return All(f, m.from_results, m.unknown10, m.song);
+    return All(f, m.from_results, m.songs_finished, m.song);
 }
 template <class F>
 bool Fields(F& f, Is<NextSongResponse> auto& m) {
-    return All(f, m.user, m.done, m.unknown20, m.song);
+    return All(f, m.user, m.done, m.songs_finished, m.song);
 }
 template <class F>
-bool Fields(F& f, Is<SongNumber> auto& m) {
-    return f(m.number);
+bool Fields(F& f, Is<SongsFinished> auto& m) {
+    return f(m.songs_finished);
 }
 template <class F>
 bool Fields(F& f, Is<SongFileChunk> auto& m) {
@@ -346,7 +346,7 @@ bool Fields(F& f, Is<SongWinPlayer> auto& m) {
 }
 template <class F>
 bool Fields(F& f, Is<SongWin> auto& m) {
-    return All(f, m.players, m.number);
+    return All(f, m.players, m.songs_finished);
 }
 template <class F>
 bool Fields(F& f, Is<ResultsSwitch> auto& m) {
@@ -355,6 +355,18 @@ bool Fields(F& f, Is<ResultsSwitch> auto& m) {
 template <class F>
 bool Fields(F& f, Is<ResultsChoice> auto& m) {
     return All(f, m.user, m.number);
+}
+template <class F>
+bool Fields(F& f, Is<UserEmoteRequest> auto& m) {
+    return All(f, m.user, m.online_name, m.name, m.slot, m.emote);
+}
+template <class F>
+bool Fields(F& f, Is<UserEmoteResponse> auto& m) {
+    return All(f, m.user, m.sent, m.reason);
+}
+template <class F>
+bool Fields(F& f, Is<UserEmoteNotification> auto& m) {
+    return All(f, m.name, m.online_name, m.slot, m.emote);
 }
 template <class F>
 bool Fields(F& f, Is<PlayerReport> auto& m) {
@@ -463,7 +475,7 @@ SOMP_MESSAGE(OvershellStateUpdate)
 SOMP_MESSAGE(StartSongLoad)
 SOMP_MESSAGE(PrepareToRestart)
 SOMP_MESSAGE(NextSongResponse)
-SOMP_MESSAGE(SongNumber)
+SOMP_MESSAGE(SongsFinished)
 SOMP_MESSAGE(SongFileChunk)
 SOMP_MESSAGE(NoFields)
 SOMP_MESSAGE(GameFinished)
@@ -475,6 +487,9 @@ SOMP_MESSAGE(UploadLocalStats)
 SOMP_MESSAGE(SongWin)
 SOMP_MESSAGE(ResultsSwitch)
 SOMP_MESSAGE(ResultsChoice)
+SOMP_MESSAGE(UserEmoteRequest)
+SOMP_MESSAGE(UserEmoteResponse)
+SOMP_MESSAGE(UserEmoteNotification)
 SOMP_MESSAGE(PlayerReport)
 SOMP_MESSAGE(SaveReport)
 SOMP_MESSAGE(PhraseReport)

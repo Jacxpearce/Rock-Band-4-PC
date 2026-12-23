@@ -59,7 +59,7 @@ enum class ToggleGroup {
   // GXNova: what applies to every imported venue (the module's DLC > Import, a game's venues).
   kImportedVenues, kModsTiming,
   kDeveloper,  // launcher next: Settings > Developer (a PlayStation 4 game's; page_settings_board.cpp)
-  kRenderer, kQuality  // a PlayStation 4 game's Settings > Graphics: what draws it, and its picture's quality
+  kQuality  // a PlayStation 4 game's Settings > Graphics: its picture's quality
 };
 
 // When a switch under Upscaling is shown (it is ignored otherwise; its value is kept): always, while something enlarges
