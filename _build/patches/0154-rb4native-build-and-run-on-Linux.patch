@@ -1,7 +1,7 @@
-From a74ada4fd023f5be1cab9375936645c0af1ceb45 Mon Sep 17 00:00:00 2001
+From 1bf840f15a34eaebfcdcd0176d64390000727a6c Mon Sep 17 00:00:00 2001
 From: RB4Recomp <rb4@local>
 Date: Tue, 22 Dec 2026 21:00:34 +0000
-Subject: [PATCH 151/153] rb4native: build and run on Linux
+Subject: [PATCH 154/156] rb4native: build and run on Linux
 
 The runtime's system calls go through platform.h (threads' ids and names, the executable's folder, pages, clocks, the player's error message) or have a Linux branch: POSIX threads (scePthreadExit returns to the thread's start by longjmp), semaphores, files (FreeBSD's errno numbers), the crash log through shadPS4's signal dispatch, and Discord's Unix socket. Windows keeps its own code.
 ---
@@ -25,10 +25,10 @@ The runtime's system calls go through platform.h (threads' ids and names, the ex
  create mode 100644 src/rb4native/host/platform.h
 
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index 93542374..4af4bb80 100644
+index 17ed6ce0..27608b86 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
-@@ -1443,6 +1443,8 @@ set(RB4NATIVE_SOURCES
+@@ -1221,6 +1221,8 @@ set(RB4NATIVE_SOURCES
      src/rb4native/host/mounts.h
      src/rb4native/host/options.cpp
      src/rb4native/host/options.h
@@ -1918,7 +1918,7 @@ index 03607b05..0e00f363 100644
  
  ImFont* Or(ImFont* font) {
 diff --git a/src/rb4native/host/runtime.cpp b/src/rb4native/host/runtime.cpp
-index 0c7a8b34..90a8a77b 100644
+index c4463794..ac8886f2 100644
 --- a/src/rb4native/host/runtime.cpp
 +++ b/src/rb4native/host/runtime.cpp
 @@ -13,7 +13,14 @@
@@ -1936,7 +1936,7 @@ index 0c7a8b34..90a8a77b 100644
  
  #include "core/emulator_settings.h"
  #include "core/libraries/kernel/memory.h"
-@@ -30,6 +37,7 @@
+@@ -29,6 +36,7 @@
  #include "rb4native/host/imports.h"
  #include "rb4native/host/log.h"
  #include "rb4native/host/options.h"
@@ -1944,7 +1944,7 @@ index 0c7a8b34..90a8a77b 100644
  #include "rb4native/host/sockets.h"
  #include "rb4native/loader/linker.h"
  
-@@ -127,6 +135,7 @@ const std::set<std::string> kShadKernel = {
+@@ -126,6 +134,7 @@ const std::set<std::string> kShadKernel = {
      "rVjRvHJ0X6c", // sceKernelVirtualQuery
  };
  
@@ -1952,7 +1952,7 @@ index 0c7a8b34..90a8a77b 100644
  std::string Where(u64 address) {
      char text[256];
      HMODULE self = GetModuleHandleW(nullptr);
-@@ -197,6 +206,68 @@ LONG CALLBACK OnException(EXCEPTION_POINTERS* info) {
+@@ -196,6 +205,68 @@ LONG CALLBACK OnException(EXCEPTION_POINTERS* info) {
      LogRecentCalls(GetCurrentThreadId(), 16);
      return EXCEPTION_CONTINUE_SEARCH;
  }
@@ -2021,7 +2021,7 @@ index 0c7a8b34..90a8a77b 100644
  
  struct EntryParams {
      s32 argc;
-@@ -391,7 +462,7 @@ void PatchBot() {
+@@ -390,7 +461,7 @@ void PatchBot() {
      stub[48] = 0x48, stub[49] = 0xB8;
      std::memcpy(stub + 50, &bot_hit, 8);
      stub[58] = 0xFF, stub[59] = 0xE0;
@@ -2030,7 +2030,7 @@ index 0c7a8b34..90a8a77b 100644
      const s32 rel = s32(s64(reinterpret_cast<u64>(stub)) - s64(reinterpret_cast<u64>(ctor) + 5));
      ctor[0] = 0xE8;  // call stub, then 3 nops
      std::memcpy(ctor + 1, &rel, 4);
-@@ -450,7 +521,7 @@ void PatchStarSound() {
+@@ -449,7 +520,7 @@ void PatchStarSound() {
      stub[0] = 0x48, stub[1] = 0xB8;
      std::memcpy(stub + 2, &host, 8);
      stub[10] = 0xFF, stub[11] = 0xE0;
@@ -2039,7 +2039,7 @@ index 0c7a8b34..90a8a77b 100644
      for (const u64 at : kCalls) {
          const s32 to = s32(s64(reinterpret_cast<u64>(stub)) - s64(g_image.base + at + 5));
          std::memcpy(reinterpret_cast<void*>(g_image.base + at + 1), &to, 4);
-@@ -477,10 +548,10 @@ void PatchIntro() {
+@@ -523,10 +594,10 @@ void PatchDrumNavigation() {
  
  SYSV void GameExit() {
      Log("the game called its exit function");
@@ -2052,7 +2052,7 @@ index 0c7a8b34..90a8a77b 100644
      for (LoadedModule& m : Modules()) {
          if (m.is_executable || m.started) continue;
          if (m.name != "libc" && m.name != "libSceFios2") continue;
-@@ -504,7 +575,6 @@ DWORD WINAPI GameThread(void*) {
+@@ -550,7 +621,6 @@ DWORD WINAPI GameThread(void*) {
          reinterpret_cast<Entry>(m.entry)(&params, &GameExit);
          Log("the game's entry point returned");
      }
@@ -2060,7 +2060,7 @@ index 0c7a8b34..90a8a77b 100644
  }
  
  // Where the game's modules are: RB4NATIVE_CODE, else the game folder itself (an eboot.bin
-@@ -522,15 +592,11 @@ fs::path CodeFolder(const fs::path& game_folder, const fs::path& exe_folder) {
+@@ -568,15 +638,11 @@ fs::path CodeFolder(const fs::path& game_folder, const fs::path& exe_folder) {
  }
  
  fs::path EbootFile(const fs::path& game_folder) {
@@ -2078,7 +2078,7 @@ index 0c7a8b34..90a8a77b 100644
      const fs::path code = CodeFolder(game_folder, exe_folder);
      Log("game files (/app0): %s", game_folder.string().c_str());
      Log("game code: %s", code.string().c_str());
-@@ -544,13 +610,10 @@ void PrepareImage(const fs::path& game_folder) {
+@@ -590,13 +656,10 @@ void PrepareImage(const fs::path& game_folder) {
          auto m = ReadModule((code / relative).string(), error);
          if (!m) {
              Log("%s", error.c_str());
@@ -2096,7 +2096,7 @@ index 0c7a8b34..90a8a77b 100644
          }
          read.push_back(std::move(*m));
      }
-@@ -559,12 +622,17 @@ void PrepareImage(const fs::path& game_folder) {
+@@ -605,12 +668,17 @@ void PrepareImage(const fs::path& game_folder) {
          "game's libc)",
          g_image.modules.size(), (unsigned long long)g_image.base, (unsigned long long)g_image.end,
          g_image.relocations_applied, g_image.imports.size(), g_image.bound_to_libc);
@@ -2117,7 +2117,7 @@ index 0c7a8b34..90a8a77b 100644
      }
      std::memcpy(memory, g_image.memory.data(), g_image.memory.size());
      GrowGpuHeap();
-@@ -595,7 +663,7 @@ void InstallOnlineReplacements() {
+@@ -648,7 +716,7 @@ void InstallOnlineReplacements() {
              return;
          }
          const size_t installed = Rb4::Hooks::InstallOnline(p.base, p.module.path, {stubs, kStubsSize});
@@ -2126,7 +2126,7 @@ index 0c7a8b34..90a8a77b 100644
          Log("replacements for online play: %zu", installed);
      }
  }
-@@ -604,9 +672,14 @@ void RunGame(Core::Loader::SymbolsResolver& hle, const std::vector<std::string>&
+@@ -657,9 +725,14 @@ void RunGame(Core::Loader::SymbolsResolver& hle, const std::vector<std::string>&
      g_args = args;
      if (!g_prepared) {
          Log("the game's code was not prepared");
@@ -2142,7 +2142,7 @@ index 0c7a8b34..90a8a77b 100644
  
      // shadPS4's memory manager learns about the game's code (as for RB4Game.dll), then its
      // flexible memory size from the game's process parameters (as its linker does).
-@@ -718,28 +791,24 @@ void RunGame(Core::Loader::SymbolsResolver& hle, const std::vector<std::string>&
+@@ -771,27 +844,23 @@ void RunGame(Core::Loader::SymbolsResolver& hle, const std::vector<std::string>&
          for (const Segment& s : p.module.segments) {
              if (s.type != 1) continue;  // RELRO stays writable
              const bool x = s.flags & 1, w = s.flags & 2;
@@ -2166,7 +2166,6 @@ index 0c7a8b34..90a8a77b 100644
 +    platform::FlushCode(reinterpret_cast<void*>(g_image.base), g_image.end - g_image.base);
      g_image.memory.clear();
      g_image.memory.shrink_to_fit();
-     Rb4::BackendTrace::Install(g_image.base);
      Rb4::Renderer::Install(g_image.base);
  
 -    HANDLE thread = CreateThread(nullptr, 16 << 20, GameThread, nullptr,
@@ -2177,7 +2176,7 @@ index 0c7a8b34..90a8a77b 100644
  }
  
  } // namespace
-@@ -754,11 +823,13 @@ u64 GameImageBase() {
+@@ -806,11 +875,13 @@ u64 GameImageBase() {
  namespace Rb4Native {
  
  void InstallHooks() {

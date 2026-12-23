@@ -1,7 +1,7 @@
-From 683a17db595772f351e9d9be9dca5f017ab0b3f3 Mon Sep 17 00:00:00 2001
+From 27ea32c53632c720db610c72ce9d1109229a194c Mon Sep 17 00:00:00 2001
 From: RB4Recomp <rb4@local>
 Date: Tue, 22 Dec 2026 22:14:23 +0000
-Subject: [PATCH 153/153] rb4: the native renderer's patches of the game's code
+Subject: [PATCH 156/156] rb4: the native renderer's patches of the game's code
  on Linux
 
 The game's code is read and execute on Linux too (runtime.cpp): its backend functions and the
@@ -11,7 +11,7 @@ quality patches make it writable around the writes, as VirtualProtect does on Wi
  1 file changed, 21 insertions(+)
 
 diff --git a/src/rb4/renderer/backend.cpp b/src/rb4/renderer/backend.cpp
-index 5c519b10..7a851d9e 100644
+index bcd15275..4119ccbf 100644
 --- a/src/rb4/renderer/backend.cpp
 +++ b/src/rb4/renderer/backend.cpp
 @@ -26,6 +26,7 @@
@@ -22,7 +22,7 @@ index 5c519b10..7a851d9e 100644
  #endif
  #ifndef RB4_RENDERER_TEST
  #include "core/memory.h"
-@@ -794,6 +795,18 @@ void SetQuality() {
+@@ -793,6 +794,18 @@ void SetQuality() {
      }
  }
  
@@ -41,7 +41,7 @@ index 5c519b10..7a851d9e 100644
  // Those that are not: code in the game that returns at once, before it runs.
  void PatchQuality() {
      const auto patch = [](u64 address, std::initializer_list<u8> bytes) {
-@@ -801,11 +814,15 @@ void PatchQuality() {
+@@ -800,11 +813,15 @@ void PatchQuality() {
  #ifdef _WIN32
          DWORD protection = 0;
          VirtualProtect(at, bytes.size(), PAGE_EXECUTE_READWRITE, &protection);
@@ -57,7 +57,7 @@ index 5c519b10..7a851d9e 100644
  #endif
      };
      const auto& picture = LauncherPicture();
-@@ -1111,6 +1128,8 @@ void Install(uintptr_t eboot_base) {
+@@ -1100,6 +1117,8 @@ void Install(uintptr_t eboot_base) {
      DWORD protection = 0;
      VirtualProtect(reinterpret_cast<void*>(eboot_base + kFirst), kLast - kFirst,
                     PAGE_EXECUTE_READWRITE, &protection);
@@ -66,7 +66,7 @@ index 5c519b10..7a851d9e 100644
  #endif
      std::unordered_set<u64> seen;
      size_t installed = 0;
-@@ -1147,6 +1166,8 @@ void Install(uintptr_t eboot_base) {
+@@ -1136,6 +1155,8 @@ void Install(uintptr_t eboot_base) {
                     &protection);
      FlushInstructionCache(GetCurrentProcess(), reinterpret_cast<void*>(eboot_base + kFirst),
                            kLast - kFirst);
