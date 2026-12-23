@@ -36,16 +36,16 @@ Left, in order:
 
 ## Native renderer (the default since 0.9.101)
 
-Settings > Graphics > Renderer: Native. The game draws with our own Vulkan renderer: no PS4 GPU commands, no translated shaders, no shadPS4 rasterizer (`NativeRenderer/PLAN.md`, `NativeRenderer/notes/render_backend.md`). Every material and every engine program the game uses has a version of ours.
+The game draws with our own Vulkan renderer: no PS4 GPU commands, no translated shaders, no shadPS4 rasterizer (`NativeRenderer/PLAN.md`, `NativeRenderer/notes/render_backend.md`). Every material and every engine program the game uses has a version of ours.
 
 Left, in order:
 
-1. An AMD card (Steam Deck), once with Native and once with Emulated.
-2. A release or two with Emulated as the way back.
-3. Take the emulated renderer and the shader translator out of the build.
-4. Replace shadPS4's system libraries one by one: pad, audio, save data, trophies, video out, then the kernel parts.
+1. An AMD card (Steam Deck) through a whole song.
+2. Replace shadPS4's system libraries one by one: pad, audio, save data, trophies, video out, then the kernel parts.
 
-Graphics settings still to add, for the native renderer only:
+The emulated renderer and the shader translator are out of the build since 0.9.115 (patch 0149).
+
+Graphics settings still to add:
 
 - **DLSS and FSR 3** (upscaling, perhaps frame generation). Both need how far each pixel moved since the last frame, and a small shift of the camera each frame.
 - **Ray tracing** (shadows, reflections). Needs the scene's meshes in acceleration structures, skinned characters rebuilt each frame.

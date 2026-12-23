@@ -126,6 +126,7 @@ void App::OnlineBoard(const ImRect& window) {
     for (const Action& action : row.actions) x -= Px(12.0f) + PillWidth(spec, action.label);
     const float text_right = x - Px(24.0f);
     std::array<ImGuiID, 2> ids{};
+    ImGui::PushID(row.name);  // two rows have a "Through Steam"
     for (const Action& action : row.actions) {
       const bool pressed =
           PillButton(action.label, ImVec2(x, cy - Px(24.0f)), spec, action.label, enabled).pressed;
@@ -139,6 +140,7 @@ void App::OnlineBoard(const ImRect& window) {
         OpenFolder(scripts / action.script);  // the shell's "open": a script runs
       }
     }
+    ImGui::PopID();
     nav.push_back(ids);
     const float tx = tile.Max.x + Px(20.0f);
     LabelMid(kName, tx, cy - Px(15.0f), col::kText, row.name);

@@ -12,7 +12,7 @@
   <a href="https://discord.gg/GzQ2yq6QhM"><img src="https://img.shields.io/badge/Discord-Join%20the%20server-5865F2?logo=discord&logoColor=white" alt="Discord: join the server" title="Join the Discord server"></a>
 </p>
 
-**Latest version: 0.9.112**
+**Latest version: 0.9.114**
 
 > [!IMPORTANT]
 > **The game is not included.** This project and its releases contain no game code, data, art or keys. You need your
@@ -97,7 +97,7 @@ game, add-ons, saves and settings. Turn on beta versions there to get pre-releas
 **Qol Features on PC**
 
 - **Graphics settings:** (Settings → Graphics) shadows, ambient occlusion, fog and light beams, bloom, depth of field, anti-aliasing,
-  texture sharpness and HDR. RB4.exe's own renderer draws the game; the PS4's emulated graphics are still included as a fallback option.
+  texture sharpness and HDR. RB4.exe's own renderer draws the game: no PS4 graphics emulation.
 - **Trophies:** unlock in game, and show on the launcher's Trophies tab.
 - **Discord status:** your profile shows *Playing Rock Band 4* with the song and artist.
 - **Your name in the game:** the launcher's profile name is player 1's.

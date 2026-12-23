@@ -10,11 +10,10 @@ Nothing in this folder is game data or game code. The tools here read the player
 |---|---|---|
 | Game code (eboot.bin, libc, Fios2, NpToolkit2, FMOD) | Built into `RB4Game.dll` at setup (runtime patch 0019). Windows maps it at fixed addresses, and the x86-64 code runs directly on the CPU. 5 functions are replaced by C++. | Yes |
 | PS4 system libraries (kernel, pad, audio, save data, trophies, NP...) | Reimplemented by the runtime (shadPS4's HLE libraries). This is the same role as ReXGlue's kernel in the 360 recomps. | Reimplemented, which is normal for a recomp |
-| GPU, Renderer: Native (the default) | The game's renderer calls our Vulkan backend directly (patch 0144). No GPU commands, no translated shaders. | **Yes** |
-| GPU, Renderer: Emulated (the way back) | The game builds PM4 command buffers with `libSceGnmDriver` and submits them. The runtime parses every packet (Liverpool), keeps the GPU's register state, and translates each GCN shader to SPIR-V when first seen. | **No** |
+| GPU | The game's renderer calls our Vulkan backend directly (patch 0144). No GPU commands, no translated shaders. | **Yes** |
 | Video out / flip | `sceVideoOut*` reimplemented and presented with Vulkan | Reimplemented |
 
-The black boxes, the GPU-side stalls and most visual bugs live in the Emulated row. That is what this project replaces.
+Until 0.9.114 there was a second way, Renderer: Emulated: every GPU command parsed and every PS4 shader translated by shadPS4's code. The black boxes, the GPU-side stalls and most visual bugs were there. Patch 0149 took it out of the build.
 
 ## How the game drives the GPU
 
@@ -85,12 +84,12 @@ This is the same pattern the HD remaster community uses on other consoles. It al
 
 **Phase 6: drop translation for known passes (done, the default since 0.9.101).** Unknown shaders go through translation until every shader the game, its DLC and mods use has a native one.
 
-**Phase 7: no GPU commands (done, the default since 0.9.101).** The game's own renderer (Forge's `Rnd` classes) calls ours directly, so for drawing it no longer builds PM4 command buffers and nothing parses them. Settings > Graphics > Renderer: Native; the shaders have no switch of their own since 0.9.102. Not yet run on an AMD card. See `notes/render_backend.md`.
+**Phase 7: no GPU commands (done, the default since 0.9.101).** The game's own renderer (Forge's `Rnd` classes) calls ours directly, so for drawing it no longer builds PM4 command buffers and nothing parses them. Not yet run on an AMD card. See `notes/render_backend.md`.
 
-**Phase 8: no emulator (started).** With Renderer: Native, shadPS4's rasterizer and its caches are never created. Still to do: once Native has been the default for a release or two and has run on AMD, take the translator and the PM4 parser out of the build, then replace the PS4 system libraries still taken from shadPS4 (kernel, pad, audio, save data, trophies, video out...) with our own PC versions.
+**Phase 8: no emulator (started).** The PM4 parser, the shader translator and shadPS4's rasterizer with its caches are out of the build since 0.9.115 (patch 0149). Still to do: replace the PS4 system libraries still taken from shadPS4 (kernel, pad, audio, save data, trophies, video out...) with our own PC versions.
 
 ## Rules
 
 - No game code or data in this folder, in the repository or in releases. Notes may contain hashes, sizes, formats and API names.
 - Native shaders are our own code. To write them, the PS4's compiled shaders may be read, instruction by instruction, for the math and the constants they use, as well as their inputs, outputs and dumps. Decompiler output and the game's own source are never pasted in. The game's material sources are only compiled on the player's PC, from their copy.
-- Every replacement can be turned off, and is checked against the PS4's before it is on by default: the same inputs through both programs (`_research/gcn_tools/dt.cpp`), or a dump diff.
+- Every replacement is checked against the PS4's before it is on by default: the same inputs through both programs (`_research/gcn_tools/dt.cpp`), or a dump diff.
