@@ -69,7 +69,7 @@ game, add-ons, saves and settings. Turn on beta versions there to get pre-releas
   need no setup, and any pad can be assigned by hitting it. Pads can also be menu buttons, apart from what they play.
 - **Microphone:** choose which mic vocals use, with a level meter.
 
-**Play online with friends**
+**Play online with friends, thanks to [shreddingvegeta](https://github.com/shreddingvegeta)**
 
 - **Private online play:** the launcher's **Online** tab. One player hosts and friends join from their own PC. It never
   contacts Sony or Harmonix.
@@ -157,12 +157,10 @@ from that session. They're all in `logs\` next to the game: `RB4Native.log` (the
 
 ##Thanks
 
-- [shadPS4](https://github.com/shadps4-emu/shadPS4) and the [shadPS4-rb4](https://github.com/mothership-q/shadPS4-rb4)
-  fork (GPL-2.0-or-later): the renderer and PS4 libraries
-- The [Bloodborne PC port](https://github.com/Supermedo/bloodborne_pc) (GPL-2.0-or-later): several graphics fixes
+- [Bloodborne PC port](https://github.com/Supermedo/bloodborne_pc) (GPL-2.0-or-later): several graphics fixes
 - [carlallen](https://github.com/carlallen): hid **Get More Songs** ([#8](https://github.com/Jacxpearce/Rock-Band-4-PC/pull/8)) and
   fixed the black screen ([#9](https://github.com/Jacxpearce/Rock-Band-4-PC/pull/9))
-- **shreddingvegeta:** online play (RB4PC Online), ultrawide support and the quad permute fix
+- [shreddingvegeta](https://github.com/shreddingvegeta) online play (RB4PC Online), ultrawide support and the quad permute fix
 - The players who sent builds and logs
 - [GXNova Launcher](https://github.com/ElGuslml/GXNovaLauncher)) by Gustavo Garcia (MIT)
 - [My LibForge Fork](https://github.com/Jacxpearce/LibForge) (LGPL 2.1): for song conversion
