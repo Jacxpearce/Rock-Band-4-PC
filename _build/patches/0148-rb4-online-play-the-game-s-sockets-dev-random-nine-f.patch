@@ -1,4 +1,4 @@
-From a3f3ba3b5c81cbd3f944584229483b8957b1c967 Mon Sep 17 00:00:00 2001
+From 220bc92c933251291d7acd2925bb1878b1a4f585 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Tue, 22 Dec 2026 18:29:05 -0500
 Subject: [PATCH] rb4: online play: the game's sockets, /dev/random, eleven
@@ -16,12 +16,12 @@ The sockets, /dev/random, the replacements for songs and the hidden authorizatio
  src/rb4/hooks.cpp                    |  56 ++-
  src/rb4/hooks.h                      |  25 +-
  src/rb4/launcher_mode.cpp            |   3 +-
- src/rb4/replacements/online_song.cpp | 536 +++++++++++++++++++++++++++
+ src/rb4/replacements/online_song.cpp | 570 +++++++++++++++++++++++++++
  src/rb4native/host/lib_files.cpp     |  36 +-
- src/rb4native/host/lib_network.cpp   |  87 +++++
- src/rb4native/host/runtime.cpp       |  30 +-
+ src/rb4native/host/lib_network.cpp   |  87 ++++
+ src/rb4native/host/runtime.cpp       |  94 ++++-
  src/rb4native/host/sockets.h         |  24 ++
- 12 files changed, 818 insertions(+), 16 deletions(-)
+ 12 files changed, 911 insertions(+), 21 deletions(-)
  create mode 100644 src/common/logging/credentials.h
  create mode 100644 src/rb4/replacements/online_song.cpp
  create mode 100644 src/rb4native/host/lib_network.cpp
@@ -291,10 +291,10 @@ index 9f947161..4f1f95da 100644
                  if (user.player_index == 1 && user.user_name != name) {
 diff --git a/src/rb4/replacements/online_song.cpp b/src/rb4/replacements/online_song.cpp
 new file mode 100644
-index 00000000..00ccfe11
+index 00000000..1ef3ff4f
 --- /dev/null
 +++ b/src/rb4/replacements/online_song.cpp
-@@ -0,0 +1,536 @@
+@@ -0,0 +1,570 @@
 +// SPDX-FileCopyrightText: Copyright 2026 shadPS4 Emulator Project
 +// SPDX-License-Identifier: GPL-2.0-or-later
 +
@@ -626,9 +626,20 @@ index 00000000..00ccfe11
 +        const s64 behind = s64{told >> kNotesTold} - 1 - Load<s32>(next, 0x20);
 +        hit = behind >= kNotesTold || (told >> std::max<s64>(behind, 0) & 1) != 0;
 +    }
++    Store(matcher, 0x229, false); // or each frame of the notes sets the next one from the controller
 +    Store(watcher, 0xe4, State(player) == kPlaying && !Load<bool>(player, 0x5a2)); // autoplay
 +    Store(watcher, 0xe5, false); // not in the big ending, as the game has it for others (0xA55930)
 +    Store(watcher, 0x100, hit ? 1.0f : 0.0f);
++
++    using Clock = std::chrono::steady_clock;
++    static Clock::time_point logged;
++    if (Clock::now() - logged > std::chrono::seconds{20}) {
++        logged = Clock::now();
++        const u8* results = Load<u8*>(player, 0x5e0);
++        Hooks::Log(fmt::format("online: track {} here: {} notes hit, {} missed, next {}, told up to {}",
++                               Track(player), Load<u32>(results, 0x20), Load<u32>(results, 0x24),
++                               next ? Load<s32>(next, 0x20) : -1, s64{told >> kNotesTold} - 1));
++    }
 +}
 +
 +// --- 0x1237800: what the server says of one player ---
@@ -663,12 +674,35 @@ index 00000000..00ccfe11
 +        if (Load<s32>(state, 0x184) > parts) {
 +            Store(state, 0x184, parts);
 +        }
-+    } else if (valid) {
-+        PlayNotes(player, Load<u32>(entry, 0x14));
 +    }
 +    original_apply(self, state, position, time);
++    if (valid && track != kVocals) { // after the game's own, which ends with setting the autoplay itself
++        PlayNotes(player, Load<u32>(entry, 0x14));
++    }
 +}
 +RB4_REPLACE_ONLINE(0x1237800, "OnlineSong::Apply", Apply, &original_apply);
++
++// --- 0xA5F1B0: a player changes the difficulty during a song ---
++// In a session the game takes the player out of the song, and Harmonix's server brought them back in. Here
++// it changes as it does offline: the new notes come at once, and the score stays. The same runs for the
++// other players, whose difficulty comes with the state of the band.
++
++void(PS4_SYSV_ABI* original_change_difficulty)(u8* player, u32 difficulty);
++
++void PS4_SYSV_ABI ChangeDifficulty(u8* player, u32 difficulty) {
++    constexpr size_t kLeavesSong = 0x54; // inferred: only a session sets it (0xA39110)
++    u8* song = Global(kSong);
++    if (!Client(song) || !Load<bool>(song, kLeavesSong)) {
++        original_change_difficulty(player, difficulty);
++        return;
++    }
++    Store(song, kLeavesSong, false);
++    original_change_difficulty(player, difficulty);
++    Store(song, kLeavesSong, true);
++    Hooks::Log(fmt::format("online: track {} plays on difficulty {} now", Track(player), difficulty));
++}
++RB4_REPLACE_ONLINE(0xa5f1b0, "OnlineSong::ChangeDifficulty", ChangeDifficulty,
++                   &original_change_difficulty);
 +
 +// --- 0x1237130: the player finished the song ---
 +// The game says so again when everybody has. Its own results are complete only offline (0xA48790).
@@ -1034,7 +1068,7 @@ index 00000000..cc001e6d
 +
 +#endif
 diff --git a/src/rb4native/host/runtime.cpp b/src/rb4native/host/runtime.cpp
-index 747aed3a..6a27b54d 100644
+index 747aed3a..0c7a8b34 100644
 --- a/src/rb4native/host/runtime.cpp
 +++ b/src/rb4native/host/runtime.cpp
 @@ -15,6 +15,7 @@
@@ -1076,7 +1110,82 @@ index 747aed3a..6a27b54d 100644
      RegisterDiscordPresence();
  }
  
-@@ -523,6 +528,24 @@ void PrepareImage(const fs::path& game_folder) {
+@@ -408,12 +413,65 @@ void PatchBot() {
+     Log("bot: on for %s (the game's autoplay)", g_bot_types == ~0u ? "every part" : who.c_str());
+ }
+ 
+-// The launcher's Settings > General > Star sound, off: the game mode's play_star_sfx (+0x31 of the
+-// mode, from its data at 0xA49356: "setne 0x31(%rbx)") always false, as Practice has it: the stars fill
+-// without the ding.
++// The launcher's Settings > General > Star sound, off. The screen of a song (ui/game/hud.scene) plays the
++// sound itself, when its number of whole stars goes up. The game mode's play_star_sfx is read by
++// nothing in 2.21. So the two sounds are not found when the game asks FMOD Studio for them by name
++// (System::getEvent, at the game's two calls of it), as when their bank is not loaded: no sound then.
++constexpr u64 kFmodGetEvent = 0x1243D60;
++
++SYSV s32 GetEventButStars(void* system, const char* path, void** event) {
++    const std::string_view name = path ? path : "";
++    if (name.ends_with("/star_ingame") || name.ends_with("/star_gold")) {
++        static std::atomic<bool> logged{false};
++        if (!logged.exchange(true)) Log("star sound: \"%s\" left out", path);
++        return 74;  // FMOD_ERR_EVENT_NOTFOUND
++    }
++    using GetEvent = SYSV s32 (*)(void*, const char*, void**);
++    return reinterpret_cast<GetEvent>(g_image.base + kFmodGetEvent)(system, path, event);
++}
++
+ void PatchStarSound() {
+-    if (PatchCode(0xA49356, {0x0F, 0x95, 0x43, 0x31}, {0xC6, 0x43, 0x31, 0x00}, "star sound")) {  // movb $0
+-        Log("star sound: off (the game modes' play_star_sfx)");
++    constexpr u64 kCalls[] = {0x26ED6C, 0x270C87};
++    for (const u64 at : kCalls) {
++        const auto* call = reinterpret_cast<const unsigned char*>(g_image.base + at);
++        s32 to = 0;
++        std::memcpy(&to, call + 1, 4);
++        if (call[0] != 0xE8 || at + 5 + to != kFmodGetEvent) {
++            Log("star sound: not where version 2.21 has it (%#llx); left on", (unsigned long long)at);
++            return;
++        }
++    }
++    unsigned char* stub = GameNearMemory(64, uintptr_t(g_image.base + kCalls[0]));
++    if (!stub) {
++        Log("star sound: no memory near the game's code; left on");
++        return;
++    }
++    const u64 host = reinterpret_cast<u64>(&GetEventButStars);  // "mov rax, host; jmp rax"
++    stub[0] = 0x48, stub[1] = 0xB8;
++    std::memcpy(stub + 2, &host, 8);
++    stub[10] = 0xFF, stub[11] = 0xE0;
++    FlushInstructionCache(GetCurrentProcess(), stub, 64);
++    for (const u64 at : kCalls) {
++        const s32 to = s32(s64(reinterpret_cast<u64>(stub)) - s64(g_image.base + at + 5));
++        std::memcpy(reinterpret_cast<void*>(g_image.base + at + 1), &to, 4);
++    }
++    Log("star sound: off");
++}
++
++// The launcher's Settings > Developer Settings > Skip the intro: GameStartupCom's Poll (0xDB2CD0) goes on
++// when nothing loads any more, from its state (+0x18) to the one that the startup scene asks for (+0x1C): 1
++// loads what the menus need, behind the rating, 2 is the logo's movie, 3 the title screen. Skipped: from
++// 1 it goes to 3 by itself, as soon as all of it has loaded.
++void PatchIntro() {
++    if (PatchCode(0xDB2E47,
++                  {0x8B, 0x43, 0x1C, 0x3B, 0x43, 0x18, 0x74, 0x54, 0x83, 0xF8, 0x03, 0x89, 0x43, 0x18, 0x74,
++                   0x6F, 0x83, 0xF8, 0x02, 0x0F, 0x84, 0xA0, 0x00, 0x00, 0x00, 0x83, 0xF8, 0x01, 0x75, 0x3E},
++                  {0x8B, 0x43, 0x18, 0x85, 0xC0, 0x74, 0x0C, 0x83, 0xF8, 0x03, 0x74, 0x50, 0x0C, 0x03, 0x89,
++                   0x43, 0x18, 0xEB, 0x6C, 0x8B, 0x43, 0x1C, 0x89, 0x43, 0x18, 0xFF, 0xC8, 0x75, 0x3F, 0x90},
++                  "skip the intro")) {
++        // mov eax, [rbx+0x18]; test eax, eax; jz first; cmp eax, 3; je out; or al, 3; mov [rbx+0x18], eax;
++        // jmp title; first: mov eax, [rbx+0x1c]; mov [rbx+0x18], eax; dec eax; jnz out; nop
++        Log("intro: skipped");
+     }
+ }
+ 
+@@ -520,9 +578,28 @@ void PrepareImage(const fs::path& game_folder) {
+     }
+     if (Option("rb4_bot") == "true") PatchBot();
+     if (Option("rb4_star_sound") == "false") PatchStarSound();
++    if (Option("rb4_skip_intro") == "true") PatchIntro();
      g_prepared = true;
  }
  
@@ -1101,7 +1210,7 @@ index 747aed3a..6a27b54d 100644
  void RunGame(Core::Loader::SymbolsResolver& hle, const std::vector<std::string>& args) {
      g_args = args;
      if (!g_prepared) {
-@@ -574,6 +597,7 @@ void RunGame(Core::Loader::SymbolsResolver& hle, const std::vector<std::string>&
+@@ -574,6 +651,7 @@ void RunGame(Core::Loader::SymbolsResolver& hle, const std::vector<std::string>&
                       record.virtual_address);
      }
      RegisterAllImports();
@@ -1109,7 +1218,7 @@ index 747aed3a..6a27b54d 100644
  
      size_t ours = 0, from_shad = 0, stubs = 0;
      std::map<std::pair<std::string, std::string>, u64> shad_thunks;
-@@ -620,6 +644,7 @@ void RunGame(Core::Loader::SymbolsResolver& hle, const std::vector<std::string>&
+@@ -620,6 +698,7 @@ void RunGame(Core::Loader::SymbolsResolver& hle, const std::vector<std::string>&
      Log("imports: %zu slots to the native runtime, %zu to shadPS4's libraries, %zu to stubs or "
          "the runtime's fallbacks (%zu functions stubbed)",
          ours, from_shad, stubs, StubCount());
@@ -1117,7 +1226,7 @@ index 747aed3a..6a27b54d 100644
  
      for (PlacedModule& p : g_image.modules) {
          LoadedModule m;
-@@ -677,8 +702,9 @@ namespace Rb4Native {
+@@ -677,8 +756,9 @@ namespace Rb4Native {
  void InstallHooks() {
      char exe[MAX_PATH] = {};
      GetModuleFileNameA(nullptr, exe, MAX_PATH);

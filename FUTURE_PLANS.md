@@ -29,7 +29,7 @@ A player's private replacement for Sony's sign-in and Harmonix's servers, brough
 
 Left, in order:
 
-1. Three and four players, and drums and vocals. Two guitarists have finished a song together (2026-12-22, in the author's own version).
+1. Four players, and vocals. Three have played some 15 songs together, on guitar, bass and pro drums, through Steam (0.9.111).
 2. Online on our own code: the sign-in, web requests and sockets under it are still shadPS4's (its shadNet client, connected to the host's server only).
 3. The other players' outfits, leaderboards, crews, feed.
 4. A public server needs TLS first: the sign-in sends passwords unencrypted.

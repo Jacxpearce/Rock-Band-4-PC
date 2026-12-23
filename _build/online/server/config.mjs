@@ -7,6 +7,8 @@ const root = fileURLToPath(new URL('..', import.meta.url));
 // Accounts, players' folders and the log: with the launcher's own data, which an update leaves alone.
 export const ONLINE_DATA = join(root, '..', 'userdata', 'online');
 
+export const HOST = join(ONLINE_DATA, 'host.txt'); // the online ID of whoever hosts here
+
 export const defaults = {
   // Only this PC. The sign-in protocol sends passwords unencrypted (docs/SERVICES.md), so do not
   // open it to a network without a VPN or a TLS tunnel in front. `main.mjs --address=<VPN address>`

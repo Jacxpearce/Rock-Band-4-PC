@@ -371,6 +371,26 @@ bool Room::OnMemberMessage(std::string_view name, RakNet::BitStream& data, Membe
         }
         return true;
     }
+    if (name == "UserEmoteRequest") {
+        UserEmoteRequest message;
+        if (!Read(data, message) || message.user != user || message.name.size() > kMaxTextBytes ||
+            message.online_name.size() > kMaxTextBytes) {
+            return false;
+        }
+        for (const MemberEntry& other : members) {
+            if (&other != &member) {
+                Send("UserEmoteNotification",
+                     UserEmoteNotification{.name = message.name,
+                                           .online_name = message.online_name,
+                                           .slot = message.slot,
+                                           .emote = message.emote},
+                     other.peer);
+            }
+        }
+        Send("UserEmoteResponse", UserEmoteResponse{.user = user, .sent = true}, peer_guid);
+        Emit("emote", session, PlayerField(peer_guid) + Number("emote", message.emote));
+        return true;
+    }
     return OnSongChoiceMessage(name, data, member) || OnSongMessage(name, data, member);
 }
 

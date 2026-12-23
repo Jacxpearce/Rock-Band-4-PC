@@ -436,8 +436,9 @@ void Room::OnInstrument(uint32_t part, MemberEntry& member) {
 
 void Room::OnDifficulty(uint32_t difficulty, MemberEntry& member) {
     Player* player = PlayerOf(member);
-    const bool allowed = In(Stage::DifficultySelect) && player->part != kNoPart &&
-                         difficulty < kDifficulties.size();
+    // During a song too: the game asks there as well, and has changed it already.
+    const bool allowed = (In(Stage::DifficultySelect) || In(Stage::InGame)) &&
+                         player->part != kNoPart && difficulty < kDifficulties.size();
     if (allowed) {
         player->difficulty = difficulty;
         member.difficulty_chosen = true;

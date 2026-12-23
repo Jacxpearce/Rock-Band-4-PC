@@ -258,20 +258,21 @@ struct StartSongLoad {
     std::string venue;
     uint32_t song = 0;
 };
+// `songs_finished`, here and below: of this setlist. The games show it as "Song 2 of 3".
 struct PrepareToRestart {
     bool from_results = false; // the games have counted the song as played, and take that back
-    uint64_t unknown10 = 0;    // the game keeps it for a message about weekly contributions
+    uint64_t songs_finished = 0;
     uint32_t song = 0;
 };
 // The answer to ContinueToNextSong and to SkipToNextSong.
 struct NextSongResponse {
     Guid user{};
     bool done = false;
-    uint64_t unknown20 = 0;
+    uint64_t songs_finished = 0;
     uint32_t song = 0;
 };
-struct SongNumber { // of StartSong and SongLose. The game does not use it to start at the same time
-    uint64_t number = 0;
+struct SongsFinished { // StartSong and SongLose
+    uint64_t songs_finished = 0;
 };
 
 // During a song. `time` is the song's, in seconds.
@@ -331,7 +332,7 @@ struct SongWinPlayer {
 };
 struct SongWin {
     std::vector<SongWinPlayer> players; // everyone who started it, or the games wait for the others
-    uint64_t number = 0;
+    uint64_t songs_finished = 0; // with this one
 };
 
 // On the results screen: ReadyUpOnSongResults and TauntingUpdateOnSongResults.
@@ -343,6 +344,26 @@ struct ResultsSwitch {
 struct ResultsChoice { // RestartSongFromSongResults, ContinueToNextSong and SkipToNextSong
     Guid user{};
     uint32_t number = 0;
+};
+
+// A player picked one of the messages of the pause menu. The game got them from `somp/get_emote_info`.
+struct UserEmoteRequest {
+    Guid user{};
+    std::string online_name;
+    std::string name;
+    uint32_t slot = kNoSlot;
+    uint32_t emote = 0;
+};
+struct UserEmoteResponse {
+    Guid user{};
+    bool sent = false;
+    uint32_t reason = 3; // of a refusal. 1: too many messages, 3: none
+};
+struct UserEmoteNotification { // to the others
+    std::string name;
+    std::string online_name;
+    uint32_t slot = kNoSlot;
+    uint32_t emote = 0;
 };
 
 // RB4PC's own messages. Rock Band 4 sends what a player pressed, and Harmonix' server had the songs
