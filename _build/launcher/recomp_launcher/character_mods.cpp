@@ -1696,26 +1696,111 @@ void BuildCharacter(const ArkIndex& index, const fs::path& folder, bool male, co
 
 // The main menu's dark gradient (a 1920-wide quad drawn with ui/shared/black_gradient_mask) covers only the middle
 // 16:9 of an ultrawide picture, its edge showing: the quad is folded to a point, so nothing is drawn.
+bool FoldMenuGradient(Bytes& scene) {
+  const std::string text(scene.begin(), scene.end());
+  const size_t shader = text.find("ui/shared/black_gradient_mask.sgraph");
+  if (shader == std::string::npos) return false;
+  const size_t name_at = text.find("mesh_inline_", shader);
+  if (name_at == std::string::npos) return false;
+  const std::string name = text.substr(name_at, text.find(".mesh", name_at) + 5 - name_at);
+  const size_t def = text.find(name, name_at + name.size());
+  const size_t mesh = def == std::string::npos ? std::string::npos : text.find("HXMESH", def);
+  if (mesh == std::string::npos || mesh + kMeshVertices > scene.size()) return false;
+  Reader r(scene, false);
+  const uint32_t type = r.U32At(mesh + 16), nv = r.U32At(mesh + 20);
+  constexpr size_t kStride = 80;  // vertex type 2: five vec4s, the position first
+  if (type != 2 || nv != 4 || mesh + kMeshVertices + nv * kStride > scene.size()) return false;
+  for (uint32_t i = 0; i < nv; ++i) std::memset(&scene[mesh + kMeshVertices + i * kStride], 0, 12);
+  return true;
+}
+
+// The names of the scene block whose strings start at the first "root" from `from` (their count is just before), each
+// with its number: the block's data gives names by number. Empty when there are none.
+std::unordered_map<std::string, uint32_t> BlockNames(const std::string& text, const Reader& r, size_t from) {
+  std::unordered_map<std::string, uint32_t> names;
+  size_t o = text.find(std::string("root\0", 5), from);
+  if (o == std::string::npos || o < 4) return names;
+  const uint32_t count = r.U32At(o - 4);
+  for (uint32_t i = 0; i < count; ++i) {
+    const size_t end = text.find('\0', o);
+    if (end == std::string::npos) return {};
+    names.emplace(text.substr(o, end - o), i);
+    o = end + 1;
+  }
+  return names;
+}
+
+// "Get More Songs" on the main menu (its section button_3) opens the PlayStation Store, which is not there: taken off
+// the menu. The button is disabled (the state the game gives a closed section's items, so the cursor passes over it)
+// and put far below the screen, its submenu with it, and the sections under it (4 to 6) move up into its place, both
+// where they rest and in the animation that opens and closes the sections. All of it or, should anything not be as
+// expected, nothing.
+bool HideMenuStore(Bytes& scene) {
+  constexpr float kSpacing = 64, kAway = -5000;
+  const std::string text(scene.begin(), scene.end());
+  const Reader r(scene, false);
+  const auto words = [](std::initializer_list<uint32_t> list) {
+    std::string s;
+    for (uint32_t v : list) for (int i = 0; i < 4; ++i) s.push_back(char(v >> (8 * i)));
+    return s;
+  };
+  const std::string anim_name = "menu_configurations.propanim";
+  const size_t anim = text.find("PropAnimResource" + words({uint32_t(anim_name.size())}) + anim_name);
+  if (anim == std::string::npos) return false;
+  const auto names = BlockNames(text, r, 0), anim_names = BlockNames(text, r, anim);
+  if (!names.count("main_menu_store") || !anim_names.count("Transform") || !anim_names.count("z")) return false;
+
+  std::vector<std::pair<size_t, float>> floats;  // where, and the new value
+  size_t disabled = 0;
+  for (uint32_t button = 3; button <= 6; ++button) {
+    const auto name = names.find("button_" + std::to_string(button));
+    if (name == names.end()) return false;
+    const auto moved = [&](float z) { return button == 3 ? kAway : z + kSpacing; };
+    // The object: its name, its id, then its components, the same for every section.
+    const std::string components = words({6, 5, 2, 3, 4, 0});
+    size_t at = text.find(words({name->second}));
+    while (at != std::string::npos && text.compare(std::min(at + 8, text.size()), components.size(), components) != 0)
+      at = text.find(words({name->second}), at + 1);
+    if (at == std::string::npos) return false;
+    const uint32_t id = r.U32At(at + 4);
+    // Its transform: position, rotation, scale (1, 1, 1).
+    const size_t scale = text.find(words({0x3F800000, 0x3F800000, 0x3F800000}), at);
+    if (scale == std::string::npos || scale - at > 256) return false;
+    const float z = r.F32At(scale - 16);
+    if (z != -kSpacing * float(button - 1)) return false;
+    floats.emplace_back(scale - 16, moved(z));
+    if (button == 3) {
+      // button.script's properties set on this button: button_text, then six bools, `disabled` the first.
+      const std::string props = words({7, 11, 9, 9, 9, 9, 9, 9, 0, names.at("main_menu_store"), 0, 0});
+      const size_t p = text.find(props, scale);
+      if (p == std::string::npos || p - scale > 256) return false;
+      disabled = p + 40;
+    }
+    // Its heights in the animation: seven keys (all closed, then each section open) before the track's target.
+    const size_t target = text.find(words({1, id, anim_names.at("Transform"), 1, 0, 0, anim_names.at("z")}), anim);
+    constexpr size_t kKeys = 7, kKey = 20;
+    if (target == std::string::npos || r.U32At(target - kKeys * kKey - 4) != kKeys) return false;
+    for (size_t k = 0; k < kKeys; ++k) {
+      const size_t key = target - (kKeys - k) * kKey;
+      if (r.F32At(key) != 10.0f * float(k)) return false;
+      floats.emplace_back(key + 4, moved(r.F32At(key + 4)));
+    }
+  }
+  for (const auto& [where, value] : floats) std::memcpy(&scene[where], &value, 4);
+  scene[disabled] = 1;
+  return true;
+}
+
+// The main menu's scene, fixed for a PC.
 std::vector<std::pair<std::string, Bytes>> ScreenFixes(const ArkIndex& index) {
   std::vector<std::pair<std::string, Bytes>> out;
   const std::string path = "ui/main_menu/main_menu.scene_ps4";
   if (!index.Has(path)) return out;
   Bytes scene = index.Load(path);
-  const std::string text(scene.begin(), scene.end());
-  const size_t shader = text.find("ui/shared/black_gradient_mask.sgraph");
-  if (shader == std::string::npos) return out;
-  const size_t name_at = text.find("mesh_inline_", shader);
-  if (name_at == std::string::npos) return out;
-  const std::string name = text.substr(name_at, text.find(".mesh", name_at) + 5 - name_at);
-  const size_t def = text.find(name, name_at + name.size());
-  const size_t mesh = def == std::string::npos ? std::string::npos : text.find("HXMESH", def);
-  if (mesh == std::string::npos || mesh + kMeshVertices > scene.size()) return out;
-  Reader r(scene, false);
-  const uint32_t type = r.U32At(mesh + 16), nv = r.U32At(mesh + 20);
-  constexpr size_t kStride = 80;  // vertex type 2: five vec4s, the position first
-  if (type != 2 || nv != 4 || mesh + kMeshVertices + nv * kStride > scene.size()) return out;
-  for (uint32_t i = 0; i < nv; ++i) std::memset(&scene[mesh + kMeshVertices + i * kStride], 0, 12);
-  out.emplace_back(path, std::move(scene));
+  const bool gradient = FoldMenuGradient(scene), store = HideMenuStore(scene);
+  if (!gradient) Log("main menu: the gradient was not found, left as it is");
+  if (!store) Log("main menu: Get More Songs was not found, left as it is");
+  if (gradient || store) out.emplace_back(path, std::move(scene));
   return out;
 }
 
@@ -1754,7 +1839,7 @@ void ReadState(const fs::path& folder, Character& c) {
 
 // What the built files hold beyond the characters (ScreenFixes): a new one rebuilds them once.
 constexpr const char* kStampFile = "rb4_mods.txt";
-constexpr const char* kFilesVersion = "screen fixes 1";
+constexpr const char* kFilesVersion = "screen fixes 2";
 
 Library ScanFolder(const fs::path& folder) {
   Library lib;
