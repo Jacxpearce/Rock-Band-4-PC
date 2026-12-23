@@ -1,4 +1,4 @@
-From 27ea32c53632c720db610c72ce9d1109229a194c Mon Sep 17 00:00:00 2001
+From e3369213edaa9c8cab84f39367db46d3c0ba6e4d Mon Sep 17 00:00:00 2001
 From: RB4Recomp <rb4@local>
 Date: Tue, 22 Dec 2026 22:14:23 +0000
 Subject: [PATCH 156/156] rb4: the native renderer's patches of the game's code
@@ -11,7 +11,7 @@ quality patches make it writable around the writes, as VirtualProtect does on Wi
  1 file changed, 21 insertions(+)
 
 diff --git a/src/rb4/renderer/backend.cpp b/src/rb4/renderer/backend.cpp
-index bcd15275..4119ccbf 100644
+index 90ab0be6..f62bf504 100644
 --- a/src/rb4/renderer/backend.cpp
 +++ b/src/rb4/renderer/backend.cpp
 @@ -26,6 +26,7 @@
