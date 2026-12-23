@@ -29,6 +29,7 @@ extern std::atomic<bool> g_quit; // set when the window is closed
 void PrepareProgram(); // console, sockets, timer
 void Say(const std::string& text);
 int Fail(const std::string& why); // says it, and returns main's result
+bool Hidden(); // run without a window by the launcher (RB4_ONLINE_HIDDEN)
 sockaddr_in Address(const char* ip, uint16_t port);
 SOCKET OpenSocket(int type); // does not block
 bool IsServerPort(int type, uint16_t port);

@@ -127,6 +127,19 @@ uint64_t Choose(const Steam& steam, const std::vector<uint64_t>& hosts) {
     if (hosts.size() == 1) {
         return hosts.front();
     }
+    if (Hidden()) { // no window to type in: a box for each of them
+        for (const uint64_t host : hosts) {
+            const std::string question = "More than one friend is hosting. Join " + steam.NameOf(host) + "?";
+            wchar_t text[512]{};
+            MultiByteToWideChar(CP_UTF8, 0, question.c_str(), -1, text, 511);
+            if (MessageBoxW(nullptr, text, L"Rock Band 4 online", MB_YESNO | MB_ICONQUESTION | MB_TOPMOST) == IDYES) {
+                return host;
+            }
+        }
+        Say("No friend was chosen.");
+        g_quit = true;
+        return 0;
+    }
     std::cout << "\nMore than one friend is hosting:\n";
     for (size_t i = 0; i < hosts.size(); ++i) {
         std::cout << "  " << i + 1 << "  " << steam.NameOf(hosts[i]) << "\n";
@@ -189,8 +202,8 @@ int main(int count, char** args) {
                 }
             } else if (now >= hint_at) {
                 hint_at = now + std::chrono::seconds{30};
-                Say("Nobody found yet. You and the host must be friends in Steam, both signed in to it, and the "
-                    "host's \"Steam\" window must be open.");
+                Say("Nobody found yet. You and the host must be friends in Steam, both signed in to it, and "
+                    "they must be hosting through Steam.");
             }
         }
         for (const ConnectionEvent& event : steam->Poll()) {

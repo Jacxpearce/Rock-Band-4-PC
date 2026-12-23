@@ -132,6 +132,7 @@ function(recomp_launcher_add target)
       "${dir}/app.cpp"
       "${dir}/shell.cpp"
       "${dir}/board_shell.cpp"
+      "${dir}/online_run.cpp"
       "${dir}/settings.cpp"
       "${dir}/texts.cpp"
       "${dir}/page_home.cpp"

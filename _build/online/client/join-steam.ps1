@@ -4,6 +4,8 @@ $ErrorActionPreference = 'Stop'
 $Game = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
 $Folder = Join-Path $Game 'userdata\online\friend'
 $playerFile = Join-Path $Folder 'player.json'
+$Hidden = $env:RB4_ONLINE_HIDDEN -eq '1' # run by the launcher, without a window
+if ($Hidden) { . (Join-Path $PSScriptRoot 'ask.ps1') }
 
 $dll = Join-Path $Game 'online\steam\build\steam_api64.dll'
 if (-not (Test-Path -LiteralPath $dll)) {
@@ -25,7 +27,13 @@ if (-not $player -or -not $player.steam) {
         $name = $name.Substring(0, [Math]::Min(16, $name.Length))
     }
     while ($name -notmatch '^[A-Za-z][A-Za-z0-9_-]{2,15}$') {
-        $name = (Read-Host 'Your name online (3 to 16 letters, digits, - or _, a letter first)').Trim()
+        $question = 'Your name online (3 to 16 letters, digits, - or _, a letter first)'
+        if ($Hidden) {
+            $name = Ask-Text $question
+            if (-not $name) { Write-Host 'No name was given, so nothing was started.'; exit 1 }
+        } else {
+            $name = (Read-Host $question).Trim()
+        }
     }
     $random = New-Object byte[] 18
     $source = [Security.Cryptography.RandomNumberGenerator]::Create()

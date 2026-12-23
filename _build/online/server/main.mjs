@@ -26,7 +26,7 @@ export async function startServer(overrides = {}) {
   log('main', 'started', {
     bind: config.bind, identity_port: identity.port, webapi_port: webapi.port, api_port: api.port,
   });
-  log.say(`The server is running on ${config.publicAddress}. Keep this window open until everyone has quit the game.`);
+  log.say(`The server is running on ${config.publicAddress}.${process.send ? '' : ' Keep this window open until everyone has quit the game.'}`);
   return {
     config, db, log, somp, identity, webapi, api,
     async stop() {
@@ -50,4 +50,5 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
   const stop = () => server.stop().then(() => process.exit(0));
   process.once('SIGINT', stop);
   process.once('SIGTERM', stop);
+  process.once('disconnect', stop); // started without a window by client/host.mjs, it ends with it
 }

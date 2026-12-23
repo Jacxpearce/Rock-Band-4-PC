@@ -5,12 +5,18 @@ $ErrorActionPreference = 'Stop'
 $Game = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
 $Folder = Join-Path $Game 'userdata\online\friend'
 $playerFile = Join-Path $Folder 'player.json'
+$Hidden = $env:RB4_ONLINE_HIDDEN -eq '1' # run by the launcher, without a window
+if ($Hidden) { . (Join-Path $PSScriptRoot 'ask.ps1') }
 function Stop-With($Message) { Write-Host "`n$Message" -ForegroundColor Yellow; exit 1 }
 
 if (-not $Invitation -and (Test-Path -LiteralPath $playerFile)) {
     $known = [IO.File]::ReadAllText($playerFile) | ConvertFrom-Json
-    $answer = Read-Host "Press Enter to join the same friend as last time, as $($known.online_id), or type N for another invitation"
-    $ask = $answer.Trim() -ieq 'n'
+    if ($Hidden) {
+        $ask = -not (Ask-YesNo "Join the same friend as last time, as $($known.online_id)?`n`nNo: choose another invitation.")
+    } else {
+        $answer = Read-Host "Press Enter to join the same friend as last time, as $($known.online_id), or type N for another invitation"
+        $ask = $answer.Trim() -ieq 'n'
+    }
 } else {
     $ask = -not $Invitation
 }
@@ -20,7 +26,8 @@ if ($ask) {
     $dialog.Title = 'Choose the invitation your friend sent you'
     $dialog.Filter = 'Invitations (RB4PC Online*.zip)|RB4PC Online*.zip|Zip files (*.zip)|*.zip'
     $dialog.InitialDirectory = Join-Path $env:USERPROFILE 'Downloads'
-    if ($dialog.ShowDialog() -ne 'OK') { exit 0 }
+    $owner = New-Object System.Windows.Forms.Form -Property @{ TopMost = $true }
+    if ($dialog.ShowDialog($owner) -ne 'OK') { exit 0 }
     $Invitation = $dialog.FileName
 }
 

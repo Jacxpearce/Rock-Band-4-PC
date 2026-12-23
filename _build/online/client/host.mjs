@@ -3,13 +3,15 @@
 //     node client/host.mjs [another player's name] [--host[=address] | --steam]
 // With --host the server is for friends too, on this PC's VPN address. With --steam, for Steam friends.
 // Without either, only this PC's games reach it (play-online.cmd, to try it with two games).
+// With RB4_ONLINE_HIDDEN=1 (the launcher) nothing has a window: the server and Steam's program say everything here, and
+// both end with the game.
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { connect } from 'node:net';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { fileURLToPath } from 'node:url';
-import { PLAYERS, ensurePlayer, hostId, play } from './player.mjs';
+import { PLAYERS, ensurePlayer, hostId, play, playHidden } from './player.mjs';
 import { loadConfig } from '../server/config.mjs';
 import { findVpn, firewallIsOpen, openFirewall } from '../server/network.mjs';
 import { HOW_TO_GET_IT, STEAM_FOLDER, findSteamDll } from '../steam/valve.mjs';
@@ -25,6 +27,8 @@ const name = args.find((a) => !a.startsWith('--')) ?? hostId(config);
 const host = args.find((a) => /^--host(=|$)/.test(a));
 const steam = args.includes('--steam'); // host for Steam friends instead of a VPN
 const folder = join(PLAYERS, name);
+const hidden = process.env.RB4_ONLINE_HIDDEN === '1';
+let server = null;
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 // The server greets every connection. Another program on the port would not.
@@ -56,6 +60,10 @@ function fail(message) {
 }
 
 async function confirm(question) {
+  if (hidden) {
+    return spawnSync('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', join(root, 'client', 'ask.ps1'),
+      '-Question', question], { windowsHide: true }).status === 0;
+  }
   const input = createInterface({ input: process.stdin, output: process.stdout });
   const answer = await input.question(`${question} (y/n) `);
   input.close();
@@ -73,7 +81,8 @@ async function hostAddress() {
     console.log('\nWindows Firewall keeps your friend out until it has a rule for this server. The rule opens the\n'
       + `server's own ports, on ${vpn.address} only. Windows will ask for your permission. To remove it later:\n`
       + '    netsh advfirewall firewall delete rule name="RB4PC Online"');
-    if (await confirm('Add the rule?')) {
+    if (await confirm(hidden ? 'Let your friend through Windows Firewall? This adds a rule for the server\'s own ports, on '
+      + `${vpn.address} only. Windows will ask for your permission too.` : 'Add the rule?')) {
       try {
         openFirewall(vpn.address, config);
       } catch {
@@ -112,14 +121,25 @@ const address = host ? await hostAddress() : running ?? config.bind;
 if (await serverAnswers(address)) {
   console.log('The server is already running.');
 } else {
-  console.log('Starting the server in its own window. Leave that window open.');
-  spawn('cmd.exe', ['/c', 'start', 'start-server.cmd', `--address=${address}`], { cwd: root, stdio: 'ignore' });
+  if (hidden) {
+    console.log('Starting the server.');
+    // It ends when its channel to here closes, however that happens.
+    server = spawn(process.execPath, [join(root, 'server', 'main.mjs'), `--address=${address}`],
+      { cwd: root, stdio: ['ignore', 'inherit', 'inherit', 'ipc'], windowsHide: true });
+  } else {
+    console.log('Starting the server in its own window. Leave that window open.');
+    spawn('cmd.exe', ['/c', 'start', 'start-server.cmd', `--address=${address}`], { cwd: root, stdio: 'ignore' });
+  }
   if (!await until(SERVER_SECONDS, () => serverAnswers(address))) {
-    fail('The server did not start. Its window says why.');
+    fail(hidden ? 'The server did not start. The line above says why.' : 'The server did not start. Its window says why.');
   }
 }
 
-if (steam) {
+if (steam && hidden) {
+  // It ends when its input closes, so with this program.
+  spawn(join(STEAM_FOLDER, 'steam_host.exe'), ['--until-input-closes'],
+    { cwd: STEAM_FOLDER, stdio: ['pipe', 'inherit', 'inherit'], windowsHide: true });
+} else if (steam) {
   console.log('Letting Steam friends in from another window. Leave that one open too.');
   spawn('cmd.exe', ['/c', 'start', 'RB4PC Online - Steam', 'steam_host.exe'], { cwd: STEAM_FOLDER, stdio: 'ignore' });
 }
@@ -130,6 +150,30 @@ const logged = (...parts) => readFileSync(config.log).subarray(logSize).toString
 const signedIn = () => logged('"signed_in"', `"${onlineId}"`);
 // The game's own sign-in, after the emulator's. Without it the game is offline.
 const gameSignedIn = () => logged('auth/authenticate_by_auth_code', '"result":1', `"${onlineId}"`);
+
+// Says whether the game signed in, waits for it to end, and ends the server with it.
+async function hostHidden() {
+  let over = false;
+  const game = playHidden(folder, address).then((code) => {
+    over = true;
+    return code;
+  });
+  if (!await until(SIGN_IN_SECONDS, () => over || signedIn()) || !(over || await until(GAME_SIGN_IN_SECONDS, () => over || gameSignedIn()))) {
+    console.log(`${onlineId} could not sign in, so the game is offline. The reason is in ${config.log}.`);
+  } else if (!over) {
+    console.log(`${onlineId} is signed in. You can go online in the game.`);
+  }
+  const code = await game;
+  if (server?.connected) {
+    const ended = new Promise((resolve) => server.once('exit', resolve));
+    server.disconnect();
+    await Promise.race([ended, wait(5000)]);
+  }
+  process.exit(code);
+}
+if (hidden) {
+  await hostHidden();
+}
 
 try {
   play(folder, address);

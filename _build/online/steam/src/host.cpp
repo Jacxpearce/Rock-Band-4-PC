@@ -2,8 +2,10 @@
 // and nothing else on it.
 //     steam_host [--check]     --check only says whether Steam can be used
 #include <algorithm>
+#include <cstdio>
 #include <memory>
 #include <string_view>
+#include <thread>
 #include "tunnel.h"
 
 namespace {
@@ -91,6 +93,14 @@ private:
 
 int main(int count, char** args) {
     PrepareProgram();
+    // Started without a window: it ends with the program that did (client/host.mjs), which holds its input open.
+    if (count > 1 && std::string_view{args[1]} == "--until-input-closes") {
+        std::thread([] {
+            while (std::getchar() != EOF) {
+            }
+            g_quit = true;
+        }).detach();
+    }
     std::string why;
     const auto steam = Steam::Start(why);
     const bool check = count > 1 && std::string_view{args[1]} == "--check";
@@ -103,13 +113,13 @@ int main(int count, char** args) {
     }
     CreateMutexA(nullptr, FALSE, ("Local\\rb4pc_steam_host_" + std::to_string(steam->MyId())).c_str());
     if (GetLastError() == ERROR_ALREADY_EXISTS) {
-        return Fail("This PC is hosting through Steam already, in another window.");
+        return Fail("This PC is hosting through Steam already.");
     }
     if (!steam->Listen() || !steam->Announce(kPresenceKey, kTunnelVersion)) {
         return Fail("Steam did not let this PC host.");
     }
     Say("Hosting through Steam as " + steam->NameOf(steam->MyId()) +
-        ". Your Steam friends can join, and nobody else. Keep this window open.");
+        ". Your Steam friends can join, and nobody else." + (Hidden() ? "" : " Keep this window open."));
 
     std::map<uint32_t, std::unique_ptr<HostTunnel>> players;
     Poller poller;

@@ -21,7 +21,8 @@ author's own version of the game). Leaderboards, crews and the feed are not buil
 
 The tests and research tools that the documents name are in the author's own package, not here.
 
-The launcher's Online tab starts these. Accounts, players' folders and `server.log` are in `userdata\online\`.
+The launcher's Online tab starts these. It hosts and joins without a window (`RB4_ONLINE_HIDDEN=1`): what they say is on the tab and in
+`logs\online.log`, and everything ends with the game or its Stop button. Double-clicked, each has its own window. Accounts, players' folders and `server.log` are in `userdata\online\`.
 Online play uses a copy of the saves, made the first time, so nothing of the normal game changes.
 
 **Do not open the server to the internet.** The sign-in sends passwords unencrypted: use a VPN or Steam only.

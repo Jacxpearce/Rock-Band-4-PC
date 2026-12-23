@@ -3,6 +3,7 @@
 #include <timeapi.h>
 #include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 
 namespace {
@@ -43,9 +44,13 @@ void Say(const std::string& text) {
     std::fflush(stdout);
 }
 
+bool Hidden() {
+    return std::getenv("RB4_ONLINE_HIDDEN") != nullptr;
+}
+
 int Fail(const std::string& why) {
     Say(why);
-    if (_isatty(_fileno(stdin))) { // its own window, which would close with the program
+    if (!Hidden() && _isatty(_fileno(stdin))) { // its own window, which would close with the program
         std::printf("Press Enter to close this window.\n");
         std::fflush(stdout);
         std::getchar();

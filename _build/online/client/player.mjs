@@ -1,5 +1,5 @@
 // The players of this PC: their accounts and folders. What is in a folder is made by play.ps1.
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -103,5 +103,12 @@ export async function ensurePlayer(onlineId, { database, players = PLAYERS, frie
   }
 }
 
-export const play = (folder, server) => execFileSync('powershell',
-  ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', SCRIPT, '-Folder', folder, '-Server', server], { stdio: 'inherit' });
+const playArguments = (folder, server) =>
+  ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', SCRIPT, '-Folder', folder, '-Server', server];
+export const play = (folder, server) => execFileSync('powershell', playArguments(folder, server), { stdio: 'inherit' });
+// The same without a window (RB4_ONLINE_HIDDEN), where play.ps1 stays until the game ends: its exit code, then.
+export const playHidden = (folder, server) => new Promise((resolve) => {
+  const game = spawn('powershell', playArguments(folder, server), { stdio: 'inherit', windowsHide: true });
+  game.once('error', () => resolve(1));
+  game.once('exit', (code) => resolve(code ?? 1));
+});

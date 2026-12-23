@@ -15,6 +15,7 @@
 #include "game.h"
 #include "launcher_log.h"
 #include "launcher_version.h"
+#include "online_run.h"
 #include "pages.h"
 #include "ui/backdrop.h"
 #include "ui/board.h"
@@ -73,7 +74,10 @@ void App::PageBackground(const ImRect& window) {
 }
 
 void App::OnlineBoard(const ImRect& window) {
-  // Hosting, inviting and joining: a row each. Its buttons open online\'s scripts, in a window that says how it goes.
+  // Hosting, inviting and joining: a row each. Hosting and joining run online\'s scripts without a window, and what they
+  // say is shown under the rows; inviting asks for a name, in a window.
+  static OnlineRun run;
+  const bool running = run.Running();
   constexpr Type kTitle{Font::kTitle, 44, -0.02f};
   constexpr Type kIntro{Font::kUiRegular, 20};
   constexpr Type kName{Font::kUiBold, 22};
@@ -81,6 +85,7 @@ void App::OnlineBoard(const ImRect& window) {
   struct Action {
     const char* label;
     const wchar_t* script;
+    bool window = false;
   };
   struct Row {
     Icon icon;
@@ -94,7 +99,7 @@ void App::OnlineBoard(const ImRect& window) {
       {Icon::kGlobe, "Host a game", "Starts the server on this PC, then the game. Needs Node.js 24.",
        {{"Through Steam", L"host-online-steam.cmd"}, {"Over a VPN", L"host-online.cmd"}}},
       {Icon::kPlus, "Invite a friend", "Not needed through Steam. For a VPN: a file for one friend. Send it to no one else.",
-       {{"For a VPN", L"invite-friend.cmd"}, {"For Steam", L"invite-friend-steam.cmd"}}},
+       {{"For a VPN", L"invite-friend.cmd", true}, {"For Steam", L"invite-friend-steam.cmd", true}}},
   };
   const std::filesystem::path scripts = exe_dir_ / L"online";
   std::error_code ec;
@@ -129,7 +134,7 @@ void App::OnlineBoard(const ImRect& window) {
     ImGui::PushID(row.name);  // two rows have a "Through Steam"
     for (const Action& action : row.actions) {
       const bool pressed =
-          PillButton(action.label, ImVec2(x, cy - Px(24.0f)), spec, action.label, enabled).pressed;
+          PillButton(action.label, ImVec2(x, cy - Px(24.0f)), spec, action.label, enabled && (action.window || !running)).pressed;
       const ImGuiID id = ImGui::GetItemID();
       if (!ids[0]) ids[0] = id;
       ids[1] = id;
@@ -137,7 +142,11 @@ void App::OnlineBoard(const ImRect& window) {
       x += Px(12.0f) + PillWidth(spec, action.label);
       if (pressed) {
         Log("online: %ls", action.script);
-        OpenFolder(scripts / action.script);  // the shell's "open": a script runs
+        if (action.window) {
+          OpenFolder(scripts / action.script);  // the shell's "open": a script runs
+        } else {
+          run.Start(exe_dir_, action.script);
+        }
       }
     }
     ImGui::PopID();
@@ -146,6 +155,40 @@ void App::OnlineBoard(const ImRect& window) {
     LabelMid(kName, tx, cy - Px(15.0f), col::kText, row.name);
     LabelMid(kText, tx, cy + Px(16.0f), ink::kWarmQuiet, Ellipsize(kText, row.text, text_right - tx));
     y = card.Max.y + Px(16.0f);
+  }
+  // What the scripts say, the newest lines that fit, and Stop while one runs.
+  const std::vector<std::string>& lines = run.Lines();
+  if (running || !lines.empty()) {
+    constexpr float kLine = 26.0f;
+    const ImRect card(ImVec2(left, y), ImVec2(right, window.Max.y - Px(180.0f)));
+    FillRect(card, Hex(0xFFFFFF, 9), 18.0f);
+    StrokeRect(card, Hex(0xFFFFFF, 22), 18.0f);
+    float text_right = card.Max.x - Px(24.0f);
+    if (running) {
+      PillSpec spec = SoftPill(PadButton::kA);
+      spec.has_key = false;
+      spec.height = 48.0f;
+      spec.font = 18.0f;
+      spec.pad = 22.0f;
+      const char* label = run.Stopping() ? "Stopping" : "Stop";
+      const float x = card.Max.x - Px(22.0f) - PillWidth(spec, label);
+      const bool pressed = PillButton("online_stop", ImVec2(x, card.Min.y + Px(20.0f)), spec, label, !run.Stopping()).pressed;
+      const ImGuiID id = ImGui::GetItemID();
+      nav.push_back({id, id});
+      text_right = x - Px(24.0f);
+      if (pressed) {
+        Log("online: stop");
+        run.Stop();
+      }
+    }
+    const size_t fit = size_t(std::max(1.0f, (card.GetHeight() - Px(32.0f)) / Px(kLine)));
+    float line_y = card.Min.y + Px(16.0f + kLine * 0.5f);
+    for (size_t i = lines.size() > fit ? lines.size() - fit : 0; i < lines.size(); ++i) {
+      LabelMid(kText, card.Min.x + Px(24.0f), line_y, i + 1 == lines.size() ? col::kText : ink::kWarmQuiet,
+               Ellipsize(kText, lines[i], text_right - card.Min.x - Px(24.0f)));
+      line_y += Px(kLine);
+    }
+    y = card.Max.y + Px(8.0f);
   }
   ColumnNav(nav);
   DrawParagraph(kText, ImVec2(left, y + Px(8.0f)), right - left, 1.4f, ink::kWarmQuiet,
