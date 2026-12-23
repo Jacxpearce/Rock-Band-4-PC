@@ -1876,24 +1876,78 @@ bool App::PlaysDrumsInGame(int player) const {
   return instrument >= 0 && settings_.o.choices[size_t(instrument)] == ValueIndex(instrument, "drums");
 }
 
+// Whether player `player` (1-4) plays guitar in the game.
+bool App::PlaysGuitarInGame(int player) const {
+  const int instrument = player ? PlayerChoice(player, "instrument") : -1;
+  return instrument >= 0 && settings_.o.choices[size_t(instrument)] == ValueIndex(instrument, "guitar");
+}
+
 // The keyboard's rows of a PlayStation 4 game: its player, then that player's (PlayerRows).
 void App::KeyboardPlayerRows(std::vector<ControlRow>& rows) {
   int choice = -1;
   for (size_t i = 0; i < game::kChoices.size(); ++i) {
     if (std::string_view(game::kChoices[i].cvar) == "rb4_keyboard_player") choice = int(i);
   }
+  const bool shared = settings_.o.keyboard_shared;
+  if (choice >= 0) {
+    // Several players on the one keyboard, each with keys of their own.
+    ControlRow row;
+    row.kind = ControlRow::Kind::kChoice;
+    row.id = "keyboard_shared";
+    row.label = t_.controls_keyboard_shared;
+    row.desc = t_.controls_keyboard_shared_desc;
+    if (shared) row.affects = t_.controls_keyboard_shared_affects;
+    row.values = {t_.off, t_.on};
+    row.index = shared ? 1 : 0;
+    row.default_index = 0;
+    row.wrap = false;
+    row.apply = [this, choice](int index) {
+      Options& o = settings_.o;
+      o.keyboard_shared = index == 1;
+      auto& on = o.keyboard_players;
+      int& player = o.choices[size_t(choice)];
+      if (index == 1 && std::count(on.begin(), on.end(), true) < 2) {
+        // The keyboard's player and the next one, to start with.
+        on[size_t(player)] = on[size_t((player + 1) % 4)] = true;
+      } else if (index == 0) {
+        // One player again: the first of them.
+        if (const auto first = std::find(on.begin(), on.end(), true); first != on.end()) player = int(first - on.begin());
+      }
+      Changed();
+    };
+    rows.push_back(std::move(row));
+  }
   if (choice >= 0) {
     ControlRow row;
     row.kind = ControlRow::Kind::kChoice;
     row.id = "keyboard_player";
     row.label = t_.controls_col_player;
-    row.desc = t_.controls_keyboard_player_desc;
+    row.desc = shared ? t_.controls_keyboard_shown_desc : t_.controls_keyboard_player_desc;
     for (int n = 1; n <= 4; ++n) row.values.push_back(Format(t_.controls_player_n, std::to_string(n)));
     row.index = settings_.o.choices[size_t(choice)];
     row.default_index = 0;
     row.wrap = false;
     row.apply = [this, choice](int index) {
       settings_.o.choices[size_t(choice)] = index;
+      Changed();
+    };
+    rows.push_back(std::move(row));
+  }
+  if (shared) {
+    const size_t shown = size_t(KeyboardPlayer() - 1);
+    const auto& on = settings_.o.keyboard_players;
+    ControlRow row;
+    row.kind = ControlRow::Kind::kChoice;
+    row.id = "keyboard_plays";
+    row.label = Format(t_.controls_keyboard_on, std::to_string(shown + 1));
+    row.desc = t_.controls_keyboard_on_desc;
+    row.values = {t_.off, t_.on};
+    row.index = on[shown] ? 1 : 0;
+    row.default_index = 0;
+    row.wrap = false;
+    row.locked = on[shown] && std::count(on.begin(), on.end(), true) == 1;  // someone has to play
+    row.apply = [this, shown](int index) {
+      settings_.o.keyboard_players[shown] = index == 1;
       Changed();
     };
     rows.push_back(std::move(row));
@@ -2023,7 +2077,15 @@ std::vector<ControlDevice> App::ControlDevices() {
     d.icon = Icon::kKeyboard;
     d.status = settings_.o.mnk ? t_.keyboard_status_on : t_.keyboard_status_off;
 #ifdef GAME_PS4_TITLE_ID
-    if (settings_.o.mnk) d.status = Format(t_.controls_player_n, std::to_string(KeyboardPlayer()));
+    if (settings_.o.mnk && settings_.o.keyboard_shared) {
+      std::string list;
+      for (int p = 0; p < 4; ++p) {
+        if (settings_.o.keyboard_players[size_t(p)]) list += (list.empty() ? "" : ", ") + std::to_string(p + 1);
+      }
+      d.status = Format(list.size() == 1 ? t_.controls_player_n : t_.controls_players_list, list);
+    } else if (settings_.o.mnk) {
+      d.status = Format(t_.controls_player_n, std::to_string(KeyboardPlayer()));
+    }
 #endif
     d.dot = settings_.o.mnk ? col::kSuccess : 0;
     d.chosen = !pad && !microphone && !midi;

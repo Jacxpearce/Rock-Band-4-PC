@@ -931,7 +931,25 @@ void App::KeyControlRows(std::vector<ControlRow>& rows) {
                 pad_defaults.binds[size_t(pad.bind)]);
       }
     }
-  } else
+  } else if (!sings && PlaysGuitarInGame(KeyboardPlayer())) {
+    // Playing guitar: the same, its frets, strum, Overdrive and whammy on the menus' keys (ApplyKeyboardGuitar).
+    start_section(t_.section_song);
+    Options guitar_defaults = o;
+    ResetKeyboard(guitar_defaults);
+    for (const game::GameControlGroup& controls : KeyboardControls(language_)) {
+      bool started = false;
+      for (const game::GameControl& control : controls.controls) {
+        const Bind bind = Bind(control.bind);
+        if (bind == Bind::kRightShoulder || bind == Bind::kStart || bind == Bind::kBack) continue;  // the menus' only
+        if (!started) start_group(controls.title);
+        started = true;
+        key_row("song:" + std::to_string(control.bind), control.bind, control.name,
+                *control.chip ? 0 : Hex(control.chip_color), describe(control.name),
+                guitar_defaults.binds[size_t(control.bind)]);
+      }
+    }
+  }
+  if (false)  // the song keys of other games' SDK: RB4.exe has none, a song is on the menus' keys
 #endif
   if (!sings) {
     start_section(t_.section_song);

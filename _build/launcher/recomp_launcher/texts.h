@@ -1052,6 +1052,16 @@ struct Texts {
   const char* controls_keyboard_player_desc =
       "Which player the keyboard plays as in the game. Player 2 or more lets a second player use the keyboard while "
       "player 1 has a controller.";
+  const char* controls_keyboard_shared = "Share the keyboard";
+  const char* controls_keyboard_shared_desc =
+      "On, several players use this one keyboard, each with their own keys. Choose a player below to switch them on or "
+      "off and to see or change their keys.";
+  const char* controls_keyboard_shared_affects =
+      "Many keyboards miss some keys when a lot are held at once. If notes drop, move the keys or use another keyboard.";
+  const char* controls_keyboard_shown_desc = "The player whose keys and instrument the rows below show.";
+  const char* controls_keyboard_on = "Player %s on the keyboard";
+  const char* controls_keyboard_on_desc = "On, this player plays with the keys below.";
+  const char* controls_players_list = "Players %s";
   // A PlayStation 4 game's DLC tab, its left column (page_convert.cpp, ConvertColumn).
   const char* dlc_add_title = "Add songs";
   const char* dlc_install_pkg = "Install .pkg";

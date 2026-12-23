@@ -12,7 +12,7 @@
   <a href="https://discord.gg/GzQ2yq6QhM"><img src="https://img.shields.io/badge/Discord-Join%20the%20server-5865F2?logo=discord&logoColor=white" alt="Discord: join the server" title="Join the Discord server"></a>
 </p>
 
-**Latest version: 0.9.115**
+**Latest version: 0.9.116**
 
 > [!IMPORTANT]
 > **The game is not included.** This project and its releases contain no game code, data, art or keys. You need your
@@ -63,6 +63,7 @@ game, add-ons, saves and settings. Turn on beta versions there to get pre-releas
 - **Remap any controller**, and calibrate whammy and tilt.
 - **Keyboard as a guitar** for player 1: frets, solo frets, strum, whammy, Overdrive and Pause, all remappable, and a
   switch to turn the keyboard off. Vocals, guitar and drums each keep their own keys.
+- **Share the keyboard:** up to four players on one keyboard, each with their own keys (Controls → Keyboard).
 - **Auto strum** for guitar and controller players: pressing a fret plays the note by itself.
 - **MIDI drum kits:** electronic kits play Drums and Pro Drums. Turn yours on under Controls > MIDI drums; most kits
   need no setup, and any pad can be assigned by hitting it. Pads can also be menu buttons, apart from what they play.

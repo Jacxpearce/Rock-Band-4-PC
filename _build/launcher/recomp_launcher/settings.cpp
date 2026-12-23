@@ -545,9 +545,28 @@ void ResetSongKeys(Options& o) {
   o.drum_keys = d.drum_keys;
 }
 
+#ifdef GAME_PS4_TITLE_ID
+// The first keys of each player while several share the keyboard, in Bind's order; no key twice among the four. The five
+// frets side by side, the D-pad under them (the strum up and down, Overdrive left): player 1 at the keyboard's left,
+// 2 at its right, 3 in the middle, 4 on the number pad.
+static constexpr const char* kSharedKeys[4][int(Bind::kCount)] = {
+    {"", "", "", "", "R", "", "", "", "", "", "1", "2", "4", "3", "5", "E", "Q", "", "W", "S", "A", "D", "Tab",
+     "Backtick"},
+    {"", "", "", "", "P", "", "", "", "", "", "7", "8", "0", "9", "Minus", "O", "U", "", "I", "K", "J", "L",
+     "Backspace", "Plus"},
+    {"", "", "", "", "M", "", "", "", "", "", "Z", "X", "V", "C", "B", "Y", "N", "", "T", "G", "F", "H", "Space",
+     "Comma"},
+    {"", "", "", "", "Numpad7", "", "", "", "", "", "Numpad1", "Numpad2", "Numpad4", "Numpad3", "Numpad5", "Numpad6",
+     "Numpad0", "", "Up", "Down", "Left", "Right", "NumpadEnter", "NumpadPlus"},
+};
+#endif
+
 void ResetKeyboard(Options& o) {
   for (int i = 0; i < int(Bind::kCount); ++i) {
     o.binds[i] = DefaultKeys(i);
+#ifdef GAME_PS4_TITLE_ID
+    if (o.binds_instrument >= 3) o.binds[i] = kSharedKeys[o.binds_instrument - 3][i];
+#endif
   }
   o.keyboard_tap = false;
   o.gh3_keyboard = true;
@@ -667,14 +686,17 @@ void ReadToml(const std::filesystem::path& path, Config& config) {
 }
 
 #ifdef GAME_PS4_TITLE_ID
-constexpr const char* kInstrumentKeys[3] = {"vocals_", "guitarist_", "drummer_"};
+constexpr const char* kInstrumentKeys[7] = {"vocals_", "guitarist_", "drummer_",
+                                            "player1_", "player2_", "player3_", "player4_"};
 
-// What the keyboard's player plays: 0 vocals (a controller), 1 guitar, 2 drums (game.h's kInstrumentValues).
+// Which of instrument_binds the keyboard page shows: what the keyboard's player plays, 0 vocals (a controller), 1
+// guitar, 2 drums (game.h's kInstrumentValues), or 3 to 6, players 1 to 4 while several share it.
 int KeyboardInstrument(const Options& o) {
   int player = 1;
   for (size_t i = 0; i < game::kChoices.size(); ++i) {
     if (std::string_view(game::kChoices[i].cvar) == "rb4_keyboard_player") player = o.choices[i] + 1;
   }
+  if (o.keyboard_shared) return 2 + player;
   const std::string instrument = "rb4_player" + std::to_string(player) + "_instrument";
   for (size_t i = 0; i < game::kChoices.size(); ++i) {
     if (instrument == game::kChoices[i].cvar) return std::clamp(o.choices[i], 0, 2);
@@ -879,12 +901,16 @@ Options OptionsFromConfig(const Config& c, unsigned primary_dpi) {
 
 #ifdef GAME_PS4_TITLE_ID
   // Each instrument's keys: its own, or (an options file before 0.9.101) the ones all of them shared.
+  o.keyboard_shared = GetBool(c, "rb4_keyboard_shared", false);
+  const std::string players = GetString(c, "rb4_keyboard_players");
+  for (int p = 0; p < 4; ++p) o.keyboard_players[size_t(p)] = players.find(char('1' + p)) != std::string::npos;
   o.binds_instrument = KeyboardInstrument(o);
-  for (int n = 0; n < 3; ++n) {
+  for (int n = 0; n < 7; ++n) {
     for (int i = 0; i < int(Bind::kCount); ++i) {
       auto it = c.find(std::string("launcher_") + kInstrumentKeys[n] + kBinds[i].cvar);
-      o.instrument_binds[size_t(n)][size_t(i)] =
-          n != o.binds_instrument && it != c.end() ? it->second : std::string(o.binds[i]);
+      o.instrument_binds[size_t(n)][size_t(i)] = n != o.binds_instrument && it != c.end() ? it->second
+                                                 : n != o.binds_instrument && n >= 3 ? std::string(kSharedKeys[n - 3][i])
+                                                                                     : std::string(o.binds[i]);
     }
   }
 #endif
@@ -1893,7 +1919,14 @@ bool SaveOptions(const Settings& s) {
   }
 #ifdef GAME_PS4_TITLE_ID
   // Each instrument's keys, the ones keybind_* has now among them.
-  for (int n = 0; n < 3; ++n) {
+  // Several players on the keyboard: which, and each one's keys (launcher_player<N>_keybind_*, read by RB4.exe then).
+  f << "rb4_keyboard_shared = " << (o.keyboard_shared ? "true" : "false") << "\n";
+  f << "rb4_keyboard_players = \"";
+  for (int p = 0; p < 4; ++p) {
+    if (o.keyboard_players[size_t(p)]) f << p + 1;
+  }
+  f << "\"\n";
+  for (int n = 0; n < 7; ++n) {
     for (int i = 0; i < int(Bind::kCount); ++i) {
       f << "launcher_" << kInstrumentKeys[n] << kBinds[i].cvar << " = \""
         << (n == o.binds_instrument ? std::string(o.binds[i]) : o.instrument_binds[size_t(n)][size_t(i)]) << "\"\n";

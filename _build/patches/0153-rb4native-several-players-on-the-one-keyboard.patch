@@ -1,0 +1,222 @@
+From e1d0209c8519d6f7f857322058072f1ed417ab98 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 23 Dec 2026 11:37:29 -0500
+Subject: [PATCH] rb4native: several players on the one keyboard, each with
+ keys of their own (rb4_keyboard_shared)
+
+---
+ src/rb4native/host/lib_pad.cpp | 90 ++++++++++++++++++++++------------
+ 1 file changed, 60 insertions(+), 30 deletions(-)
+
+diff --git a/src/rb4native/host/lib_pad.cpp b/src/rb4native/host/lib_pad.cpp
+index 3b64fbbd..247e098c 100644
+--- a/src/rb4native/host/lib_pad.cpp
++++ b/src/rb4native/host/lib_pad.cpp
+@@ -186,7 +186,7 @@ void ScanControllers() {
+     }
+ }
+ 
+-// ---- The keyboard (player 1), with the launcher's keyboard page's keys
++// ---- The keyboard, with the launcher's keyboard page's keys
+ 
+ struct KeyBinding {
+     SDL_Scancode key;
+@@ -273,8 +273,9 @@ SDL_Scancode LauncherKey(const std::string& name) {
+ 
+ // The launcher's keyboard page (keybind_* in rb4_options.toml): each Xbox control's keys, as
+ // alternatives separated by commas, each with its modifiers ("Shift+Up"); the PS4's buttons by
+-// position (A Cross, B Circle, X Square, Y Triangle, Back the touchpad).
+-std::vector<KeyBinding> LauncherBindings() {
++// position (A Cross, B Circle, X Square, Y Triangle, Back the touchpad). `prefix`: a player's own
++// keys while several share the keyboard ("launcher_player2_").
++std::vector<KeyBinding> LauncherBindings(const std::string& prefix = "") {
+     struct Control {
+         const char* cvar;
+         u32 button;
+@@ -296,7 +297,7 @@ std::vector<KeyBinding> LauncherBindings() {
+     };
+     std::vector<KeyBinding> out;
+     for (const Control& c : kControls) {
+-        const std::string value = Option(c.cvar);
++        const std::string value = Option((prefix + c.cvar).c_str());
+         size_t start = 0;
+         while (start <= value.size()) {
+             size_t end = value.find(',', start);
+@@ -325,7 +326,24 @@ std::vector<KeyBinding> LauncherBindings() {
+     return out;
+ }
+ 
+-const std::vector<KeyBinding>& KeyBindings() {
++// Several players on the one keyboard, each with keys of their own (rb4_keyboard_shared, the
++// launcher's Controls > Keyboard > Share the keyboard).
++bool KeyboardShared() {
++    static const bool shared = Option("rb4_keyboard_shared") == "true";
++    return shared;
++}
++
++const std::vector<KeyBinding>& KeyBindings(int player) {
++    if (KeyboardShared()) {
++        static const std::array<std::vector<KeyBinding>, 4> own = [] {
++            std::array<std::vector<KeyBinding>, 4> all;
++            for (int p = 1; p <= 4; ++p) {
++                all[size_t(p - 1)] = LauncherBindings("launcher_player" + std::to_string(p) + "_");
++            }
++            return all;
++        }();
++        return own[size_t(player - 1)];
++    }
+     static const std::vector<KeyBinding> bindings = [] {
+         if (auto launcher = LauncherBindings(); !launcher.empty()) {
+             Log("input: %zu keyboard keys, from the launcher's keyboard page",
+@@ -374,7 +392,7 @@ const std::vector<KeyBinding>& KeyBindings() {
+     return bindings;
+ }
+ 
+-void ApplyKeyboard(OrbisPadData& data) {
++void ApplyKeyboard(int player, OrbisPadData& data) {
+     int count = 0;
+     const bool* keys = SDL_GetKeyboardState(&count);
+     if (!keys) return;
+@@ -386,7 +404,7 @@ void ApplyKeyboard(OrbisPadData& data) {
+     const u8 held = (down(SDL_SCANCODE_LSHIFT, SDL_SCANCODE_RSHIFT) ? kShift : 0) |
+                     (down(SDL_SCANCODE_LCTRL, SDL_SCANCODE_RCTRL) ? kCtrl : 0) |
+                     (down(SDL_SCANCODE_LALT, SDL_SCANCODE_RALT) ? kAlt : 0);
+-    const auto& bindings = KeyBindings();
++    const auto& bindings = KeyBindings(player);
+     // A key with modifiers held: the binding with exactly those wins over the key alone ("Shift+Up"
+     // presses the d-pad, not also "Up"'s right stick).
+     const auto active = [&](const KeyBinding& b) {
+@@ -416,15 +434,15 @@ void ApplyKeyboard(OrbisPadData& data) {
+     if (buttons & 0x200) data.analogButtons.r2 = 255;
+ }
+ 
+-// The keyboard as player 1's guitar: the keys of the launcher's keyboard page as a controller playing
++// The keyboard as its player's guitar: the keys of the launcher's keyboard page as a controller playing
+ // guitar has them. The frets (Cross, Circle, Triangle, Square, L1; with L3 held, the solo frets),
+ // the whammy bar all the way down while L2 or R2's key is held, Overdrive (the guitar tilted up)
+ // while D-pad left's key is, the strum on D-pad up and down. Added to what the guitar or controller
+ // already reports, so either can play.
+-void ApplyKeyboardGuitar(OrbisPadData& data) {
++void ApplyKeyboardGuitar(int player, OrbisPadData& data) {
+     OrbisPadData keyboard{};
+     keyboard.leftStick = keyboard.rightStick = {128, 128};
+-    ApplyKeyboard(keyboard);
++    ApplyKeyboard(player, keyboard);
+     const u32 k = static_cast<u32>(keyboard.buttons);
+     const u8 frets = u8((k & 0x4000 ? 1 : 0) | (k & 0x2000 ? 2 : 0) | (k & 0x1000 ? 4 : 0) |
+                         (k & 0x8000 ? 8 : 0) | (k & 0x400 ? 16 : 0));
+@@ -450,10 +468,10 @@ void ApplyKeyboardGuitar(OrbisPadData& data) {
+ // velocity and button for 40 ms, not for as long as the key is held. Added to what a kit or
+ // controller already reports (EncodeDrums only adds); the d-pad, Options and Back (the kit's select)
+ // when nothing is hit, as a controller playing drums has them.
+-void ApplyKeyboardDrums(OrbisPadData& data) {
++void ApplyKeyboardDrums(int player, OrbisPadData& data) {
+     OrbisPadData keyboard{};
+     keyboard.leftStick = keyboard.rightStick = {128, 128};
+-    ApplyKeyboard(keyboard);
++    ApplyKeyboard(player, keyboard);
+     const u32 k = static_cast<u32>(keyboard.buttons);
+     namespace Report = Input::InstrumentReport;
+     constexpr u8 kHit = 200;  // a firm hit (1 the softest, 255 the hardest)
+@@ -464,9 +482,11 @@ void ApplyKeyboardDrums(OrbisPadData& data) {
+         bool down = false;
+         std::chrono::steady_clock::time_point until{};
+     };
+-    static std::array<Pad, 6> pads{{{0x2000}, {0x1000}, {0x8000}, {0x4000}, {0x400}, {0x2}}};
++    static constexpr std::array<Pad, 6> kPads{{{0x2000}, {0x1000}, {0x8000}, {0x4000}, {0x400}, {0x2}}};
++    static std::array<std::array<Pad, 6>, 4> all_pads{kPads, kPads, kPads, kPads};
+     static std::mutex mutex;
+     std::scoped_lock lock{mutex};
++    auto& pads = all_pads[size_t(player - 1)];
+     // Off the song screen (the menus, the difficulty screen): the keys as a kit's hub buttons, the
+     // face buttons with no pad hit (velocities 0), the bumpers, the d-pad, Options and the
+     // touchpad; the game picks nothing from a pad hit there.
+@@ -570,20 +590,29 @@ void ApplyAutoStrum(int player, OrbisPadData& data) {
+ 
+ // ---- The report
+ 
+-// The keyboard's player (rb4_keyboard_player, 1 to 4; 1 without it), read once; 0 when the
+-// launcher's Controls > Keyboard is off (mnk_mode = false): the keyboard plays for no one.
+-int KeyboardPlayer() {
+-    static const int player = [] {
++// Whether the keyboard plays for `player`: its one player (rb4_keyboard_player, 1 to 4; 1 without it),
++// or each of those who share it (rb4_keyboard_players, "13" for players 1 and 3). For no one when the
++// launcher's Controls > Keyboard is off (mnk_mode = false). Read once.
++bool IsKeyboardPlayer(int player) {
++    static const std::array<bool, 4> players = [] {
++        std::array<bool, 4> on{};
+         if (Option("mnk_mode") == "false") {
+             Log("input: the keyboard is off (the launcher's Controls > Keyboard)");
+-            return 0;
++            return on;
++        }
++        const std::string value = Option(KeyboardShared() ? "rb4_keyboard_players" : "rb4_keyboard_player");
++        for (const char c : value) {
++            if (c >= '1' && c <= '4') on[size_t(c - '1')] = true;
++        }
++        if (value.empty()) on[0] = true;
++        for (int p = 1; p <= 4; ++p) {
++            if (on[size_t(p - 1)]) {
++                Log("input: the keyboard is player %d's%s", p, KeyboardShared() ? " (shared, with keys of their own)" : "");
++            }
+         }
+-        const std::string value = Option("rb4_keyboard_player");
+-        const int p = value.size() == 1 && value[0] >= '1' && value[0] <= '4' ? value[0] - '0' : 1;
+-        Log("input: the keyboard is player %d's", p);
+-        return p;
++        return on;
+     }();
+-    return player;
++    return player >= 1 && player <= 4 && players[size_t(player - 1)];
+ }
+ 
+ // The players of the keyboard and of a MIDI drum kit logged in (their PS4 users), as a controller's
+@@ -602,8 +631,8 @@ void LoginPlayer(int player, const char* device) {
+ }
+ 
+ void LoginDevicePlayers() {
+-    if (const int player = KeyboardPlayer()) LoginPlayer(player, "keyboard");
+     for (int player = 1; player <= 4; ++player) {
++        if (IsKeyboardPlayer(player)) LoginPlayer(player, "keyboard");
+         if (Input::Instruments::HasInstrumentDevice(player)) LoginPlayer(player, "drum kit");
+     }
+ }
+@@ -656,20 +685,21 @@ void ReadController(int player, OrbisPadData& data) {
+     // A guitar or drum kit's report from the controller first; then the keyboard's player's keyboard:
+     // added to a guitar's as a guitar (ApplyKeyboardGuitar), else as the controller's buttons.
+     Input::Instruments::Apply(player, pad, data);
+-    if (player == KeyboardPlayer()) {
++    if (IsKeyboardPlayer(player)) {
+         if (Input::Instruments::GetDeviceClass(player) == OrbisPadDeviceClass::Guitar) {
+-            ApplyKeyboardGuitar(data);
++            ApplyKeyboardGuitar(player, data);
+         } else if (Input::Instruments::GetDeviceClass(player) == OrbisPadDeviceClass::Drum) {
+-            ApplyKeyboardDrums(data);
++            ApplyKeyboardDrums(player, data);
+         } else {
+-            ApplyKeyboard(data);
++            ApplyKeyboard(player, data);
+         }
+         data.connected = true;  // the keyboard's player always has it
+         data.connectedCount = 1;
+         // What the game gets from the keyboard, each change logged (the first 300): its buttons and
+         // its instrument bytes (a drum kit's velocities), to see what a screen does not take.
+-        static u32 last = 0;
++        static std::array<u32, 4> last_buttons{};
+         static int logged = 0;
++        u32& last = last_buttons[size_t(player - 1)];
+         const u32 now = static_cast<u32>(data.buttons);
+         if (now != last && logged < 300) {
+             last = now;
+@@ -685,7 +715,7 @@ void ReadController(int player, OrbisPadData& data) {
+ }
+ 
+ bool Connected(int player) {
+-    return player == KeyboardPlayer() || g_players[size_t(player - 1)].gamepad ||
++    return IsKeyboardPlayer(player) || g_players[size_t(player - 1)].gamepad ||
+            Input::Instruments::HasInstrumentDevice(player);
+ }
+ 
+-- 
+2.43.0
+

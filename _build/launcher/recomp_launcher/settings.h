@@ -247,9 +247,14 @@ struct Options {
   // (gamepad_device_subtypes' keyboard=8) they are written as keybind_*, the guitar's as launcher_guitar_keybind_*.
   std::array<std::string, int(Bind::kCount)> drum_binds;
   // A PlayStation 4 game: each instrument's keys (rb4_player<N>_instrument's values: vocals, guitar, drums); those of the
-  // one the keyboard plays are `binds`, these its last ones (FitKeyboardInstrument).
-  std::array<std::array<std::string, int(Bind::kCount)>, 3> instrument_binds;
+  // one the keyboard plays are `binds`, these its last ones (FitKeyboardInstrument). Then each player's, 1 to 4, while
+  // several share the keyboard (keyboard_shared).
+  std::array<std::array<std::string, int(Bind::kCount)>, 7> instrument_binds;
   int binds_instrument = 0;
+  // Several players on the one keyboard, each with keys of their own (rb4_keyboard_shared), and which (players 1 to 4,
+  // rb4_keyboard_players). rb4_keyboard_player is then only the one whose keys the Keyboard page shows.
+  bool keyboard_shared = false;
+  std::array<bool, 4> keyboard_players{};
   // The keyboard's keys while it is the singer's controller (game::kHasMicrophones, its Instrument on Vocals; launcher
   // 3.41): an Xbox 360 controller's, apart from the guitar's and the drums' so that neither changes:
   // launcher_pad_keybind_* in the options file, written as keybind_* while the keyboard sings (the guitar's then as
@@ -550,8 +555,8 @@ bool SaveOptions(const Settings& s);
 std::string StableGuids(std::string text);
 
 #ifdef GAME_PS4_TITLE_ID
-// The keyboard's keys follow what its player plays (vocals, guitar, drums): the keys of the instrument left are kept and
-// the new one's taken. Called when a setting changed, before it is saved.
+// The keyboard's keys follow what its player plays (vocals, guitar, drums), or the player chosen while several share it:
+// the keys of the one left are kept and the new one's taken. Called when a setting changed, before it is saved.
 void FitKeyboardInstrument(Options& o);
 #endif
 

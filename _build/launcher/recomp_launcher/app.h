@@ -349,6 +349,7 @@ class App {
   void KeyboardPlayerRows(std::vector<ControlRow>& rows);       // the keyboard's player, then PlayerRows
   int KeyboardPlayer() const;                                   // 1-4
   bool PlaysDrumsInGame(int player) const;                     // rb4_player<N>_instrument is drums
+  bool PlaysGuitarInGame(int player) const;
   void MidiControlRows(std::vector<ControlRow>& rows);         // a MIDI drum kit's (page_midi.cpp)
   std::string MidiStatus(ImU32* dot);
   void OpenMidiTips();
