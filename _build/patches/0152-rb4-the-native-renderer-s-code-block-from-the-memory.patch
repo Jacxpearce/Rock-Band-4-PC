@@ -1,0 +1,54 @@
+From 4f33342f7e23cc2843b5dcb39b64c5f69e0adfcf Mon Sep 17 00:00:00 2001
+From: RB4Recomp <rb4@local>
+Date: Tue, 22 Dec 2026 21:04:09 -0600
+Subject: [PATCH] rb4: the native renderer's code block from the memory
+ manager
+
+A black screen with sound, on some starts only: "0x8d6310 is not replaced: no memory near the game
+for the jump", then "0 of 143 backend functions are ours". The renderer's stubs were put wherever
+VirtualAlloc found 64 KiB near the game, but shadPS4 has by then reserved every free range over
+16 MiB there (address_space.cpp). Only what is left between the program's own allocations was free,
+which changes with each start and can be nothing.
+
+The block now comes from shadPS4's memory manager, above the game, as hooks.cpp's AllocateNear does.
+The search stays for the renderer's test program, which has no memory manager.
+---
+ src/rb4/renderer/backend.cpp | 15 ++++++++++++++-
+ 1 file changed, 14 insertions(+), 1 deletion(-)
+
+diff --git a/src/rb4/renderer/backend.cpp b/src/rb4/renderer/backend.cpp
+index c4805452..90ab0be6 100644
+--- a/src/rb4/renderer/backend.cpp
++++ b/src/rb4/renderer/backend.cpp
+@@ -28,6 +28,7 @@
+ #include <sys/mman.h>
+ #endif
+ #ifndef RB4_RENDERER_TEST
++#include "core/memory.h"
+ #include "core/platform.h"
+ #endif
+ 
+@@ -1047,7 +1048,19 @@ const Replacement kReplacements[] = {
+ 
+ // Executable memory a 5-byte jump reaches from the game's code.
+ u8* AllocateCode(size_t size, uintptr_t near_address) {
+-#ifdef _WIN32
++#ifndef RB4_RENDERER_TEST
++    // Near the game is inside shadPS4's reservation of the address space (address_space.cpp), so
++    // its memory manager places the block, above the game (as hooks.cpp's AllocateNear). The
++    // system itself has only what that reservation left there, which can be nothing.
++    void* address = nullptr;
++    if (Core::Memory::Instance()->MapMemory(
++            &address, (near_address & ~0xFFFFULL) + 0x4000000, (size + 0x3FFF) & ~size_t(0x3FFF),
++            Core::MemoryProt::CpuRead | Core::MemoryProt::CpuWrite | Core::MemoryProt::CpuExec,
++            Core::MemoryMapFlags::NoFlags, Core::VMAType::Code, "rb4 renderer") != 0) {
++        return nullptr;
++    }
++    return static_cast<u8*>(address);
++#elif defined(_WIN32)
+     constexpr uintptr_t step = 0x10000;
+     for (uintptr_t distance = step; distance < 0x60000000; distance += step) {
+         for (const uintptr_t at : {near_address + distance, near_address - distance}) {
+-- 
+2.53.0
+
