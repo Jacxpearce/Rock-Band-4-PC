@@ -43,7 +43,13 @@ game, add-ons, saves and settings. Turn on beta versions there to get pre-releas
 - About 24 GB of free space
 - 16 GB of RAM
 
-## What you get
+**Extra Info**
+| Tested GPUs |  |
+|---|---|
+| RTX 4070ti |  |
+| RTX 3080 |  |
+| 7900 XT |  |
+| 5700 XT |  |
 
 **It looks better**
 
