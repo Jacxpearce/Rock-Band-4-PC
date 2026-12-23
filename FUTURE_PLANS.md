@@ -29,23 +29,23 @@ A player's private replacement for Sony's sign-in and Harmonix's servers, brough
 
 Left, in order:
 
-1. Three and four players, and drums and vocals. Two guitarists have finished a song together (2026-12-22, in the author's own version).
+1. Four players, and vocals. Three have played some 15 songs together, on guitar, bass and pro drums, through Steam (0.9.111).
 2. Online on our own code: the sign-in, web requests and sockets under it are still shadPS4's (its shadNet client, connected to the host's server only).
 3. The other players' outfits, leaderboards, crews, feed.
 4. A public server needs TLS first: the sign-in sends passwords unencrypted.
 
 ## Native renderer (the default since 0.9.101)
 
-Settings > Graphics > Renderer: Native. The game draws with our own Vulkan renderer: no PS4 GPU commands, no translated shaders, no shadPS4 rasterizer (`NativeRenderer/PLAN.md`, `NativeRenderer/notes/render_backend.md`). Every material and every engine program the game uses has a version of ours.
+The game draws with our own Vulkan renderer: no PS4 GPU commands, no translated shaders, no shadPS4 rasterizer (`NativeRenderer/PLAN.md`, `NativeRenderer/notes/render_backend.md`). Every material and every engine program the game uses has a version of ours.
 
 Left, in order:
 
-1. An AMD card (Steam Deck), once with Native and once with Emulated.
-2. A release or two with Emulated as the way back.
-3. Take the emulated renderer and the shader translator out of the build.
-4. Replace shadPS4's system libraries one by one: pad, audio, save data, trophies, video out, then the kernel parts.
+1. An AMD card (Steam Deck) through a whole song.
+2. Replace shadPS4's system libraries one by one: pad, audio, save data, trophies, video out, then the kernel parts.
 
-Graphics settings still to add, for the native renderer only:
+The emulated renderer and the shader translator are out of the build since 0.9.115 (patch 0149).
+
+Graphics settings still to add:
 
 - **DLSS and FSR 3** (upscaling, perhaps frame generation). Both need how far each pixel moved since the last frame, and a small shift of the camera each frame.
 - **Ray tracing** (shadows, reflections). Needs the scene's meshes in acceleration structures, skinned characters rebuilt each frame.

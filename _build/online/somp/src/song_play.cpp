@@ -287,7 +287,8 @@ void Room::Restart(bool from_results) {
     Emit("song_restart", session, "\"song\":" + JsonString(LogSafe(setlist[song.place].name)));
     StartLoading();
     SendToBand("PrepareToRestart",
-               PrepareToRestart{.from_results = from_results, .song = song.index});
+               PrepareToRestart{
+                   .from_results = from_results, .songs_finished = song.place, .song = song.index});
 }
 
 // After the last song the leader's choice leads to the library: the answer to it alone would take
@@ -304,7 +305,10 @@ void Room::NextSong(const char* answer, MemberEntry& member) {
     }
     ++song.place;
     StartLoading();
-    SendToBand(answer, NextSongResponse{.user = user, .done = true, .song = song.index});
+    SendToBand(answer, NextSongResponse{.user = user,
+                                        .done = true,
+                                        .songs_finished = song.place,
+                                        .song = song.index});
 }
 
 // The leader's game sends the song's files, for Harmonix's server to count with. Everybody else's
@@ -488,7 +492,7 @@ void Room::PollSong() {
     for (Performer& performer : song.performers) {
         if (performer.here && performer.starts_at && now >= *performer.starts_at) {
             performer.starts_at.reset();
-            Send("StartSong", SongNumber{}, performer.peer);
+            Send("StartSong", SongsFinished{song.place}, performer.peer);
         }
     }
     remind("no_scores", [](const Performer& p) { return !p.report; });
@@ -511,7 +515,7 @@ void Room::PollSong() {
 // The end.
 
 void Room::Win() {
-    SongWin message;
+    SongWin message{.songs_finished = song.place + 1};
     std::string scores;
     for (const Performer& performer : song.performers) {
         // The last score that is known, for whoever left or whose game sent no results.
@@ -532,7 +536,7 @@ void Room::Win() {
 
 void Room::Lose() {
     EnterStep(SongStep::Results);
-    SendToBand("SongLose", SongNumber{});
+    SendToBand("SongLose", SongsFinished{song.place});
     Emit("song_lost", session);
 }
 

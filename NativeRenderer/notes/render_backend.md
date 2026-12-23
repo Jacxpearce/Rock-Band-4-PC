@@ -35,7 +35,7 @@ It is shaped like Direct3D 11: select programs, constant buffers, textures and s
 
 ## What was built (patch 0144)
 
-`src/rb4/renderer/` in the runtime is the PS4 backend's replacement. With Settings > Graphics > Renderer: Native (`rb4_renderer`: anything but `"ps4_gpu"`), RB4.exe writes jumps over 143 of the backend's functions at start and our Vulkan code runs in their place. No PS4 GPU commands are built or parsed for drawing, no PS4 shader is translated, and shadPS4's rasterizer, texture cache, buffer cache and pipeline cache are not created. It is the default since 0.9.101; an AMD card is still to be tested.
+`src/rb4/renderer/` in the runtime is the PS4 backend's replacement. RB4.exe writes jumps over 143 of the backend's functions at start and our Vulkan code runs in their place. No PS4 GPU commands are built or parsed for drawing, no PS4 shader is translated, and shadPS4's rasterizer, texture cache, buffer cache and pipeline cache are not in the build (patch 0149, 0.9.115). It is the default since 0.9.101; an AMD card is still to be tested.
 
 | File | What it does |
 |---|---|
@@ -76,7 +76,7 @@ Settings > Graphics > Quality, `LauncherPicture()` in the runtime. Two are the e
 
 Two things made pictures late (91 ms from the start of drawing to the screen at 75 Hz, about seven refreshes; the music was ahead of the highway).
 
-First, the PS4's command buffers begin with a wait until the back buffer they draw to is off the screen (`WaitVoLabel` in the emulated renderer). Ours had no such wait, so the game ran ahead and its flips queued. `SubmitFrame` now waits for `OffScreen`, which the video-out driver calls when the next buffer is shown.
+First, the PS4's command buffers begin with a wait until the back buffer they draw to is off the screen (`WaitVoLabel`). Ours had no such wait, so the game ran ahead and its flips queued. `SubmitFrame` now waits for `OffScreen`, which the video-out driver calls when the next buffer is shown.
 
 Second, with V-Sync the driver shows pictures in order, one a refresh. The game ran a hair faster than the screen (75 against 74.99 Hz), so finished pictures waited in line and the highway came late against the music and the strums. Now the present thread waits with VK_KHR_present_wait until a picture is on the screen before it tells the game of the flip, as on the PS4, and takes a new picture as soon as the game has it (`src/rb4/frame_pacing.h`, `PresentThreadLowLatency`). A PC that cannot draw within one refresh gets one picture in line. `rb4recomp.log` says how long a picture takes: `a picture is on the screen ... ms after the game begins to draw it`. `rb4_low_latency = "false"` in `rb4_options.toml` is the old way, to compare.
 
@@ -92,5 +92,4 @@ Second, with V-Sync the driver shows pictures in order, one a refresh. The game 
 - Loads the game's modules and gives them the PS4's system libraries: kernel, threads, files, pad, audio, save data, trophies, movies.
 - Answers the network libraries with "offline".
 - Video out, the window, the swapchain and the presenter.
-- The few graphics driver calls the game makes outside the backend.
-- The Emulated renderer itself, which stays in the build as the way back for a release or two.
+- The few graphics driver calls the game makes outside the backend: five in `gnmdriver.cpp`, none of which draws.

@@ -93,6 +93,18 @@ while (-not $NoStart -and -not (Test-Server $player.server)) {
     $answer = Read-Host 'Press Enter to try again, or type another address'
     if ($answer.Trim()) { Set-Value $player 'server' $answer.Trim() }
 }
+# Through Steam the host's server knows a player it has not seen by the name and password they bring, and makes
+# the account (server/api.mjs, #join). Nobody has to be invited.
+while ($player.steam -and -not $NoStart) {
+    $answer = $null
+    try {
+        $answer = Invoke-RestMethod -Method Post -Uri "http://$($player.server):$ApiPort/rb4pc/join" -ContentType 'application/json' `
+            -Body (ConvertTo-Json @{ online_id = $player.online_id; password = $player.password }) -TimeoutSec 15
+    } catch { } # an older server: it knows only who was invited
+    if (-not $answer -or $answer.result -eq 'ok') { break }
+    $name = (Read-Host "The name $($player.online_id) is taken on your friend's server. Another one (3 to 16 letters, digits, - or _)").Trim()
+    if ($name -match '^[A-Za-z][A-Za-z0-9_-]{2,15}$') { Set-Value $player 'online_id' $name }
+}
 Write-Json $playerFile $player
 
 $configFile = Join-Path $user 'config.json'

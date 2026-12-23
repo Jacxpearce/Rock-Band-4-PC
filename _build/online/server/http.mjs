@@ -1,6 +1,6 @@
 // What the two HTTP services share: reading a bounded body, answering JSON, logging each request.
 import { createServer } from 'node:http';
-import { isThisPc } from './network.mjs';
+import { isSteamFriend, isThisPc } from './network.mjs';
 
 export class HttpError extends Error {
   constructor(status, body, note) {
@@ -11,7 +11,7 @@ export class HttpError extends Error {
   }
 }
 
-// `handle({ method, path, query, headers, body, fromThisPc })` returns { status?, json?, body?, type?, note? }.
+// `handle({ method, path, query, headers, body, fromThisPc, fromSteam })` returns { status?, json?, body?, type?, note? }.
 // `note` goes to the log and nowhere else.
 export function serveHttp({ area, log, host, port, maxBody, handle }) {
   const server = createServer(async (request, response) => {
@@ -32,6 +32,7 @@ export function serveHttp({ area, log, host, port, maxBody, handle }) {
       result = await handle({
         method: request.method, path: decodeURIComponent(url.pathname), query: url.searchParams,
         headers: request.headers, body: Buffer.concat(chunks), fromThisPc: isThisPc(request.socket),
+        fromSteam: isSteamFriend(request.socket),
       });
     } catch (error) {
       if (error instanceof HttpError) {

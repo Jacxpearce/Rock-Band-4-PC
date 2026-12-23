@@ -10,7 +10,8 @@ author's own version of the game). Leaderboards, crews and the feed are not buil
 | | |
 |---|---|
 | `host-online-steam.cmd`, `host-online.cmd` | Host, through Steam or over a VPN. Needs Node.js 24 |
-| `invite-friend-steam.cmd`, `invite-friend.cmd` | Make an invitation (a zip) for one friend, in `For a friend\` |
+| `invite-friend-steam.cmd`, `invite-friend.cmd` | Make an invitation (a zip) for one friend, in `For a friend\`. For a VPN |
+| `join-steam.cmd` | Join a Steam friend who hosts. No invitation: the account is made on the way |
 | `join-friend.cmd` | Join with an invitation. Needs nothing else |
 | `play-online.cmd [name]` | A game on this PC only: run it twice, with two names, to try it alone |
 | `server/` | Accounts, sessions and the game's web service (Node.js, no packages) |
@@ -24,5 +25,6 @@ The launcher's Online tab starts these. Accounts, players' folders and `server.l
 Online play uses a copy of the saves, made the first time, so nothing of the normal game changes.
 
 **Do not open the server to the internet.** The sign-in sends passwords unencrypted: use a VPN or Steam only.
-Hosting through Steam needs `steam_api64.dll` from Valve's Steamworks SDK (it says how) and borrows App ID 480
+Playing through Steam needs Valve's `steam_api64.dll`: it is taken from one of your own Steam games, or for hosting
+from the Steamworks SDK (it says how). It borrows App ID 480
 (Spacewar), which is for testing among friends.

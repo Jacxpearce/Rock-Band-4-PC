@@ -115,7 +115,7 @@ void ResetGraphics(Options& o) {
   o.ambient_occlusion = defaults.ambient_occlusion;
   o.texture_detail = defaults.texture_detail;
   o.upscaler_texture_detail = defaults.upscaler_texture_detail;
-  ResetToggles(o, {game::ToggleGroup::kUpscaling, game::ToggleGroup::kRenderer, game::ToggleGroup::kQuality});
+  ResetToggles(o, {game::ToggleGroup::kUpscaling, game::ToggleGroup::kQuality});
 }
 
 void ResetEffects(Options& o) { ResetToggles(o, {game::ToggleGroup::kScreenEffects}); }

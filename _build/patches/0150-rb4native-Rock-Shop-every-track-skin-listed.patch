@@ -1,0 +1,30 @@
+From c9324ba3bb5d4db84f63821a95e2b419413582c2 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 23 Dec 2026 11:12:43 -0500
+Subject: [PATCH] rb4native: Rock Shop: everything unlocked lists every track
+ skin, with or without its entitlement
+
+---
+ src/rb4native/host/runtime.cpp | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/src/rb4native/host/runtime.cpp b/src/rb4native/host/runtime.cpp
+index f5351b4d..02b10f91 100644
+--- a/src/rb4native/host/runtime.cpp
++++ b/src/rb4native/host/runtime.cpp
+@@ -574,6 +574,12 @@ void PrepareImage(const fs::path& game_folder) {
+     if (Option("rb4_rock_shop_unlocked") == "true") {
+         *reinterpret_cast<volatile u8*>(g_image.base + 0x1b33ba8) = 1;
+         Log("rock shop: everything unlocked (the game's own cheat)");
++        // The track skins too: the shop's list and the random skin leave out those whose Sony
++        // entitlement (entitlement_locked_textures.dta) the player lacks.
++        // That filter returns at once.
++        if (PatchCode(0xF63A40, {0x55, 0x48, 0x89, 0xE5}, {0xC3, 0x48, 0x89, 0xE5}, "track skins")) {
++            Log("rock shop: every track skin listed");
++        }
+     }
+     if (Option("rb4_bot") == "true") PatchBot();
+     if (Option("rb4_star_sound") == "false") PatchStarSound();
+-- 
+2.43.0
+

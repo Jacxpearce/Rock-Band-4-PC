@@ -1,0 +1,79 @@
+From c20005c21ee718ff1df4adad3d92aa49c2f5f698 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 23 Dec 2026 11:19:21 -0500
+Subject: [PATCH] rb4native: drum navigation on by default, and one switched
+ off stays off
+
+---
+ src/rb4native/host/runtime.cpp | 48 ++++++++++++++++++++++++++++++++++
+ 1 file changed, 48 insertions(+)
+
+diff --git a/src/rb4native/host/runtime.cpp b/src/rb4native/host/runtime.cpp
+index 02b10f91..c4463794 100644
+--- a/src/rb4native/host/runtime.cpp
++++ b/src/rb4native/host/runtime.cpp
+@@ -474,6 +474,53 @@ void PatchIntro() {
+     }
+ }
+ 
++// The game's own setting "drum navigation" (the drum pads move through its menus; RBSystemOptions
++// +0xFB) starts on: the game's default is off, and every save has that written down as 0, the same as
++// one switched off by hand. So one switched off is saved as 2 from now on, and only that reads as off.
++// (The game alone reads a 2 as on.)
++SYSV void ReadDrumNavigation(u8* stream, u8* options) {
++    if (*reinterpret_cast<const s32*>(stream + 0x38) < 5) return;  // a save from before the setting
++    using Read = SYSV void (*)(u8*, void*, u64);
++    u8 value = 0;
++    reinterpret_cast<Read>(g_image.base + 0x21A280)(stream, &value, 1);
++    options[0xFB] = value != 2;
++}
++
++void PatchDrumNavigation() {
++    // RBSystemOptions' constructor (0xD663F0): its four bytes at +0xF8, now 0, 0, 0, 1.
++    constexpr u64 kDefault = 0xD66451;
++    // Its Save (0xD66810): "mov dl, 2; sub dl, [rbx+0xfb]; mov [rbp-0x7c], dl; lea rsi, [rbp-0x7c];
++    // push 1; pop rdx; mov rdi, r14", then the game's own write of the byte.
++    constexpr u64 kSave = 0xD66922;
++    // Its Load (0xD66B70): "mov rdi, r15; mov rsi, r12; mov rax, ReadDrumNavigation; call rax; jmp" to
++    // the next setting, over the game's own read.
++    constexpr u64 kLoad = 0xD66DCB;
++    const unsigned char load[] = {0x49, 0x8D, 0x84, 0x24, 0xFB, 0x00, 0x00, 0x00, 0x48, 0x8D, 0xB5, 0xA8,
++                                  0xFE, 0xFF, 0xFF, 0x4C, 0x89, 0xFF};
++    auto* at = reinterpret_cast<unsigned char*>(g_image.base + kLoad);
++    if (std::memcmp(at, load, sizeof(load)) != 0) {
++        Log("drum navigation: not where version 2.21 has it; left as it is");
++        return;
++    }
++    if (!PatchCode(kSave,
++                   {0x8A, 0x83, 0xFB, 0x00, 0x00, 0x00, 0x48, 0x8D, 0x75, 0x84, 0xBA,
++                    0x01, 0x00, 0x00, 0x00, 0x4C, 0x89, 0xF7, 0x88, 0x45, 0x84},
++                   {0xB2, 0x02, 0x2A, 0x93, 0xFB, 0x00, 0x00, 0x00, 0x88, 0x55, 0x84,
++                    0x48, 0x8D, 0x75, 0x84, 0x6A, 0x01, 0x5A, 0x4C, 0x89, 0xF7},
++                   "drum navigation")) {
++        return;
++    }
++    const u64 host = reinterpret_cast<u64>(&ReadDrumNavigation);
++    const unsigned char call[] = {0x4C, 0x89, 0xFF, 0x4C, 0x89, 0xE6, 0x48, 0xB8};
++    std::memcpy(at, call, sizeof(call));
++    std::memcpy(at + 8, &host, 8);
++    at[16] = 0xFF, at[17] = 0xD0;
++    at[18] = 0xEB, at[19] = 0x1B;
++    PatchCode(kDefault, {0xC7, 0x83, 0xF8, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00},
++              {0xC7, 0x83, 0xF8, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01}, "drum navigation's default");
++    Log("drum navigation: on unless switched off in the game's settings");
++}
++
+ SYSV void GameExit() {
+     Log("the game called its exit function");
+     ExitProcess(0);
+@@ -584,6 +631,7 @@ void PrepareImage(const fs::path& game_folder) {
+     if (Option("rb4_bot") == "true") PatchBot();
+     if (Option("rb4_star_sound") == "false") PatchStarSound();
+     if (Option("rb4_skip_intro") == "true") PatchIntro();
++    PatchDrumNavigation();
+     g_prepared = true;
+ }
+ 
+-- 
+2.43.0
+

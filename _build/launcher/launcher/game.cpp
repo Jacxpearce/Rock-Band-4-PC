@@ -12,9 +12,10 @@ const GameTexts& GameTextsFor(uint32_t) {
       .welcome_text = nullptr,
       .toggles = {"Discord status", "Show the song you play on your Discord profile.",
                   "AMD FSR 1", "Sharper enlarging when the render resolution is below your screen's.",
-                  "Rock Shop: everything unlocked", "Every outfit piece and instrument free in the Rock Shop.",
+                  "Rock Shop: everything unlocked", "Every outfit piece, instrument and track skin free in the Rock Shop.",
                   "Star sound", "The ding each time the band earns a star in a song.",
-                  "Bot", "The game plays every note by itself."},
+                  "Bot", "The game plays every note by itself.",
+                  "Skip the intro", "The game opens on its title screen, without the logo's movie."},
       .toggle_help = {"While Discord is open on this PC, your profile shows Playing Rock Band 4, with the main menu "
                       "or the song you play (its title, artist and time). Off: Discord shows nothing from the game.",
                       "When the render resolution (Display) is lower than the window or screen, AMD FidelityFX Super "
@@ -27,7 +28,9 @@ const GameTexts& GameTextsFor(uint32_t) {
                       "stars still fill on screen, silently, as in Practice.",
                       "The game's own autoplay: guitar, bass, drums and keys hit every note on time by themselves "
                       "(vocals are not played). For testing songs and charts; it applies the next time the game "
-                      "starts."},
+                      "starts.",
+                      "On, the game goes from the rating to its title screen as soon as it has loaded what it "
+                      "needs, without the Harmonix logo's movie. Off: as on the console."},
       .choices = {"Player 1's instrument", "What the game sees player 1's controller as.",
                   "Player 2's instrument", "What the game sees player 2's controller as.",
                   "Player 3's instrument", "What the game sees player 3's controller as.",
@@ -43,7 +46,6 @@ const GameTexts& GameTextsFor(uint32_t) {
                   "Texture filtering", "How smoothly textures blend into the distance.",
                   "Bot's part", "The part the bot plays.",
                   "Keyboard's player", "The player the keyboard plays as.",
-                  "Renderer", "What draws the game's picture.",
                   "Detail level", "The game's own quality level: lighting, shadows and effects.",
                   "Shadows", "The spotlights' shadows. High is the PS4's.",
                   "Ambient occlusion", "Soft shading where surfaces meet.",
@@ -82,9 +84,6 @@ const GameTexts& GameTextsFor(uint32_t) {
           "others play as usual (vocals are never played by the bot). It applies the next time the game starts.",
           "The player the keyboard plays as in the game. Player 1 by default; Player 2 or more lets a second "
           "player use the keyboard while player 1 has a controller.",
-          "Native: RB4.exe draws the game itself, with every shader its own. Emulated: RB4.exe emulates the PS4's "
-          "graphics chip and translates its shaders, as older versions did; the Quality rows below do not apply to it. "
-          "If something looks wrong or the game does not start, choose Emulated.",
           "Game's own: the level the game chooses. Low, Medium and High are the game's own levels for its lights, "
           "shadows and effects. Lower is faster.",
           "The size of the spotlights' shadow pictures. Low, Medium: softer, coarser shadows, faster. High: the PS4's. "
@@ -117,7 +116,6 @@ const GameTexts& GameTextsFor(uint32_t) {
                          {"Game's own", "Trilinear"},
                          {"Every part", "Guitar", "Bass", "Drums"},
                          {"Player 1", "Player 2", "Player 3", "Player 4"},
-                         {"Native", "Emulated"},
                          {"Game's own", "Low", "Medium", "High"},
                          {"Off", "Low", "Medium", "High", "Ultra"},
                          {"On", "Off"},
