@@ -729,7 +729,7 @@ extern "C" __declspec(dllexport) int __cdecl GXNovaRun(const GXNovaStart* start)
         SDL_SetWindowFullscreen(window, fullscreen);
         if (!SteamWantsFullscreen()) {
           app.settings().o.ui_fullscreen = fullscreen;
-          launcher::SaveOptions(app.settings());
+          save();
         }
         continue;
       }

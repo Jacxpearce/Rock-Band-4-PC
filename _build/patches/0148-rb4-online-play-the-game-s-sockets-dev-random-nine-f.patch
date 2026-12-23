@@ -1,4 +1,4 @@
-From 6833a58a8150b322c8e79fe0f64c69153c31ccdd Mon Sep 17 00:00:00 2001
+From a3f3ba3b5c81cbd3f944584229483b8957b1c967 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Tue, 22 Dec 2026 18:29:05 -0500
 Subject: [PATCH] rb4: online play: the game's sockets, /dev/random, eleven
@@ -16,12 +16,12 @@ The sockets, /dev/random, the replacements for songs and the hidden authorizatio
  src/rb4/hooks.cpp                    |  56 ++-
  src/rb4/hooks.h                      |  25 +-
  src/rb4/launcher_mode.cpp            |   3 +-
- src/rb4/replacements/online_song.cpp | 516 +++++++++++++++++++++++++++
+ src/rb4/replacements/online_song.cpp | 536 +++++++++++++++++++++++++++
  src/rb4native/host/lib_files.cpp     |  36 +-
  src/rb4native/host/lib_network.cpp   |  87 +++++
  src/rb4native/host/runtime.cpp       |  30 +-
  src/rb4native/host/sockets.h         |  24 ++
- 12 files changed, 798 insertions(+), 16 deletions(-)
+ 12 files changed, 818 insertions(+), 16 deletions(-)
  create mode 100644 src/common/logging/credentials.h
  create mode 100644 src/rb4/replacements/online_song.cpp
  create mode 100644 src/rb4native/host/lib_network.cpp
@@ -291,10 +291,10 @@ index 9f947161..4f1f95da 100644
                  if (user.player_index == 1 && user.user_name != name) {
 diff --git a/src/rb4/replacements/online_song.cpp b/src/rb4/replacements/online_song.cpp
 new file mode 100644
-index 00000000..cf3f89c8
+index 00000000..00ccfe11
 --- /dev/null
 +++ b/src/rb4/replacements/online_song.cpp
-@@ -0,0 +1,516 @@
+@@ -0,0 +1,536 @@
 +// SPDX-FileCopyrightText: Copyright 2026 shadPS4 Emulator Project
 +// SPDX-License-Identifier: GPL-2.0-or-later
 +
@@ -807,6 +807,26 @@ index 00000000..cf3f89c8
 +    }
 +}
 +RB4_REPLACE_ONLINE(0xd29250, "OnlineLibrary::InSession", InSession, &original_in_session);
++
++// --- 0xF29850: is a song kept out of the lists? ---
++// Every list of songs the game makes for its server asks this first about each song it has. While downloaded
++// songs still load, one can be there without its data (null), and the game crashed on it. Such a song is
++// left out: the lists are made again later.
++
++bool(PS4_SYSV_ABI* original_is_private)(const u8* song);
++
++bool PS4_SYSV_ABI IsPrivate(const u8* song) {
++    if (!song) {
++        static bool logged = false;
++        if (!logged) {
++            logged = true;
++            Hooks::Log("online: a song was not loaded yet when the game listed its songs, left out");
++        }
++        return true;
++    }
++    return original_is_private(song);
++}
++RB4_REPLACE_ONLINE(0xf29850, "OnlineLibrary::IsPrivate", IsPrivate, &original_is_private);
 +
 +} // namespace
 +

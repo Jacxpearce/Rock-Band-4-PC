@@ -444,7 +444,7 @@ int main(int argc, char** argv) {
         SDL_SetWindowFullscreen(window, fullscreen);
         if (!SteamWantsFullscreen()) {
           app.settings().o.ui_fullscreen = fullscreen;
-          launcher::SaveOptions(app.settings());
+          save();
         }
         continue;
       }

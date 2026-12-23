@@ -497,6 +497,7 @@ void App::Changed() {
 #ifdef GAME_PS4_TITLE_ID
   FitKeyboardInstrument(settings_.o);
 #endif
+  settings_.profile_name = CurrentProfileName();
   if (!SaveOptions(settings_) && !reported) {
     reported = true;
     char text[512];

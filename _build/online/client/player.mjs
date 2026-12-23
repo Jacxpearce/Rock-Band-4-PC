@@ -33,13 +33,27 @@ export function toOnlineId(name) {
   return id.length >= 3 ? id : 'RB4Host';
 }
 
+// The launcher's profile name: from its options, or else what the game kept of it, or ''.
+function profileName() {
+  const options = join(GAME_FOLDER, 'rb4_options.toml');
+  const name = existsSync(options) && /^rb4_profile_name\s*=\s*"(.*)"/m.exec(readFileSync(options, 'utf8'))?.[1];
+  if (name) {
+    return name;
+  }
+  try {
+    const users = JSON.parse(readFileSync(join(GAME_FOLDER, 'user', 'users.json'), 'utf8')).Users.user;
+    return users.find((user) => user.player_index === 1)?.user_name ?? '';
+  } catch { // the game has not run in this folder yet
+    return '';
+  }
+}
+
 // The host's own online ID: the launcher's profile name. When that has changed, the account and its folder
 // are renamed, so its friends and saves stay. A name that somebody has already is not taken.
 export function hostId({ database }) {
-  const options = join(GAME_FOLDER, 'rb4_options.toml');
-  const name = existsSync(options) ? /^rb4_profile_name\s*=\s*"(.*)"/m.exec(readFileSync(options, 'utf8'))?.[1] : '';
-  const wanted = toOnlineId(name ?? '');
-  const before = existsSync(HOST) ? readFileSync(HOST, 'utf8').trim() : wanted;
+  const name = profileName();
+  const before = existsSync(HOST) ? readFileSync(HOST, 'utf8').trim() : toOnlineId(name);
+  const wanted = name ? toOnlineId(name) : before;
   const player = readPlayer(join(PLAYERS, before));
   if (player && before !== wanted) {
     const db = new Database(database);
