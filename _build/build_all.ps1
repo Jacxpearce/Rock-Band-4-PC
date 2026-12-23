@@ -5,8 +5,8 @@
 #   4. the launcher and online play's programs, compiled (also in launcher\launcher_build.log)
 #   5. the package, staged in build\package (not kept anywhere else)
 #   6. the release: ..\Releases\RB4PC-<version> and RB4PC-<version>.zip
-# Every build is a new version, one more than the last: 0.1.5 -> 0.1.6, 0.1.9 -> 0.2.0. After 0.9.9
-# comes 0.9.91, then 0.9.92 and on: never 1.0.0 by itself. It is written
+# Every build is a new version, one more than the last: 0.1.5 -> 0.1.6, 0.1.9 -> 0.2.0. After 0.9.x
+# comes 1.0.0, then 1.0.1 and on. It is written
 # to launcher\res\version.h and README.md's "Latest version" line before compiling, and put back if the build fails.
 # A summary goes to build_all.log. Double-click build_all.bat to run it, or run this file from PowerShell.
 #
@@ -89,7 +89,7 @@ $major = [int]$match.Groups[1].Value
 $minor = [int]$match.Groups[2].Value
 $patch = [int]$match.Groups[3].Value + 1
 if ($major -eq 0 -and $minor -eq 9) {
-    if ($patch -eq 10) { $patch = 91 }  # 0.9.9 -> 0.9.91, never 1.0.0 by itself
+    $major = 1; $minor = 0; $patch = 0  # the last 0.9 -> 1.0.0
 } else {
     if ($patch -gt 9) { $patch = 0; $minor++ }
     if ($minor -gt 9) { $minor = 0; $major++ }
