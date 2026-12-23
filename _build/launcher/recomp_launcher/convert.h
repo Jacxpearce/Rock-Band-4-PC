@@ -25,6 +25,14 @@
 
 namespace launcher {
 
+// Custom songs' conversion (ForgeTool, Onyx; the DLC tab's Clone Hero and Convert sections) is Windows-only for now:
+// on Linux those sections are hidden and no Clone Hero library is read.
+#ifdef _WIN32
+inline constexpr bool kSongConversion = true;
+#else
+inline constexpr bool kSongConversion = false;
+#endif
+
 // A song to convert: a Clone Hero song folder (its song.ini) or a .sng file, with what its metadata names.
 struct ConvertSource {
   std::filesystem::path path;

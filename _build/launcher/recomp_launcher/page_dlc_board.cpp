@@ -92,9 +92,12 @@ void App::DlcSections(const ImRect& window) {
   };
   std::vector<Section> sections = {{Page::kDlc, t_.gx_dlc_official, Icon::kPackage}};
 #ifdef GAME_PS4_TITLE_ID
-  // A PlayStation 4 game: its Clone Hero songs and its songs to convert, in the pages a module would have.
-  sections.push_back({Page::kDlcImport, t_.clone_hero_title, Icon::kFolder});
-  sections.push_back({Page::kDlcCustom, t_.dlc_card_convert, Icon::kSparkles});
+  // A PlayStation 4 game: its Clone Hero songs and its songs to convert, in the pages a module would have (not on
+  // Linux for now: kSongConversion).
+  if (kSongConversion) {
+    sections.push_back({Page::kDlcImport, t_.clone_hero_title, Icon::kFolder});
+    sections.push_back({Page::kDlcCustom, t_.dlc_card_convert, Icon::kSparkles});
+  }
 #else
   if (module_->HasPage(Page::kDlcImport)) sections.push_back({Page::kDlcImport, t_.gx_dlc_import, Icon::kDownload});
   if (module_->HasPage(Page::kDlcCustom)) sections.push_back({Page::kDlcCustom, t_.gx_dlc_custom, Icon::kSparkles});
@@ -163,9 +166,9 @@ void App::DlcBoard(const ImRect& window) {
   if (page_ == Page::kDlc) {
     OfficialDlcBoard(window);
 #ifdef GAME_PS4_TITLE_ID
-  } else if (page_ == Page::kDlcImport) {
+  } else if (kSongConversion && page_ == Page::kDlcImport) {
     CloneHeroBoard(window);
-  } else if (page_ == Page::kDlcCustom) {
+  } else if (kSongConversion && page_ == Page::kDlcCustom) {
     ConvertBoard(window);
 #endif
   } else if (!module_->DrawBoard(page_, window)) {
