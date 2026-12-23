@@ -157,9 +157,7 @@ from that session. They're all in `logs\` next to the game: `RB4Native.log` (the
 
 ##Thanks
 
-- [shadPS4](https://github.com/shadps4-emu/shadPS4) and the [shadPS4-rb4](https://github.com/mothership-q/shadPS4-rb4)
-  fork (GPL-2.0-or-later): the renderer and PS4 libraries
-- The [Bloodborne PC port](https://github.com/Supermedo/bloodborne_pc) (GPL-2.0-or-later): several graphics fixes
+- [Bloodborne PC port](https://github.com/Supermedo/bloodborne_pc) (GPL-2.0-or-later): several graphics fixes
 - [carlallen](https://github.com/carlallen): hid **Get More Songs** ([#8](https://github.com/Jacxpearce/Rock-Band-4-PC/pull/8)) and
   fixed the black screen ([#9](https://github.com/Jacxpearce/Rock-Band-4-PC/pull/9))
 - [shreddingvegeta](https://github.com/shreddingvegeta) online play (RB4PC Online), ultrawide support and the quad permute fix
