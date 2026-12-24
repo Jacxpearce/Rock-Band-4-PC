@@ -1,4 +1,4 @@
-From 7a4265c195a2364f3147faf2d41fe2c275ffd529 Mon Sep 17 00:00:00 2001
+From 863ec4f32439f8bf4439036b09982f6ea15fdd2f Mon Sep 17 00:00:00 2001
 From: RB4Recomp <rb4@local>
 Date: Tue, 22 Dec 2026 21:00:34 +0000
 Subject: [PATCH 2/4] rb4native: build and run on Linux
@@ -14,24 +14,26 @@ The runtime's system calls go through platform.h (threads' ids and names, the ex
  src/rb4native/host/lib_pthread.cpp      | 207 +++++++++++---
  src/rb4native/host/lib_services.cpp     |  45 ++--
  src/rb4native/host/lib_time.cpp         |  31 +--
+ src/rb4native/host/lyrics.cpp           |  10 +-
  src/rb4native/host/options.cpp          |   8 +-
  src/rb4native/host/platform.cpp         | 342 ++++++++++++++++++++++++
  src/rb4native/host/platform.h           |  66 +++++
  src/rb4native/host/quit_prompt.cpp      |  29 +-
  src/rb4native/host/runtime.cpp          | 145 +++++++---
  src/rb4native/host/song_sources.cpp     |  35 ++-
- 15 files changed, 1104 insertions(+), 175 deletions(-)
+ src/rb4native/host/start_menu.cpp       |   5 +-
+ 17 files changed, 1111 insertions(+), 183 deletions(-)
  create mode 100644 src/rb4native/host/platform.cpp
  create mode 100644 src/rb4native/host/platform.h
 
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index 17ed6ce0..27608b86 100644
+index 374ea2e6..4c4465dd 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
-@@ -1221,6 +1221,8 @@ set(RB4NATIVE_SOURCES
-     src/rb4native/host/mounts.h
-     src/rb4native/host/options.cpp
+@@ -1224,6 +1224,8 @@ set(RB4NATIVE_SOURCES
      src/rb4native/host/options.h
+     src/rb4native/host/lyrics.cpp
+     src/rb4native/host/lyrics_text.h
 +    src/rb4native/host/platform.cpp
 +    src/rb4native/host/platform.h
      src/rb4native/host/quit_prompt.cpp
@@ -1381,6 +1383,61 @@ index e5a71f4f..f5f2ed4c 100644
          return;
      }
      std::this_thread::sleep_for(std::chrono::microseconds(us));
+diff --git a/src/rb4native/host/lyrics.cpp b/src/rb4native/host/lyrics.cpp
+index c29af0db..7c277cca 100644
+--- a/src/rb4native/host/lyrics.cpp
++++ b/src/rb4native/host/lyrics.cpp
+@@ -23,13 +23,13 @@
+ #include <vector>
+ 
+ #include <imgui.h>
+-#include <windows.h>
+ 
+ #include "common/types.h"
+ #include "imgui/imgui_layer.h"
+ #include "rb4native/host/log.h"
+ #include "rb4native/host/lyrics_text.h"
+ #include "rb4native/host/options.h"
++#include "rb4native/host/platform.h"
+ #include "rb4native/host/sysv.h"
+ 
+ namespace rb4 {
+@@ -58,7 +58,7 @@ std::mutex g_mutex;
+ std::vector<Line> g_lines;
+ bool g_singer = false;
+ std::atomic<float> g_time{0.0f};
+-std::atomic<u64> g_polled_at{0};  // GetTickCount64
++std::atomic<u64> g_polled_at{0};  // platform::TickMs
+ 
+ void ReadLyrics(const u8* first, const u8* last) {
+     constexpr size_t kNote = 0x40;
+@@ -114,7 +114,7 @@ SYSV void Polled(u8* game, float time) {
+         g_singer = singer;
+     }
+     g_time = time;
+-    g_polled_at = GetTickCount64();
++    g_polled_at = platform::TickMs();
+     reinterpret_cast<SYSV void (*)(u8*, float)>(GameImageBase() + kPolled)(game, time);
+ }
+ 
+@@ -122,7 +122,7 @@ class LyricsLayer final : public ImGui::Layer {
+ public:
+     void Draw() override {
+         // Nothing for a moment: the song is paused, over, or not begun.
+-        if (GetTickCount64() - g_polled_at > 250 || !InSong()) return;
++        if (platform::TickMs() - g_polled_at > 250 || !InSong()) return;
+         const float time = g_time;
+         std::lock_guard lock(g_mutex);
+         if (g_singer) return;
+@@ -200,7 +200,7 @@ void PatchLyrics() {
+     stub[0] = 0x48, stub[1] = 0xB8;
+     std::memcpy(stub + 2, &host, 8);
+     stub[10] = 0xFF, stub[11] = 0xE0;
+-    FlushInstructionCache(GetCurrentProcess(), stub, 16);
++    platform::FlushCode(stub, 16);
+     to = s32(s64(reinterpret_cast<u64>(stub)) - s64(reinterpret_cast<u64>(call) + 5));
+     std::memcpy(call + 1, &to, 4);
+     ImGui::Layer::AddLayer(&g_layer);
 diff --git a/src/rb4native/host/options.cpp b/src/rb4native/host/options.cpp
 index 6b74b46f..961e7927 100644
 --- a/src/rb4native/host/options.cpp
@@ -1828,7 +1885,7 @@ index 00000000..8ffdbf91
 +
 +} // namespace rb4::platform
 diff --git a/src/rb4native/host/quit_prompt.cpp b/src/rb4native/host/quit_prompt.cpp
-index 03607b05..0e00f363 100644
+index 6071cfb4..55cbc5ed 100644
 --- a/src/rb4native/host/quit_prompt.cpp
 +++ b/src/rb4native/host/quit_prompt.cpp
 @@ -18,7 +18,6 @@
@@ -1918,7 +1975,7 @@ index 03607b05..0e00f363 100644
  
  ImFont* Or(ImFont* font) {
 diff --git a/src/rb4native/host/runtime.cpp b/src/rb4native/host/runtime.cpp
-index c4463794..ac8886f2 100644
+index b0498708..5835c7db 100644
 --- a/src/rb4native/host/runtime.cpp
 +++ b/src/rb4native/host/runtime.cpp
 @@ -13,7 +13,14 @@
@@ -1944,7 +2001,7 @@ index c4463794..ac8886f2 100644
  #include "rb4native/host/sockets.h"
  #include "rb4native/loader/linker.h"
  
-@@ -126,6 +134,7 @@ const std::set<std::string> kShadKernel = {
+@@ -128,6 +136,7 @@ const std::set<std::string> kShadKernel = {
      "rVjRvHJ0X6c", // sceKernelVirtualQuery
  };
  
@@ -1952,7 +2009,7 @@ index c4463794..ac8886f2 100644
  std::string Where(u64 address) {
      char text[256];
      HMODULE self = GetModuleHandleW(nullptr);
-@@ -196,6 +205,68 @@ LONG CALLBACK OnException(EXCEPTION_POINTERS* info) {
+@@ -198,6 +207,68 @@ LONG CALLBACK OnException(EXCEPTION_POINTERS* info) {
      LogRecentCalls(GetCurrentThreadId(), 16);
      return EXCEPTION_CONTINUE_SEARCH;
  }
@@ -2021,16 +2078,16 @@ index c4463794..ac8886f2 100644
  
  struct EntryParams {
      s32 argc;
-@@ -390,7 +461,7 @@ void PatchBot() {
-     stub[48] = 0x48, stub[49] = 0xB8;
-     std::memcpy(stub + 50, &bot_hit, 8);
-     stub[58] = 0xFF, stub[59] = 0xE0;
--    FlushInstructionCache(GetCurrentProcess(), stub, 64);
-+    platform::FlushCode(stub, 64);
-     const s32 rel = s32(s64(reinterpret_cast<u64>(stub)) - s64(reinterpret_cast<u64>(ctor) + 5));
-     ctor[0] = 0xE8;  // call stub, then 3 nops
-     std::memcpy(ctor + 1, &rel, 4);
-@@ -449,7 +520,7 @@ void PatchStarSound() {
+@@ -370,7 +441,7 @@ void PatchBot() {
+     };
+     redirect(poll, stub, &BotPoll);
+     redirect(hit, stub + 16, &BotHit);
+-    FlushInstructionCache(GetCurrentProcess(), stub, 32);
++    platform::FlushCode(stub, 32);
+     // The fill's swing: "mov rdi, r13; mov esi, r14d; mov rax, BotFillSwing; call rax" (18 bytes, the
+     // call where the game's was, so the stack is aligned as it was).
+     const u64 fill_swing = reinterpret_cast<u64>(&BotFillSwing);
+@@ -417,7 +488,7 @@ void PatchStarSound() {
      stub[0] = 0x48, stub[1] = 0xB8;
      std::memcpy(stub + 2, &host, 8);
      stub[10] = 0xFF, stub[11] = 0xE0;
@@ -2039,7 +2096,7 @@ index c4463794..ac8886f2 100644
      for (const u64 at : kCalls) {
          const s32 to = s32(s64(reinterpret_cast<u64>(stub)) - s64(g_image.base + at + 5));
          std::memcpy(reinterpret_cast<void*>(g_image.base + at + 1), &to, 4);
-@@ -523,10 +594,10 @@ void PatchDrumNavigation() {
+@@ -512,10 +583,10 @@ void PatchDrumNavigation() {
  
  SYSV void GameExit() {
      Log("the game called its exit function");
@@ -2052,7 +2109,7 @@ index c4463794..ac8886f2 100644
      for (LoadedModule& m : Modules()) {
          if (m.is_executable || m.started) continue;
          if (m.name != "libc" && m.name != "libSceFios2") continue;
-@@ -550,7 +621,6 @@ DWORD WINAPI GameThread(void*) {
+@@ -539,7 +610,6 @@ DWORD WINAPI GameThread(void*) {
          reinterpret_cast<Entry>(m.entry)(&params, &GameExit);
          Log("the game's entry point returned");
      }
@@ -2060,7 +2117,7 @@ index c4463794..ac8886f2 100644
  }
  
  // Where the game's modules are: RB4NATIVE_CODE, else the game folder itself (an eboot.bin
-@@ -568,15 +638,11 @@ fs::path CodeFolder(const fs::path& game_folder, const fs::path& exe_folder) {
+@@ -557,15 +627,11 @@ fs::path CodeFolder(const fs::path& game_folder, const fs::path& exe_folder) {
  }
  
  fs::path EbootFile(const fs::path& game_folder) {
@@ -2078,7 +2135,7 @@ index c4463794..ac8886f2 100644
      const fs::path code = CodeFolder(game_folder, exe_folder);
      Log("game files (/app0): %s", game_folder.string().c_str());
      Log("game code: %s", code.string().c_str());
-@@ -590,13 +656,10 @@ void PrepareImage(const fs::path& game_folder) {
+@@ -579,13 +645,10 @@ void PrepareImage(const fs::path& game_folder) {
          auto m = ReadModule((code / relative).string(), error);
          if (!m) {
              Log("%s", error.c_str());
@@ -2096,7 +2153,7 @@ index c4463794..ac8886f2 100644
          }
          read.push_back(std::move(*m));
      }
-@@ -605,12 +668,17 @@ void PrepareImage(const fs::path& game_folder) {
+@@ -594,12 +657,17 @@ void PrepareImage(const fs::path& game_folder) {
          "game's libc)",
          g_image.modules.size(), (unsigned long long)g_image.base, (unsigned long long)g_image.end,
          g_image.relocations_applied, g_image.imports.size(), g_image.bound_to_libc);
@@ -2117,7 +2174,7 @@ index c4463794..ac8886f2 100644
      }
      std::memcpy(memory, g_image.memory.data(), g_image.memory.size());
      GrowGpuHeap();
-@@ -648,7 +716,7 @@ void InstallOnlineReplacements() {
+@@ -640,7 +708,7 @@ void InstallOnlineReplacements() {
              return;
          }
          const size_t installed = Rb4::Hooks::InstallOnline(p.base, p.module.path, {stubs, kStubsSize});
@@ -2126,7 +2183,7 @@ index c4463794..ac8886f2 100644
          Log("replacements for online play: %zu", installed);
      }
  }
-@@ -657,9 +725,14 @@ void RunGame(Core::Loader::SymbolsResolver& hle, const std::vector<std::string>&
+@@ -649,9 +717,14 @@ void RunGame(Core::Loader::SymbolsResolver& hle, const std::vector<std::string>&
      g_args = args;
      if (!g_prepared) {
          Log("the game's code was not prepared");
@@ -2142,7 +2199,7 @@ index c4463794..ac8886f2 100644
  
      // shadPS4's memory manager learns about the game's code (as for RB4Game.dll), then its
      // flexible memory size from the game's process parameters (as its linker does).
-@@ -771,27 +844,23 @@ void RunGame(Core::Loader::SymbolsResolver& hle, const std::vector<std::string>&
+@@ -763,27 +836,23 @@ void RunGame(Core::Loader::SymbolsResolver& hle, const std::vector<std::string>&
          for (const Segment& s : p.module.segments) {
              if (s.type != 1) continue;  // RELRO stays writable
              const bool x = s.flags & 1, w = s.flags & 2;
@@ -2176,7 +2233,7 @@ index c4463794..ac8886f2 100644
  }
  
  } // namespace
-@@ -806,11 +875,13 @@ u64 GameImageBase() {
+@@ -810,11 +879,13 @@ void ForgetAutoplay() {
  namespace Rb4Native {
  
  void InstallHooks() {
@@ -2280,6 +2337,31 @@ index 42cf96eb..b9912bb0 100644
              const u64 stub_address = reinterpret_cast<u64>(stub);
              std::memcpy(at(kHeaderSlot), &stub_address, 8);
              unsigned char* p = at(kHeaderAt);
+diff --git a/src/rb4native/host/start_menu.cpp b/src/rb4native/host/start_menu.cpp
+index 7afa2ed5..c7facd93 100644
+--- a/src/rb4native/host/start_menu.cpp
++++ b/src/rb4native/host/start_menu.cpp
+@@ -22,10 +22,9 @@
+ #include <cstdio>
+ #include <cstring>
+ 
+-#include <windows.h>
+-
+ #include "common/types.h"
+ #include "rb4native/host/log.h"
++#include "rb4native/host/platform.h"
+ #include "rb4native/host/sysv.h"
+ 
+ namespace rb4 {
+@@ -223,7 +222,7 @@ void PatchStartMenu() {
+         const s32 rel = s32(s64(reinterpret_cast<u64>(stub)) - s64(base + calls[i].at + 5));
+         std::memcpy(reinterpret_cast<void*>(base + calls[i].at + 1), &rel, 4);
+     }
+-    FlushInstructionCache(GetCurrentProcess(), stubs, std::size(calls) * 16);
++    platform::FlushCode(stubs, std::size(calls) * 16);
+     Log("start menu: %s added", kPage);
+ }
+ 
 -- 
 2.53.0
 
