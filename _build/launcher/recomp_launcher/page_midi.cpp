@@ -591,8 +591,8 @@ void App::MidiControlRows(std::vector<ControlRow>& rows) {
     row.group = "Pads and cymbals";
     row.group_note = "already set for most kits";
     row.label = "Preset notes";
-    row.desc = "The notes most kits send are given to the pads already. None takes them all away, so that only the notes you "
-               "assign below play; those you have assigned stay. To empty a single pad, clear it.";
+    row.desc = "The notes most kits send are given to the pads already. None empties every pad, those you assigned "
+               "yourself too, for you to assign them all below. To empty a single pad, clear it.";
     row.values = {"Most kits", "None"};
     row.index = HasUsualNotes(notes) ? 0 : 1;
     row.default_index = 0;
@@ -601,8 +601,9 @@ void App::MidiControlRows(std::vector<ControlRow>& rows) {
       if (index == 0) {
         std::erase_if(kept, [](const auto& entry) { return entry.second == NoPad() && UsualPad(entry.first) >= 0; });
       } else {
+        kept.clear();
         for (const Pad& pad : Pads()) {
-          for (int note : pad.notes) kept.try_emplace(note, NoPad());
+          for (int note : pad.notes) kept[note] = NoPad();
         }
       }
       settings_.o.midi_notes = NotesText(kept);
