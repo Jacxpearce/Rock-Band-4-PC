@@ -1456,6 +1456,8 @@ std::vector<int> PlayersOf(const std::vector<std::string>& keys, const std::arra
       }
     }
   }
+  // The only controller there is, given to no one: player 1's, whose own is not connected.
+  if (keys.size() == 1 && !player_of[0]) player_of[0] = 1;
   for (size_t i = 0; i < keys.size(); ++i) {
     if (player_of[i]) continue;
     for (int n = 0; n < 4; ++n) {

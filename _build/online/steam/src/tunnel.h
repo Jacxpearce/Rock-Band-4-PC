@@ -16,6 +16,11 @@
 // Both sides must have the same. The host announces it to friends in Steam.
 constexpr const char* kPresenceKey = "rb4pc_online";
 constexpr const char* kTunnelVersion = "1";
+constexpr const char* kGuestsKey = "rb4pc_guests"; // announced while friends are connected to the host
+
+// Exit codes that client/online.mjs reads.
+constexpr int kGoOn = 3;    // join: nobody hosts, or not any more. host: join the friend who does
+constexpr int kNotThem = 4; // join: no host was chosen, or theirs is another version
 
 // The server's ports on the host (server/config.mjs). A player's PC has the same ones.
 constexpr uint16_t kTcpPorts[] = {31313, 31315, 8460};
@@ -28,6 +33,7 @@ extern std::atomic<bool> g_quit; // set when the window is closed
 
 void PrepareProgram(); // console, sockets, timer
 void Say(const std::string& text);
+void QuitWithInput(); // the program that started this one holds its input open
 int Fail(const std::string& why); // says it, and returns main's result
 bool Hidden(); // run without a window by the launcher (RB4_ONLINE_HIDDEN)
 sockaddr_in Address(const char* ip, uint16_t port);

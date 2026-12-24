@@ -5,8 +5,8 @@
 #   4. the launcher and online play's programs, compiled (also in launcher\launcher_build.log)
 #   5. the package, staged in build\package (not kept anywhere else)
 #   6. the release: ..\Releases\RB4PC-<version> and RB4PC-<version>.zip
-# Every build is a new version, one more than the last: 0.1.5 -> 0.1.6, 0.1.9 -> 0.2.0. After 0.9.x
-# comes 1.0.0, then 1.0.1 and on. It is written
+# Every build is a new version, one more than the last: 0.1.5 -> 0.1.6, 0.1.9 -> 0.2.0. After 0.9.9
+# comes 0.9.91, then 0.9.92 and on: never 1.0.0 by itself. It is written
 # to launcher\res\version.h and README.md's "Latest version" line before compiling, and put back if the build fails.
 # A summary goes to build_all.log. Double-click build_all.bat to run it, or run this file from PowerShell.
 #
@@ -89,7 +89,7 @@ $major = [int]$match.Groups[1].Value
 $minor = [int]$match.Groups[2].Value
 $patch = [int]$match.Groups[3].Value + 1
 if ($major -eq 0 -and $minor -eq 9) {
-    $major = 1; $minor = 0; $patch = 0  # the last 0.9 -> 1.0.0
+    if ($patch -eq 10) { $patch = 91 }  # 0.9.9 -> 0.9.91, never 1.0.0 by itself
 } else {
     if ($patch -gt 9) { $patch = 0; $minor++ }
     if ($minor -gt 9) { $minor = 0; $major++ }
@@ -269,6 +269,29 @@ CopyFiles (Join-Path $Online 'steam') 'valve.mjs' (Join-Path $onlineOut 'steam')
 foreach ($program in $onlinePrograms) {
     Copy-Item -LiteralPath (Join-Path $Online $program) -Destination (Folder (Split-Path (Join-Path $onlineOut $program) -Parent)) -Force
 }
+# Node.js (MIT), which the server runs on: its own node.exe, in online\node\. Downloaded once into cache\, and used only
+# when it is signed by the OpenJS Foundation, who make it.
+$NodeVersion = 'v24.24.0'
+$NodeExe = Join-Path (Folder (Join-Path $Root 'cache')) "node-$NodeVersion-win-x64.exe"
+if (-not (Test-Path -LiteralPath $NodeExe)) {
+    try {
+        Say "downloading Node.js $NodeVersion"
+        [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+        $ProgressPreference = 'SilentlyContinue'  # its bar makes a download many times slower
+        Invoke-WebRequest -UseBasicParsing -Uri "https://nodejs.org/dist/$NodeVersion/win-x64/node.exe" -OutFile "$NodeExe.part"
+        Move-Item -LiteralPath "$NodeExe.part" -Destination $NodeExe -Force
+    } catch {
+        Remove-Item -LiteralPath "$NodeExe.part" -Force -ErrorAction SilentlyContinue
+        Finish 48 "Node.js could not be downloaded: $_"
+    }
+}
+$signature = Get-AuthenticodeSignature -LiteralPath $NodeExe
+if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'O="?OpenJS Foundation' -or (& $NodeExe --version) -ne $NodeVersion) {
+    Finish 49 "$NodeExe is not Node.js $NodeVersion signed by the OpenJS Foundation: delete it and build again"
+}
+Copy-Item -LiteralPath $NodeExe -Destination (Join-Path (Folder (Join-Path $onlineOut 'node')) 'node.exe') -Force
+Copy-Item -LiteralPath (Join-Path $Online 'third_party\node\LICENSE') -Destination (Join-Path $Out 'licenses\Node.js.txt') -Force
+Say "Node.js $NodeVersion copied into online\node\"
 Copy-Item -LiteralPath (Join-Path $Online 'third_party\raknet\LICENSE') -Destination (Join-Path $Out 'licenses\RakNet-BSD.txt') -Force
 Copy-Item -LiteralPath (Join-Path $Online 'third_party\raknet\PATENTS') -Destination (Join-Path $Out 'licenses\RakNet-PATENTS.txt') -Force
 # ForgeTool, the LibForge fork's command line (LGPL 2.1, D:\LibForge-RE\LibForge): the Convert tab's converter, in

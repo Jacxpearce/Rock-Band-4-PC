@@ -26,10 +26,10 @@ export function isThisPc({ remoteAddress, localAddress }) {
   return remoteAddress === localAddress || /^(::ffff:)?127\.|^::1$/.test(remoteAddress ?? '');
 }
 
-// Whether this project's own rule is there, for this address.
+// Whether this project's own rule is there, for this address and this Node.js.
 export function firewallIsOpen(address) {
-  const { status, stdout } = spawnSync('netsh', ['advfirewall', 'firewall', 'show', 'rule', `name=${RULE}`], { encoding: 'utf8' });
-  return status === 0 && stdout.includes(`${address}/32`);
+  const { status, stdout } = spawnSync('netsh', ['advfirewall', 'firewall', 'show', 'rule', `name=${RULE}`, 'verbose'], { encoding: 'utf8' });
+  return status === 0 && stdout.includes(`${address}/32`) && stdout.toLowerCase().includes(process.execPath.toLowerCase());
 }
 
 // Two rules that let others reach the server's ports on this address only.

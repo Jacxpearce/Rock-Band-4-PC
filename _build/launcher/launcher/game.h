@@ -18,12 +18,11 @@
 namespace launcher::game {
 
 // Where each of GXNova's modules runs (launcher 4.0, gxnova_mode.h): standalone, or under RecompLauncher.
-// No save backups: they back up an Xbox profile's saves, and Rock Band 4's are the emulator's (user\savedata).
 inline constexpr gxnova::ModuleTable kModules = {{
     gxnova::kDefaultModules[gxnova::Module::kUpdates],
     gxnova::kDefaultModules[gxnova::Module::kDiscInstall],
     gxnova::kDefaultModules[gxnova::Module::kShaderPrep],
-    gxnova::kNowhere,  // kSaveBackups
+    gxnova::kDefaultModules[gxnova::Module::kSaveBackups],
     gxnova::kDefaultModules[gxnova::Module::kGameInputInstall],
     gxnova::kDefaultModules[gxnova::Module::kDataMove],
 }};

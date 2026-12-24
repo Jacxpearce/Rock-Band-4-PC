@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <thread>
 
 namespace {
 
@@ -42,6 +43,14 @@ void Say(const std::string& text) {
     GetLocalTime(&now);
     std::printf("%02d:%02d:%02d  %s\n", now.wHour, now.wMinute, now.wSecond, text.c_str());
     std::fflush(stdout);
+}
+
+void QuitWithInput() {
+    std::thread([] {
+        while (std::getchar() != EOF) {
+        }
+        g_quit = true;
+    }).detach();
 }
 
 bool Hidden() {

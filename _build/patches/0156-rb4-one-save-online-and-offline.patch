@@ -1,0 +1,57 @@
+From b7bbb52d5a2ea92c1146767e1897e9aadba0baa5 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 23 Dec 2026 14:31:10 -0500
+Subject: [PATCH] rb4: online play uses the normal game's saves and trophies
+
+---
+ src/common/path_util.cpp | 19 ++++++++++++++-----
+ 1 file changed, 14 insertions(+), 5 deletions(-)
+
+diff --git a/src/common/path_util.cpp b/src/common/path_util.cpp
+index 4c843d12..5db12455 100644
+--- a/src/common/path_util.cpp
++++ b/src/common/path_util.cpp
+@@ -91,11 +91,7 @@ static std::optional<std::filesystem::path> GetBundleParentDirectory() {
+ // the game may set elsewhere. When there is no user\ yet, %APPDATA%\RB4Recomp is kept if an earlier
+ // version (0.1.4 to 0.1.7, which made no user\) already put a player's data there; otherwise user\ is
+ // made, and %APPDATA%\RB4Recomp is used only where the game's folder cannot be written.
+-static std::filesystem::path Rb4UserDir() {
+-    // An online player's own folder (online\client\play.ps1), made before the game starts.
+-    if (const wchar_t* own = _wgetenv(L"RB4_USER_DIR"); own && *own) {
+-        return own;
+-    }
++static std::filesystem::path Rb4NormalUserDir() {
+     std::wstring exe(32768, L'\0');
+     const DWORD length = GetModuleFileNameW(nullptr, exe.data(), DWORD(exe.size()));
+     exe.resize(length);
+@@ -115,6 +111,14 @@ static std::filesystem::path Rb4UserDir() {
+     }
+     return roaming;
+ }
++static std::filesystem::path Rb4UserDir() {
++    // An online player's own folder (online\client\play.ps1), made before the game starts: settings
++    // and sign-in. The saves and trophies are the normal game's (HomeDir below).
++    if (const wchar_t* own = _wgetenv(L"RB4_USER_DIR"); own && *own) {
++        return own;
++    }
++    return Rb4NormalUserDir();
++}
+ #endif
+ 
+ static auto UserPaths = [] {
+@@ -172,7 +176,12 @@ static auto UserPaths = [] {
+     create_path(PathType::CacheDir, user_dir / CACHE_DIR);
+     create_path(PathType::FontsDir, user_dir / FONTS_DIR);
+     create_path(PathType::TrophyDir, user_dir / TROPHY_DIR);
++#ifdef _WIN32
++    // One save, online or not.
++    create_path(PathType::HomeDir, Rb4NormalUserDir() / HOME_DIR);
++#else
+     create_path(PathType::HomeDir, user_dir / HOME_DIR);
++#endif
+     create_path(PathType::CustomModulesDir, user_dir / CUSTOM_MODULES_DIR);
+     create_path(PathType::LicensesDir, user_dir / LICENSES_DIR);
+ 
+-- 
+2.43.0
+

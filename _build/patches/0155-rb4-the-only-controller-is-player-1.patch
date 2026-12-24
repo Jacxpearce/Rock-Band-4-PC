@@ -1,0 +1,85 @@
+From d844ccca6987348cb0686cf002720565386cfda3 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 23 Dec 2026 14:28:51 -0500
+Subject: [PATCH] rb4: the only controller connected is player 1's, although
+ another was chosen for him (as player 2 it opened another save)
+
+---
+ src/input/controller.cpp       |  3 +++
+ src/rb4/controller_remap.cpp   | 10 ++++++++++
+ src/rb4/controller_remap.h     |  4 ++++
+ src/rb4native/host/lib_pad.cpp |  1 +
+ 4 files changed, 18 insertions(+)
+
+diff --git a/src/input/controller.cpp b/src/input/controller.cpp
+index 29ab2801..6b6cda0f 100644
+--- a/src/input/controller.cpp
++++ b/src/input/controller.cpp
+@@ -331,6 +331,9 @@ void GameControllers::TryOpenSDLControllers() {
+             }
+         }
+ 
++        if (!assigned_slot && !slot_taken[0] && Rb4::Remap::IsLoneController(id, controller_count)) {
++            assigned_slot = 0;
++        }
+         for (int i = 0; i < 4; i++) {
+             if (assigned_slot ? i != *assigned_slot : !assigned_controller(i).empty()) {
+                 continue;
+diff --git a/src/rb4/controller_remap.cpp b/src/rb4/controller_remap.cpp
+index bcbcce05..0529ce9d 100644
+--- a/src/rb4/controller_remap.cpp
++++ b/src/rb4/controller_remap.cpp
+@@ -3,6 +3,7 @@
+ 
+ #include <algorithm>
+ #include <array>
++#include <atomic>
+ #include <cctype>
+ #include <cstdio>
+ #include <mutex>
+@@ -394,6 +395,15 @@ bool IsController(SDL_Gamepad* gamepad, std::string_view key) {
+     return gamepad && SameController(gamepad, key);
+ }
+ 
++bool IsLoneController(SDL_JoystickID id, int connected) {
++    // Remembered: the two parts that hand controllers out ask at different times.
++    static std::atomic<SDL_JoystickID> lone{0};
++    if (connected == 1) {
++        lone = id;
++    }
++    return lone == id;
++}
++
+ bool Button(SDL_Gamepad* gamepad, SDL_GamepadButton target) {
+     std::scoped_lock lock{g_mutex};
+     const int control = ControlOfButton(target);
+diff --git a/src/rb4/controller_remap.h b/src/rb4/controller_remap.h
+index b273b246..57d14558 100644
+--- a/src/rb4/controller_remap.h
++++ b/src/rb4/controller_remap.h
+@@ -35,6 +35,10 @@ bool Button(SDL_Gamepad* gamepad, SDL_GamepadButton target);
+ // driver gives the same controller another GUID and maybe a serial number (XInput in the launcher,
+ // HIDAPI or Raw Input here).
+ bool IsController(SDL_Gamepad* gamepad, std::string_view key);
++// Whether the controller `id`, given to no player, is player 1's although another one, not connected,
++// was given to him: it is the only one of the `connected`, or was when it was first asked about. As
++// player 2 it would open another user's save.
++bool IsLoneController(SDL_JoystickID id, int connected);
+ // A trigger (`target` LEFT_TRIGGER or RIGHT_TRIGGER) as the layout presses it; other axes as they are.
+ int Axis(SDL_Gamepad* gamepad, SDL_GamepadAxis target);
+ 
+diff --git a/src/rb4native/host/lib_pad.cpp b/src/rb4native/host/lib_pad.cpp
+index 247e098c..b6e52e1a 100644
+--- a/src/rb4native/host/lib_pad.cpp
++++ b/src/rb4native/host/lib_pad.cpp
+@@ -166,6 +166,7 @@ void ScanControllers() {
+                 break;
+             }
+         }
++        if (slot < 0 && !g_players[0].gamepad && Rb4::Remap::IsLoneController(id, count)) slot = 1;
+         if (slot < 0) {
+             for (int i = 1; i <= 4; ++i) {
+                 if (!g_players[size_t(i - 1)].gamepad && AssignedController(i).empty()) {
+-- 
+2.43.0
+

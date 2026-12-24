@@ -96,6 +96,11 @@ export class Database {
     return result.changes ? { account: this.account(onlineId) } : { error: 'exists' };
   }
 
+  async setPassword(id, password) {
+    const salt = randomBytes(16);
+    this.#sql('UPDATE account SET password_hash = ?, password_salt = ? WHERE id = ?').run(await derive(password, salt, 32), salt, id);
+  }
+
   // False when the name is taken or not a name.
   renameAccount(from, to) {
     return ONLINE_ID.test(to) && this.#sql('UPDATE OR IGNORE account SET online_id = ? WHERE online_id = ?').run(to, from).changes === 1;

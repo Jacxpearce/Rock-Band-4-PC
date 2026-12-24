@@ -12,7 +12,7 @@
   <a href="https://discord.gg/GzQ2yq6QhM"><img src="https://img.shields.io/badge/Discord-Join%20the%20server-5865F2?logo=discord&logoColor=white" alt="Discord: join the server" title="Join the Discord server"></a>
 </p>
 
-**Latest version: 1.0.0**
+**Latest version: 1.0.3**
 
 > [!IMPORTANT]
 > **The game is not included.** This project and its releases contain no game code, data, art or keys. You need your
@@ -71,11 +71,12 @@ game, add-ons, saves and settings. Turn on beta versions there to get pre-releas
 
 **Play online with friends, thanks to [shreddingvegeta](https://github.com/shreddingvegeta)**
 
-- **Private online play:** the launcher's **Online** tab. One player hosts and friends join from their own PC. It never
-  contacts Sony or Harmonix.
-- **Through Steam:** your Steam friends join without an invitation. Playing over a VPN works too, with an invitation file.
+- **One switch:** turn on **Online** in the launcher, then press Play. Your friends do the same: whoever is first has the
+  server and the others join by themselves. It never contacts Sony or Harmonix.
+- **Through Steam:** Steam has to be open, and you need to be Steam friends. Playing over a VPN works too, with the files in
+  `online\`.
 - **Pick songs and play them together**, with everyone's scores. Up to three players have been tested so far.
-- **Your normal saves stay as they are:** online play uses its own copy.
+- **One save:** online and offline play share your normal save and trophies.
 - Don't open the server to the internet: sign-ins aren't encrypted, so use Steam or a VPN only.
 
 **Custom Characters and songs**
@@ -123,7 +124,7 @@ game, add-ons, saves and settings. Turn on beta versions there to get pre-releas
 | **Play** | Starts the game, with your profile. |
 | **DLC** | Install `.pkg` add-ons; your Clone Hero library, with a source for each of its folders; convert Clone Hero songs and Rock Band 2 and 3 packages (with their source); turn your songs on or off. |
 | **Mods** | Your custom characters: add a mod's folder, turn each one on or off, choose male or female, see which Rock Shop costume it wears. |
-| **Online** | Host a game, join a Steam friend, or join with an invitation. |
+| **Online** | One switch to play online with your Steam friends. |
 | **Trophies** | Your trophies, unlocked and locked. |
 | **Controls** | One table: each controller's player, instrument, auto strum, buttons and whammy/tilt calibration; the keyboard and the microphone below it. |
 | **Settings** | One page of cards: Display, Graphics, Game and Updates. |

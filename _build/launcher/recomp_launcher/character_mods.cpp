@@ -1791,16 +1791,155 @@ bool HideMenuStore(Bytes& scene) {
   return true;
 }
 
-// The main menu's scene, fixed for a PC.
+// ---- the Start menu: a page of the port's own ----
+
+// The game's compiled scripts (.dta_dta_ps4): a byte 1, then nested arrays (an id, 16-bit count and line, the nodes).
+struct Script {
+  uint32_t type = 0;
+  uint32_t value = 0;         // a number's four bytes
+  std::string text;           // a symbol's, string's, variable's or directive's
+  uint32_t id = 1;            // an array's
+  uint16_t line = 1;
+  std::vector<Script> nodes;
+  bool IsArray() const { return type == 16 || type == 17 || type == 19; }  // ( ), { }, [ ]
+  bool Is(const char* symbol) const { return type == 5 && text == symbol; }
+  Script* Find(const char* symbol) {  // the first array in it headed by the symbol
+    for (Script& n : nodes) if (n.IsArray() && !n.nodes.empty() && n.nodes[0].Is(symbol)) return &n;
+    return nullptr;
+  }
+};
+void ReadScriptArray(Reader& r, Script& a, int depth = 0) {
+  if (depth > 64) Fail("a script is nested too deep");
+  a.id = r.U32();
+  const uint16_t count = r.U16();
+  a.line = r.U16();
+  a.nodes.resize(count);
+  for (Script& n : a.nodes) {
+    n.type = r.U32();
+    if (n.IsArray()) ReadScriptArray(r, n, depth + 1);
+    else if (n.type == 2 || n.type == 5 || n.type == 7 || n.type == 18 || (n.type >= 32 && n.type <= 37)) n.text = r.Str(r.U32());
+    else if (n.type == 0 || n.type == 1 || n.type == 6 || n.type == 8 || n.type == 9) n.value = r.U32();
+    else Fail("a script has a part this does not read");
+  }
+}
+void WriteScriptArray(Bytes& b, const Script& a) {
+  PutU32(b, a.id);
+  PutU32(b, uint32_t(a.nodes.size()) | uint32_t(a.line) << 16);
+  for (const Script& n : a.nodes) {
+    PutU32(b, n.type);
+    if (n.IsArray()) {
+      WriteScriptArray(b, n);
+    } else if (n.type == 2 || n.type == 5 || n.type == 7 || n.type == 18 || n.type >= 32) {
+      PutU32(b, uint32_t(n.text.size()));
+      b.insert(b.end(), n.text.begin(), n.text.end());
+    } else {
+      PutU32(b, n.value);
+    }
+  }
+}
+// A script from its text (whole numbers, symbols, 'symbols with spaces', $variables and the three brackets).
+std::vector<Script> ParseScript(const char*& p, char end = 0) {
+  std::vector<Script> out;
+  for (;;) {
+    while (*p == ' ' || *p == '\n') ++p;
+    if (*p == end) {
+      if (*p) ++p;
+      return out;
+    }
+    Script n;
+    if (*p == '(' || *p == '{' || *p == '[') {
+      const char open = *p++;
+      n.type = open == '(' ? 16 : open == '{' ? 17 : 19;
+      n.nodes = ParseScript(p, open == '(' ? ')' : open == '{' ? '}' : ']');
+    } else if (*p == '\'') {
+      n.type = 5;
+      for (++p; *p != '\''; ++p) n.text.push_back(*p);
+      ++p;
+    } else {
+      while (!std::strchr(" \n(){}[]", *p)) n.text.push_back(*p++);  // strchr finds the text's end too
+      if (n.text[0] == '$') {
+        n.type = 2;
+        n.text.erase(0, 1);
+      } else if (std::isdigit(static_cast<unsigned char>(n.text.back())) && (n.text[0] == '-' || std::isdigit(static_cast<unsigned char>(n.text[0])))) {
+        n.value = uint32_t(std::stoi(n.text));
+        n.text.clear();
+      } else {
+        n.type = 5;
+      }
+    }
+    out.push_back(std::move(n));
+  }
+}
+
+// Our page, one more state of the menu (84: the game's go from 0 to 83). Its rows: rb4pc_song_speed is RB4.exe's
+// (start_menu.cpp), which gives the speed's row its words. "overshell_return" is the game's own word for Return.
+constexpr const char* kStartMenuPage = R"(
+(84
+  (view {$this get_auto_list_view})
+  (enter
+    {$this setup_confirm_actions 'RB4PC Settings'
+      ({rb4pc_song_speed} Faster Slower 'Normal Speed' overshell_return)})
+  (SELECT_MSG
+    {local $list_data {($objId UIListCom) get_data_in_column token}}
+    {switch $list_data
+      (Faster {rb4pc_song_speed 5 {$this get_ui_list}})
+      (Slower {rb4pc_song_speed -5 {$this get_ui_list}})
+      ('Normal Speed' {rb4pc_song_speed 0 {$this get_ui_list}})
+      (overshell_return {$this show_state kState_Options})}
+    {$this trigger_select_effects})
+  (on_cancel {$this show_state kState_Options} {$this trigger_cancel_effects})
+  (on_start ($user) {$this leave_options} {$this trigger_start_effects})))";
+// The way to it from the Start menu's list: the row asked for before the game makes its list, and what it opens.
+constexpr const char* kStartMenuRow = "{rb4pc_menu_row}";
+constexpr const char* kStartMenuCase = "('RB4PC Settings' {$this show_state 84} {$this trigger_select_effects})";
+
+// Adds them to the Start menu's script (slot_states.dta). Everything of the game's stays.
+bool AddStartMenuPage(Bytes& file) {
+  Reader r(file, false);
+  if (r.U8() != 1) return false;
+  Script root;
+  ReadScriptArray(r, root);
+  if (r.o != file.size()) return false;
+  Script* options = root.Find("kState_Options");
+  Script* enter = options ? options->Find("enter") : nullptr;
+  Script* select = options ? options->Find("SELECT_MSG") : nullptr;
+  Script* branch = select ? select->Find("if_else") : nullptr;
+  Script* choices = branch ? branch->Find("switch") : nullptr;
+  if (!enter || !choices || !choices->Find("instrument_options")) return false;
+  const char* row = kStartMenuRow;
+  const char* choice = kStartMenuCase;
+  const char* page = kStartMenuPage;
+  enter->nodes.insert(enter->nodes.begin() + 1, ParseScript(row)[0]);
+  choices->nodes.push_back(ParseScript(choice)[0]);
+  root.nodes.push_back(ParseScript(page)[0]);
+  file.assign(1, 1);
+  WriteScriptArray(file, root);
+  return true;
+}
+
+// The game's screens, fixed for a PC.
 std::vector<std::pair<std::string, Bytes>> ScreenFixes(const ArkIndex& index) {
   std::vector<std::pair<std::string, Bytes>> out;
-  const std::string path = "ui/main_menu/main_menu.scene_ps4";
-  if (!index.Has(path)) return out;
-  Bytes scene = index.Load(path);
-  const bool gradient = FoldMenuGradient(scene), store = HideMenuStore(scene);
-  if (!gradient) Log("main menu: the gradient was not found, left as it is");
-  if (!store) Log("main menu: Get More Songs was not found, left as it is");
-  if (gradient || store) out.emplace_back(path, std::move(scene));
+  const std::string menu = "ui/main_menu/main_menu.scene_ps4";
+  if (index.Has(menu)) {
+    Bytes scene = index.Load(menu);
+    const bool gradient = FoldMenuGradient(scene), store = HideMenuStore(scene);
+    if (!gradient) Log("main menu: the gradient was not found, left as it is");
+    if (!store) Log("main menu: Get More Songs was not found, left as it is");
+    if (gradient || store) out.emplace_back(menu, std::move(scene));
+  }
+  const std::string start = "ui/overshell/slot_states/slot_states.dta_dta_ps4";
+  if (index.Has(start)) {
+    Bytes script = index.Load(start);
+    bool added = false;
+    try {
+      added = AddStartMenuPage(script);
+    } catch (const std::exception& e) {
+      Log("start menu: %s", e.what());
+    }
+    if (added) out.emplace_back(start, std::move(script));
+    else Log("start menu: not as this knows it, left without our page");
+  }
   return out;
 }
 
@@ -1839,7 +1978,7 @@ void ReadState(const fs::path& folder, Character& c) {
 
 // What the built files hold beyond the characters (ScreenFixes): a new one rebuilds them once.
 constexpr const char* kStampFile = "rb4_mods.txt";
-constexpr const char* kFilesVersion = "screen fixes 2";
+constexpr const char* kFilesVersion = "screen fixes 3";
 
 Library ScanFolder(const fs::path& folder) {
   Library lib;

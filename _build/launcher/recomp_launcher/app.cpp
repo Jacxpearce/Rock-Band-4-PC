@@ -149,6 +149,7 @@ App::App(Settings settings, uint32_t language)
   }
   updated_from_ = CommandLineValue(L"--launcher_updated_from=");
   CleanUpAfterUpdate(exe_dir_);
+  if (!installing_ && settings_.o.online_play) online_.Start(exe_dir_, L"online.cmd");
   if (!installing_ && settings_.o.check_updates && !update_url_.empty()) {
     CheckForUpdatesNow();
   }
@@ -249,6 +250,21 @@ bool App::RefusePlayWithoutSetup() {
   return true;
 }
 
+bool App::RefusePlayUntilOnline() {
+  if (!settings_.o.online_play || play_offline_ || !online_.Ready().empty()) return false;
+  result_ = Result::kNone;
+  const std::vector<std::string>& lines = online_.Lines();
+  AskConfirm("You are not online yet",
+             (lines.empty() ? std::string("Online play is starting.") : lines.back()) +
+                 "\n\nWait a moment and press Play again, or play offline. The Online tab says how it goes.",
+             "Play offline", [this] {
+               play_offline_ = true;
+               result_ = Result::kPlay;
+             });
+  confirm_.cancel_label = "Wait";
+  return true;
+}
+
 bool App::Busy() const {
   Update::State update = update_.Get().state;
   bool updating = update == Update::State::kDownloading || update == Update::State::kVerifying ||
@@ -261,7 +277,7 @@ bool App::Busy() const {
          std::chrono::steady_clock::now() < notice_until_ || achievements_loading_.valid() ||
          std::chrono::steady_clock::now() < settings_moving_until_ ||
          profile_games_loading_.valid() ||
-         game_running_ || update_check_.valid() || updating || dlc_scan_.valid() || dlc_listing_.valid() ||
+         game_running_ || (page_ == Page::kOnlineTab && settings_.o.online_play) || update_check_.valid() || updating || dlc_scan_.valid() || dlc_listing_.valid() ||
          dlc_freeing_.valid() || dlc_free_confirm_ || dlc_search_.valid() ||
          dlc_install_.Get().state == DlcInstall::State::kRunning || mic_meter_.stream || preparing_ ||
          mod_packs_scan_.valid() || mod_pack_adding_.valid() ||
@@ -565,6 +581,7 @@ std::string App::UpdatedFromArgument() const {
 
 void App::GameStarted() {
   result_ = Result::kNone;
+  play_offline_ = false;
   CloseMicMeter();
   game_running_ = true;
   game_exit_code_ = 0;
@@ -583,6 +600,7 @@ void App::GameStarted() {
 void App::StartFailed(std::string why, std::string code) {
   start_error_ = std::move(why);
   start_error_code_ = std::move(code);
+  play_offline_ = false;
 }
 
 void App::GameExited(uint32_t exit_code) {

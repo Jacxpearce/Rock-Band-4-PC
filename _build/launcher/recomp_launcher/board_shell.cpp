@@ -15,7 +15,6 @@
 #include "game.h"
 #include "launcher_log.h"
 #include "launcher_version.h"
-#include "online_run.h"
 #include "pages.h"
 #include "ui/backdrop.h"
 #include "ui/board.h"
@@ -74,128 +73,80 @@ void App::PageBackground(const ImRect& window) {
 }
 
 void App::OnlineBoard(const ImRect& window) {
-  // Hosting, inviting and joining: a row each. Hosting and joining run online\'s scripts without a window, and what they
-  // say is shown under the rows; inviting asks for a name, in a window.
-  static OnlineRun run;
-  const bool running = run.Running();
+  // One switch: on, this PC joins a Steam friend who is online, or is the one that friends join (online_run.h). The
+  // game is started from Home, as always.
+  Options& o = settings_.o;
+  const bool running = online_.Running();
   constexpr Type kTitle{Font::kTitle, 44, -0.02f};
   constexpr Type kIntro{Font::kUiRegular, 20};
   constexpr Type kName{Font::kUiBold, 22};
   constexpr Type kText{Font::kUiRegular, 17};
-  struct Action {
-    const char* label;
-    const wchar_t* script;
-    bool window = false;
-  };
-  struct Row {
-    Icon icon;
-    const char* name;
-    const char* text;
-    std::vector<Action> actions;
-  };
-  const Row rows[] = {
-      {Icon::kUpload, "Join a friend", "Through Steam: they host, you join. Over a VPN: open the invitation they sent you.",
-       {{"Through Steam", L"join-steam.cmd"}, {"Open an invitation", L"join-friend.cmd"}}},
-      {Icon::kGlobe, "Host a game", "Starts the server on this PC, then the game. Needs Node.js 24.",
-       {{"Through Steam", L"host-online-steam.cmd"}, {"Over a VPN", L"host-online.cmd"}}},
-      {Icon::kPlus, "Invite a friend", "Not needed through Steam. For a VPN: a file for one friend. Send it to no one else.",
-       {{"For a VPN", L"invite-friend.cmd", true}, {"For Steam", L"invite-friend-steam.cmd", true}}},
-  };
-  const std::filesystem::path scripts = exe_dir_ / L"online";
   std::error_code ec;
-  const bool enabled = !game_running_ && std::filesystem::exists(scripts / L"join-friend.cmd", ec);
+  const bool there = std::filesystem::exists(exe_dir_ / L"online" / L"online.cmd", ec);
+  const bool enabled = !game_running_ && !online_.Stopping() && (there || o.online_play);
   const float left = window.Min.x + Px(72.0f);
   const float right = window.Max.x - Px(72.0f);
   float y = window.Min.y + Px(150.0f);
   DrawLabel(kTitle, ImVec2(left, y), col::kText, t_.nav_online, Px(44.0f * 1.1f));
   y += Px(44.0f * 1.1f + 8.0f);
   y += DrawParagraph(kIntro, ImVec2(left, y), right - left, 1.4f, ink::kWarmQuiet,
-                     "Play with friends. Through Steam there is nothing to send: one of you hosts, and your Steam friends "
-                     "join. Everyone needs the same version of Rock Band 4 PC.");
+                     "Play with your Steam friends. Everyone turns this on and presses Play on Home: nobody has to host or "
+                     "send anything. Everyone needs the same version of Rock Band 4 PC.");
   y += Px(24.0f);
-  std::vector<std::array<ImGuiID, 2>> nav;
-  for (const Row& row : rows) {
-    const ImRect card(ImVec2(left, y), ImVec2(right, y + Px(114.0f)));
-    const float cy = card.GetCenter().y;
-    FillRect(card, Hex(0xFFFFFF, 9), 18.0f);
-    StrokeRect(card, Hex(0xFFFFFF, 22), 18.0f);
-    const ImRect tile(ImVec2(card.Min.x + Px(24.0f), cy - Px(26.0f)), ImVec2(card.Min.x + Px(76.0f), cy + Px(26.0f)));
-    FillRect(tile, Fade(col::kAccent, 0.16f), 12.0f);
-    DrawIcon(row.icon, ImVec2(tile.GetCenter().x - Px(13.0f), tile.GetCenter().y - Px(13.0f)), 26.0f, col::kAccent, 1.9f);
-    PillSpec spec = SoftPill(PadButton::kA);
-    spec.has_key = false;
-    spec.height = 48.0f;
-    spec.font = 18.0f;
-    spec.pad = 22.0f;
-    float x = card.Max.x - Px(10.0f);
-    for (const Action& action : row.actions) x -= Px(12.0f) + PillWidth(spec, action.label);
-    const float text_right = x - Px(24.0f);
-    std::array<ImGuiID, 2> ids{};
-    ImGui::PushID(row.name);  // two rows have a "Through Steam"
-    for (const Action& action : row.actions) {
-      const bool pressed =
-          PillButton(action.label, ImVec2(x, cy - Px(24.0f)), spec, action.label, enabled && (action.window || !running)).pressed;
-      const ImGuiID id = ImGui::GetItemID();
-      if (!ids[0]) ids[0] = id;
-      ids[1] = id;
-      if (!page_focus_) page_focus_ = id;
-      x += Px(12.0f) + PillWidth(spec, action.label);
-      if (pressed) {
-        Log("online: %ls", action.script);
-        if (action.window) {
-          OpenFolder(scripts / action.script);  // the shell's "open": a script runs
-        } else {
-          run.Start(exe_dir_, action.script);
-        }
-      }
+  const ImRect card(ImVec2(left, y), ImVec2(right, y + Px(114.0f)));
+  const float cy = card.GetCenter().y;
+  const ItemState state = Item("##online_switch", card, enabled);
+  const ImGuiID id = ImGui::GetItemID();
+  if (!page_focus_) page_focus_ = id;
+  FillRect(card, Hex(0xFFFFFF, state.hovered ? 14 : 9), 18.0f);
+  StrokeRect(card, state.focused ? col::kAccent : Hex(0xFFFFFF, 22), 18.0f, state.focused ? 2.0f : 1.0f);
+  const ImRect tile(ImVec2(card.Min.x + Px(24.0f), cy - Px(26.0f)), ImVec2(card.Min.x + Px(76.0f), cy + Px(26.0f)));
+  FillRect(tile, Fade(col::kAccent, 0.16f), 12.0f);
+  DrawIcon(Icon::kGlobe, ImVec2(tile.GetCenter().x - Px(13.0f), tile.GetCenter().y - Px(13.0f)), 26.0f, col::kAccent, 1.9f);
+  const ImVec2 toggle(card.Max.x - Px(24.0f + 52.0f), cy - Px(15.0f));
+  DrawToggle(toggle, o.online_play, enabled, false, state.hovered);
+  const bool ready = !online_.Ready().empty();
+  const char* status = !there          ? "The online folder is missing next to the launcher. Unzip the whole release again."
+                       : online_.Stopping() ? "Turning off..."
+                       : ready         ? "On. Press Play on Home, then open the online menu in the game."
+                       : running       ? "Connecting..."
+                       : o.online_play      ? "It stopped: see below. Turn it off and on to try again."
+                                       : "Off. Steam has to be open and signed in.";
+  const float tx = tile.Max.x + Px(20.0f);
+  LabelMid(kName, tx, cy - Px(15.0f), col::kText, "Online with Steam friends");
+  LabelMid(kText, tx, cy + Px(16.0f), ready ? ink::kGreen : ink::kWarmQuiet, Ellipsize(kText, status, toggle.x - Px(24.0f) - tx));
+  y = card.Max.y + Px(16.0f);
+  if (state.pressed) {
+    o.online_play = !o.online_play;
+    Log("online: %s", o.online_play ? "on" : "off");
+    if (o.online_play) {
+      online_.Start(exe_dir_, L"online.cmd");
+    } else {
+      online_.Stop();
     }
-    ImGui::PopID();
-    nav.push_back(ids);
-    const float tx = tile.Max.x + Px(20.0f);
-    LabelMid(kName, tx, cy - Px(15.0f), col::kText, row.name);
-    LabelMid(kText, tx, cy + Px(16.0f), ink::kWarmQuiet, Ellipsize(kText, row.text, text_right - tx));
-    y = card.Max.y + Px(16.0f);
+    Changed();
   }
-  // What the scripts say, the newest lines that fit, and Stop while one runs.
-  const std::vector<std::string>& lines = run.Lines();
-  if (running || !lines.empty()) {
+  // What it says, the newest lines that fit.
+  const std::vector<std::string>& lines = online_.Lines();
+  if (o.online_play && !lines.empty()) {
     constexpr float kLine = 26.0f;
-    const ImRect card(ImVec2(left, y), ImVec2(right, window.Max.y - Px(180.0f)));
-    FillRect(card, Hex(0xFFFFFF, 9), 18.0f);
-    StrokeRect(card, Hex(0xFFFFFF, 22), 18.0f);
-    float text_right = card.Max.x - Px(24.0f);
-    if (running) {
-      PillSpec spec = SoftPill(PadButton::kA);
-      spec.has_key = false;
-      spec.height = 48.0f;
-      spec.font = 18.0f;
-      spec.pad = 22.0f;
-      const char* label = run.Stopping() ? "Stopping" : "Stop";
-      const float x = card.Max.x - Px(22.0f) - PillWidth(spec, label);
-      const bool pressed = PillButton("online_stop", ImVec2(x, card.Min.y + Px(20.0f)), spec, label, !run.Stopping()).pressed;
-      const ImGuiID id = ImGui::GetItemID();
-      nav.push_back({id, id});
-      text_right = x - Px(24.0f);
-      if (pressed) {
-        Log("online: stop");
-        run.Stop();
-      }
-    }
-    const size_t fit = size_t(std::max(1.0f, (card.GetHeight() - Px(32.0f)) / Px(kLine)));
-    float line_y = card.Min.y + Px(16.0f + kLine * 0.5f);
+    const ImRect box(ImVec2(left, y), ImVec2(right, window.Max.y - Px(180.0f)));
+    FillRect(box, Hex(0xFFFFFF, 9), 18.0f);
+    StrokeRect(box, Hex(0xFFFFFF, 22), 18.0f);
+    const size_t fit = size_t(std::max(1.0f, (box.GetHeight() - Px(32.0f)) / Px(kLine)));
+    float line_y = box.Min.y + Px(16.0f + kLine * 0.5f);
     for (size_t i = lines.size() > fit ? lines.size() - fit : 0; i < lines.size(); ++i) {
-      LabelMid(kText, card.Min.x + Px(24.0f), line_y, i + 1 == lines.size() ? col::kText : ink::kWarmQuiet,
-               Ellipsize(kText, lines[i], text_right - card.Min.x - Px(24.0f)));
+      LabelMid(kText, box.Min.x + Px(24.0f), line_y, i + 1 == lines.size() ? col::kText : ink::kWarmQuiet,
+               Ellipsize(kText, lines[i], box.GetWidth() - Px(48.0f)));
       line_y += Px(kLine);
     }
-    y = card.Max.y + Px(8.0f);
+    y = box.Max.y + Px(8.0f);
   }
+  const std::array<ImGuiID, 2> nav[] = {{id, id}};
   ColumnNav(nav);
   DrawParagraph(kText, ImVec2(left, y + Px(8.0f)), right - left, 1.4f, ink::kWarmQuiet,
-                enabled || game_running_
-                    ? "Online play uses a copy of your saves, so your normal ones do not change. Never open the server to the "
-                      "internet: use Steam or a VPN."
-                    : "The online folder is missing next to the launcher. Unzip the whole release again.");
+                "Online play uses your normal save. Only your Steam friends can reach this PC, and only while this is on. "
+                "Closing the launcher turns it off until you open it again.");
 }
 
 void App::PageBar(const ImRect& window, float margin, float bottom, bool version) {

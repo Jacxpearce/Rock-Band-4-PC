@@ -77,16 +77,21 @@ export function hostId({ database }) {
 }
 
 // The player's account and folder, made when there are none. Their password is random. The server keeps a
-// hash of it only, so it is in the folder too. `friendOf`: an account to be friends with.
-export async function ensurePlayer(onlineId, { database, players = PLAYERS, friendOf = null }) {
+// hash of it only, so it is in the folder too. `friendOf`: an account to be friends with. `own`: this PC's own player,
+// whose name is theirs on this PC's server even when an account has it (a friend's from before, a deleted folder's).
+export async function ensurePlayer(onlineId, { database, players = PLAYERS, friendOf = null, own = false }) {
   const known = readPlayer(join(players, onlineId));
-  if (known) {
+  if (known && !own) {
     return known;
   }
   const db = new Database(database);
   try {
-    const password = randomBytes(18).toString('base64url');
-    const { account, error } = await db.createAccount(onlineId, password);
+    const password = known?.password ?? randomBytes(18).toString('base64url');
+    const before = own && db.account(onlineId);
+    if (before && !await db.checkPassword(onlineId, password)) {
+      await db.setPassword(before.id, password);
+    }
+    const { account, error } = before ? { account: before } : await db.createAccount(onlineId, password);
     if (error) {
       throw new Error(`${onlineId}: ${MESSAGES[error] ?? error}`);
     }

@@ -6,6 +6,8 @@
 //   B13EBABEBABEBABE\<TITLEID>\   the game's saves
 //   <TITLEID>\                    in a profile: its settings in that game and what the game keeps there of its own;
 //                                 in the user data folder only <TITLEID>\profile\ (the rest there is not the player's)
+// A PlayStation 4 game (GAME_PS4_TITLE_ID): each user's saves, user\home\<user>\savedata\<title>\ (online play's too),
+//   from the game's own folder as the root.
 // Not copied: the achievements' unlocks and the playtime (Gustavo: they stay as they are when a save is restored).
 //
 // Where: <store>\save_backups\<profile id>\<TITLEID>\<YYYY-MM-DD_HHMMSS>\ (without a profile, <user data>\save_backups\

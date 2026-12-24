@@ -1,6 +1,7 @@
 #include "online_run.h"
 
 #include <fstream>
+#include <iterator>
 #include <string_view>
 
 #ifdef _WIN32
@@ -14,6 +15,7 @@ bool OnlineRun::Start(const std::filesystem::path& exe_dir, const wchar_t* scrip
   if (Running()) return false;
   log_ = exe_dir / L"logs" / L"online.log";
   stop_file_ = exe_dir / L"userdata" / L"online" / L"stop";
+  ready_file_ = exe_dir / L"userdata" / L"online" / L"ready";
   lines_.clear();
   stopping_ = false;
   read_at_ = {};
@@ -21,6 +23,7 @@ bool OnlineRun::Start(const std::filesystem::path& exe_dir, const wchar_t* scrip
   std::filesystem::create_directories(log_.parent_path(), ec);
   std::filesystem::create_directories(stop_file_.parent_path(), ec);
   std::filesystem::remove(stop_file_, ec);
+  std::filesystem::remove(ready_file_, ec);  // of one that was killed
 
   SECURITY_ATTRIBUTES inherit{sizeof(inherit), nullptr, TRUE};
   HANDLE out = CreateFileW(log_.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &inherit, CREATE_ALWAYS,
@@ -88,6 +91,13 @@ bool OnlineRun::Running() {
   std::filesystem::remove(stop_file_, ec);
 #endif
   return false;
+}
+
+std::filesystem::path OnlineRun::Ready() {
+  if (!Running()) return {};
+  std::ifstream file(ready_file_, std::ios::binary);
+  const std::string path((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+  return std::filesystem::path(std::u8string(path.begin(), path.end()));
 }
 
 const std::vector<std::string>& OnlineRun::Lines() {

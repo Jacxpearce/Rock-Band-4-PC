@@ -553,7 +553,7 @@ extern "C" __declspec(dllexport) int __cdecl GXNovaRun(const GXNovaStart* start)
       LogGamepads("after GameInput's installer");
     }
     // Play: the game starts, and the launcher stays.
-    if (app.result() == App::Result::kPlay && app.RefusePlayWithoutSetup()) {
+    if (app.result() == App::Result::kPlay && (app.RefusePlayWithoutSetup() || app.RefusePlayUntilOnline())) {
       continue;
     }
     if (app.result() == App::Result::kPlay) {
@@ -583,7 +583,13 @@ extern "C" __declspec(dllexport) int __cdecl GXNovaRun(const GXNovaStart* start)
       app.BackupSavesBeforePlay();
       launcher::Log("Play: starting %s%s", launcher::LogText(exe.wstring()).c_str(),
                     launcher::LogText(game_arguments).c_str());
-      if (found && game.Start(exe, launcher::GameCommandLine(exe) + game_arguments)) {
+      // Online (the Online tab's switch): for the game only, taken back once it is started.
+      const std::filesystem::path online = app.OnlineUserFolder();
+      if (!online.empty()) launcher::Log("Play: online");
+      SetEnvironmentVariableW(L"RB4_USER_DIR", online.empty() ? nullptr : online.c_str());
+      const bool started = found && game.Start(exe, launcher::GameCommandLine(exe) + game_arguments);
+      SetEnvironmentVariableW(L"RB4_USER_DIR", nullptr);
+      if (started) {
         launcher::Log("the game runs (process %u)", game.id());
         game_started_at = SDL_GetTicks();
         app.GameStarted();

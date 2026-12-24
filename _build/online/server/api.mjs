@@ -158,7 +158,9 @@ export class Api {
   }
 
   // A player who joins through Steam brings their own name and password (client/join-steam.ps1). steam_host lets
-  // in only Steam friends of whoever hosts, so the account is made here, as a friend of the host's.
+  // in only Steam friends of whoever hosts, so the account is made here, as a friend of the host's. A name from before
+  // with another password (their game installed again, an old invitation) is theirs too, unless it is the host's own or
+  // is playing now: among friends, a name to keep matters more than who had it first.
   async #join(body) {
     let wanted = null;
     try {
@@ -168,20 +170,26 @@ export class Api {
     if (typeof name !== 'string' || typeof password !== 'string' || password.length < 16 || password.length > 100) {
       return { status: 400, json: {} };
     }
-    if (this.db.account(name)) {
-      const known = await this.db.checkPassword(name, password);
-      return { json: { result: known ? 'ok' : 'taken' }, note: { online_id: name } };
-    }
-    const { account, error } = await this.db.createAccount(name, password);
-    if (error) {
-      return { json: { result: error }, note: { reason: error } };
-    }
     const host = existsSync(HOST) && this.db.account(readFileSync(HOST, 'utf8').trim());
-    if (host) {
+    let account = this.db.account(name);
+    const known = Boolean(account);
+    if (known && !await this.db.checkPassword(name, password)) {
+      if (account.id === host?.id || this.identity.isOnline(account.id)) {
+        return { json: { result: 'taken' }, note: { online_id: name } };
+      }
+      await this.db.setPassword(account.id, password);
+    } else if (!known) {
+      const made = await this.db.createAccount(name, password);
+      if (made.error) {
+        return { json: { result: made.error }, note: { reason: made.error } };
+      }
+      account = made.account;
+    }
+    if (host && host.id !== account.id) {
       this.db.addFriend(host.id, account.id);
       this.db.addFriend(account.id, host.id);
     }
-    return { json: { result: 'ok' }, note: { online_id: name, made: true } };
+    return { json: { result: 'ok' }, note: { online_id: name, made: !known } };
   }
 
   async #handle({ method, path, body, fromSteam }) {

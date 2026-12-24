@@ -316,6 +316,7 @@ struct Options {
   // display language's (Settings > Game).
   uint32_t launcher_language = 0;
   bool check_updates = true;    // launcher_check_updates
+  bool online_play = false;     // launcher_online: the Online tab's switch (online_run.h)
   bool beta_updates = false;    // launcher_beta_updates: pre-releases offered too (the Updates page, launcher 3.22)
   bool save_backups = true;     // launcher_save_backups: the saves backed up at Play when they changed (Settings > Saves)
   int save_backups_kept = 10;   // launcher_save_backups_kept: the automatic backups kept (1-50)

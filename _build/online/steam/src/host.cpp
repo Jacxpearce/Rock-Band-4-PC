@@ -1,12 +1,13 @@
 // The host's side of playing through Steam: lets Steam friends reach the RB4PC Online server on this PC,
 // and nothing else on it.
-//     steam_host [--check]     --check only says whether Steam can be used
+//     steam_host [--check | --yield] [--until-input-closes]
+// --check only says whether Steam can be used. --yield: ends when a friend hosts too and is the one to join.
 #include <algorithm>
 #include <cstdio>
 #include <memory>
 #include <string_view>
-#include <thread>
 #include "tunnel.h"
+#include <tlhelp32.h>
 
 namespace {
 
@@ -89,21 +90,41 @@ private:
     }
 };
 
+bool GameRuns() {
+    PROCESSENTRY32 program{};
+    program.dwSize = sizeof(program);
+    const HANDLE all = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    bool runs = false;
+    for (BOOL more = Process32First(all, &program); more && !runs; more = Process32Next(all, &program)) {
+        runs = _stricmp(program.szExeFile, "RB4.exe") == 0;
+    }
+    CloseHandle(all);
+    return runs;
+}
+
+// The friend to join instead, for a host without guests: one with guests, else the one whose SteamID is lower. The
+// same rule on both PCs, so one of two hosts stays.
+uint64_t BetterHost(const Steam& steam) {
+    for (const uint64_t id : steam.Friends()) {
+        if (!steam.AnnouncedBy(id, kPresenceKey).empty() && (id < steam.MyId() || !steam.AnnouncedBy(id, kGuestsKey).empty())) {
+            return id;
+        }
+    }
+    return 0;
+}
+
 } // namespace
 
 int main(int count, char** args) {
     PrepareProgram();
-    // Started without a window: it ends with the program that did (client/host.mjs), which holds its input open.
-    if (count > 1 && std::string_view{args[1]} == "--until-input-closes") {
-        std::thread([] {
-            while (std::getchar() != EOF) {
-            }
-            g_quit = true;
-        }).detach();
+    const auto given = [&](std::string_view option) { return std::find(args + 1, args + count, option) != args + count; };
+    if (given("--until-input-closes")) {
+        QuitWithInput();
     }
     std::string why;
     const auto steam = Steam::Start(why);
-    const bool check = count > 1 && std::string_view{args[1]} == "--check";
+    const bool check = given("--check");
+    const bool yield = given("--yield");
     if (check) {
         Say(steam ? "Steam works: signed in as " + steam->NameOf(steam->MyId()) + "." : why);
         return steam ? 0 : 1;
@@ -123,7 +144,27 @@ int main(int count, char** args) {
 
     std::map<uint32_t, std::unique_ptr<HostTunnel>> players;
     Poller poller;
+    Clock::time_point look_at{};
+    bool guests = false;
+    uint64_t told = 0;
     while (!g_quit) {
+        if (guests == players.empty()) {
+            guests = !guests;
+            steam->Announce(kGuestsKey, guests ? "1" : "");
+        }
+        if (yield && !guests && Clock::now() >= look_at) {
+            look_at = Clock::now() + std::chrono::seconds{1};
+            if (const uint64_t better = BetterHost(*steam)) {
+                if (!GameRuns()) {
+                    Say(steam->NameOf(better) + " is online too. Joining them.");
+                    return kGoOn;
+                }
+                if (told != better) {
+                    told = better;
+                    Say(steam->NameOf(better) + " is online too, but not with you yet. Close Rock Band 4, wait for \"You are online with\" here, then press Play again.");
+                }
+            }
+        }
         for (const ConnectionEvent& event : steam->Poll()) {
             const std::string name = steam->NameOf(event.steam_id);
             if (event.state == ConnectionState::Connecting && event.incoming) {

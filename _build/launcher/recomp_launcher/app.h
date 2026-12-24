@@ -39,6 +39,7 @@
 #include "pipelines.h"
 #include "profile_store.h"
 #include "data_import.h"
+#include "online_run.h"
 #include "save_backups.h"
 #include "updater.h"
 
@@ -118,6 +119,10 @@ class App {
   void BackupSavesBeforePlay();
   // Play without the game's files under RecompLauncher (setup_missing_): refused, Home saying why. True when refused.
   bool RefusePlayWithoutSetup();
+  // Play with the Online switch on, before this PC is online: asked first ("Play offline"). True when Play waits.
+  bool RefusePlayUntilOnline();
+  // The user folder Play starts the game with when it goes online (RB4_USER_DIR); empty: the normal one.
+  std::filesystem::path OnlineUserFolder() { return play_offline_ ? std::filesystem::path() : online_.Ready(); }
   // Play started the game (main.cpp): until its window shows, the launcher draws "Starting the game…" over its
   // page and takes no input.
   void GameStarted();
@@ -642,6 +647,8 @@ class App {
   std::future<UpdateCheck> update_check_;
   std::optional<UpdateCheck> updates_;
   Update update_;
+  OnlineRun online_;           // the Online tab's switch (Options::online_play)
+  bool play_offline_ = false;  // this Play, asked while not online yet
   // Launcher next (GHWoRRecomp 2026-12-17): another version than the newer one, chosen in Settings > Updates' list. The
   // version being installed (the card's title), and the install itself: the saves backed up first when it is older.
   std::string update_target_;

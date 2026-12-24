@@ -4,14 +4,14 @@
 // With --host the server is for friends too, on this PC's VPN address. With --steam, for Steam friends.
 // Without either, only this PC's games reach it (play-online.cmd, to try it with two games).
 // With RB4_ONLINE_HIDDEN=1 (the launcher) nothing has a window: the server and Steam's program say everything here, and
-// both end with the game.
+// both end with the game, with the launcher and with its Stop button.
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, statSync } from 'node:fs';
-import { connect } from 'node:net';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { fileURLToPath } from 'node:url';
 import { PLAYERS, ensurePlayer, hostId, play, playHidden } from './player.mjs';
+import { endWithLauncher, serverAnswers, until, wait } from './watch.mjs';
 import { loadConfig } from '../server/config.mjs';
 import { findVpn, firewallIsOpen, openFirewall } from '../server/network.mjs';
 import { HOW_TO_GET_IT, STEAM_FOLDER, findSteamDll } from '../steam/valve.mjs';
@@ -29,30 +29,6 @@ const steam = args.includes('--steam'); // host for Steam friends instead of a V
 const folder = join(PLAYERS, name);
 const hidden = process.env.RB4_ONLINE_HIDDEN === '1';
 let server = null;
-const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-
-// The server greets every connection. Another program on the port would not.
-function serverAnswers(address) {
-  return new Promise((resolve) => {
-    const socket = connect(config.identityPort, address);
-    const done = (answer) => {
-      socket.destroy();
-      resolve(answer);
-    };
-    socket.setTimeout(1000, () => done(false));
-    socket.once('error', () => done(false));
-    socket.once('data', (data) => done(data[0] === 3));
-  });
-}
-
-async function until(seconds, check) {
-  for (const end = Date.now() + seconds * 1000; Date.now() < end; await wait(500)) {
-    if (await check()) {
-      return true;
-    }
-  }
-  return false;
-}
 
 function fail(message) {
   console.log(`\n${message}`);
@@ -68,6 +44,10 @@ async function confirm(question) {
   const answer = await input.question(`${question} (y/n) `);
   input.close();
   return /^y/i.test(answer.trim());
+}
+
+if (hidden && process.env.RB4_LAUNCHER_PID) {
+  endWithLauncher(5, 'Hosting has ended.'); // play.ps1 answers Stop itself: a few seconds for it first
 }
 
 // The address to host on, with the way through this PC's firewall open.
@@ -110,7 +90,7 @@ const { online_id: onlineId } = await ensurePlayer(name, config).catch((error) =
 // serves this PC's players too.
 const vpnAddress = findVpn()?.address;
 const running = (await Promise.all([config.bind, vpnAddress].filter(Boolean).map(async (address) =>
-  (await serverAnswers(address) ? address : null)))).find(Boolean);
+  (await serverAnswers(address, config.identityPort) ? address : null)))).find(Boolean);
 if (steam && running && running !== config.bind) {
   fail('The server is running for a VPN. Close the game and its "RB4PC Online" window, then try again.');
 }
@@ -118,7 +98,7 @@ if (host && running === config.bind) {
   fail('The server is running for this PC only. Close the game and its "RB4PC Online" window, then try again.');
 }
 const address = host ? await hostAddress() : running ?? config.bind;
-if (await serverAnswers(address)) {
+if (await serverAnswers(address, config.identityPort)) {
   console.log('The server is already running.');
 } else {
   if (hidden) {
@@ -130,7 +110,9 @@ if (await serverAnswers(address)) {
     console.log('Starting the server in its own window. Leave that window open.');
     spawn('cmd.exe', ['/c', 'start', 'start-server.cmd', `--address=${address}`], { cwd: root, stdio: 'ignore' });
   }
-  if (!await until(SERVER_SECONDS, () => serverAnswers(address))) {
+  let ended = false;
+  server?.once('exit', () => { ended = true; });
+  if (!await until(SERVER_SECONDS, () => ended || serverAnswers(address, config.identityPort)) || ended) {
     fail(hidden ? 'The server did not start. The line above says why.' : 'The server did not start. Its window says why.');
   }
 }

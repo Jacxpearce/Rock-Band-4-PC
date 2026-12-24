@@ -1,0 +1,235 @@
+From c4f058e3e36f56d73d61cdbe1673d82fa7707875 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 23 Dec 2026 13:59:55 -0500
+Subject: [PATCH] rb4native: a page of our own in the game's Start menu, with
+ the song's speed (50% to 200%)
+
+---
+ CMakeLists.txt                    |   1 +
+ src/rb4native/host/runtime.cpp    |   2 +
+ src/rb4native/host/start_menu.cpp | 181 ++++++++++++++++++++++++++++++
+ 3 files changed, 184 insertions(+)
+ create mode 100644 src/rb4native/host/start_menu.cpp
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 17ed6ce0..325eb859 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -1198,6 +1198,7 @@ set(RB4NATIVE_SOURCES
+     src/rb4native/loader/linker.h
+     src/rb4native/host/discord_presence.cpp
+     src/rb4native/host/song_sources.cpp
++    src/rb4native/host/start_menu.cpp
+     src/rb4native/host/errors.h
+     src/rb4native/host/game.h
+     src/rb4native/host/imports.cpp
+diff --git a/src/rb4native/host/runtime.cpp b/src/rb4native/host/runtime.cpp
+index c4463794..d9493ede 100644
+--- a/src/rb4native/host/runtime.cpp
++++ b/src/rb4native/host/runtime.cpp
+@@ -76,6 +76,7 @@ std::vector<LoadedModule>& Modules() {
+ }
+ 
+ void PatchSongSources();  // song_sources.cpp
++void PatchStartMenu();    // start_menu.cpp
+ u8* GameNearMemory(size_t size, uintptr_t near_address);  // song_sources.cpp: executable, a rel32 from the game
+ 
+ const LoadedModule* ModuleAt(u64 address) {
+@@ -632,6 +633,7 @@ void PrepareImage(const fs::path& game_folder) {
+     if (Option("rb4_star_sound") == "false") PatchStarSound();
+     if (Option("rb4_skip_intro") == "true") PatchIntro();
+     PatchDrumNavigation();
++    PatchStartMenu();
+     g_prepared = true;
+ }
+ 
+diff --git a/src/rb4native/host/start_menu.cpp b/src/rb4native/host/start_menu.cpp
+new file mode 100644
+index 00000000..d1d2352a
+--- /dev/null
++++ b/src/rb4native/host/start_menu.cpp
+@@ -0,0 +1,181 @@
++// SPDX-FileCopyrightText: Copyright 2026 RB4Recomp
++// SPDX-License-Identifier: GPL-2.0-or-later
++
++// The port's own page in the game's Start menu (the overshell). The page and its entry are script, added
++// to the game's slot_states.dta by the launcher (character_mods.cpp, AddStartMenuPage); nothing of the
++// game's is taken out. Here is what the script needs from the host:
++//
++//   257672  the game's registering of a script function ("print_symbol_table"): ours are registered after
++//           it, long before any script of a menu runs.
++//   bfd0d2  the Start menu's list (provider, bfca50), its adding of the row for "instrument_options":
++//           one more row after it, for our page. Only when the script asked for it just before
++//           ({rb4pc_menu_row}), so an unchanged slot_states.dta has no row that does nothing.
++//   a46969  Game::Restart's setting of the song's speed to 1.0: to the chosen speed. Practice sets its
++//           own speed after it, and online every player has to play at the same one: 1.0 for both.
++//
++// The rows' tokens are the words themselves: the game shows a token it has no text for as it is.
++
++#include <algorithm>
++#include <cstdio>
++#include <cstring>
++
++#include <windows.h>
++
++#include "common/types.h"
++#include "rb4native/host/log.h"
++#include "rb4native/host/sysv.h"
++
++namespace rb4 {
++
++u64 GameImageBase();                                      // runtime.cpp
++u8* GameNearMemory(size_t size, uintptr_t near_address);  // song_sources.cpp
++
++namespace {
++
++constexpr u64 kRegisterFunction = 0x2221F0;
++constexpr u64 kMakeSymbol = 0x256FD0;
++constexpr u64 kSetSpeed = 0x25B0C0;     // TimeMgr's, +0x20
++constexpr u64 kAddRow = 0x8C39D0;       // UIListData's: the new row's number
++constexpr u64 kSetCell = 0x8C4470;      // UIListData's: row, column, value (a UIListCom's is at its +0x78)
++constexpr u64 kEvaluate = 0xC7D30;      // an array's node by its number, evaluated
++constexpr u64 kGameMode = 0x1AE4538;    // the game mode; +0x38: whether it is practice
++constexpr u64 kOnlineSession = 0x1B156A0 + 0x8990;  // as the Start menu's list reads it
++
++constexpr const char* kPage = "RB4PC Settings";  // the same in the launcher's script
++
++constexpr int kSlowest = 50, kFastest = 200;
++int g_speed = 100;  // percent; 100 again each time the game starts
++bool g_row_wanted = false;
++
++// The game's DataNode and DataArray (their fields that are read here).
++struct Node {
++    union {
++        s32 integer;
++        const char* symbol;
++        u64 bits;
++    };
++    s32 type;
++    s32 padding;
++};
++struct Array {
++    Node* nodes;
++    u64 unk_08;
++    s32 references;
++    s16 size;
++};
++constexpr s32 kInt = 0, kObject = 4, kSymbol = 5;
++
++template <typename F>
++F* Game(u64 at) {
++    return reinterpret_cast<F*>(GameImageBase() + at);
++}
++
++const char* MakeSymbol(const char* text) {
++    const char* symbol = nullptr;
++    Game<SYSV void(const char**, const char*)>(kMakeSymbol)(&symbol, text);
++    return symbol;
++}
++
++using ScriptFunction = SYSV Node*(Node* result, Array* command);
++
++// {rb4pc_menu_row}: the list made next has our row.
++SYSV Node* MenuRow(Node* result, Array*) {
++    g_row_wanted = true;
++    *result = {.integer = 0, .type = kInt};
++    return result;
++}
++
++// {rb4pc_song_speed}: the speed, as its row's words. {rb4pc_song_speed 5 list}: that much faster (less
++// than 0: slower; 0: back to normal) first, and the list's first row says so. The row is changed where it
++// is: a list made again would have its first row selected.
++SYSV Node* SongSpeed(Node* result, Array* command) {
++    const bool change = command->size > 2 && command->nodes[1].type == kInt;
++    if (change) {
++        const int by = command->nodes[1].integer;
++        g_speed = by == 0 ? 100 : std::clamp(g_speed + by, kSlowest, kFastest);
++    }
++    char text[32];
++    std::snprintf(text, sizeof(text), "Song Speed: %d%%", g_speed);
++    Node words{.bits = 0, .type = kSymbol};
++    words.symbol = MakeSymbol(text);
++    if (change) {
++        Node list{};
++        Game<SYSV Node*(Node*, Array*, u64)>(kEvaluate)(&list, command, 2);
++        void* rows = list.type == kObject && list.bits ? *reinterpret_cast<void**>(list.bits + 0x78) : nullptr;
++        if (rows) Game<SYSV void(void*, u64, u64, const Node*)>(kSetCell)(rows, 0, 0, &words);
++    }
++    *result = words;
++    return result;
++}
++
++SYSV void RegisterFunctions(const char* name, void* function) {
++    auto* reg = Game<SYSV void(const char*, void*)>(kRegisterFunction);
++    reg(name, function);
++    reg(MakeSymbol("rb4pc_menu_row"), reinterpret_cast<void*>(static_cast<ScriptFunction*>(&MenuRow)));
++    reg(MakeSymbol("rb4pc_song_speed"), reinterpret_cast<void*>(static_cast<ScriptFunction*>(&SongSpeed)));
++}
++
++SYSV u64 AddRows(void* list) {
++    auto* add = Game<SYSV u64(void*)>(kAddRow);
++    const u64 row = add(list);
++    if (g_row_wanted) {
++        g_row_wanted = false;
++        Node name{.bits = 0, .type = kSymbol};
++        name.symbol = MakeSymbol(kPage);
++        Game<SYSV void(void*, u64, u64, const Node*)>(kSetCell)(list, add(list), 0, &name);
++    }
++    return row;
++}
++
++SYSV void SetStartSpeed(void* time_manager, float speed) {
++    const u64 base = GameImageBase();
++    const bool practice = *reinterpret_cast<const s32*>(base + kGameMode + 0x38) != 0;
++    const bool online = *reinterpret_cast<const u8*>(base + kOnlineSession) != 0;
++    if (!practice && !online && g_speed != 100) {
++        speed = float(g_speed) / 100.0f;
++        Log("song speed: %d%%", g_speed);
++    }
++    Game<SYSV void(void*, float)>(kSetSpeed)(time_manager, speed);
++}
++
++} // namespace
++
++void PatchStartMenu() {
++    struct Call {
++        u64 at, to;
++        void* host;
++    };
++    const Call calls[] = {
++        {0x257672, kRegisterFunction, reinterpret_cast<void*>(&RegisterFunctions)},
++        {0xBFD0D2, kAddRow, reinterpret_cast<void*>(&AddRows)},
++        {0xA46969, kSetSpeed, reinterpret_cast<void*>(&SetStartSpeed)},
++    };
++    const u64 base = GameImageBase();
++    for (const Call& c : calls) {
++        const auto* code = reinterpret_cast<const u8*>(base + c.at);
++        s32 rel = 0;
++        std::memcpy(&rel, code + 1, 4);
++        if (code[0] != 0xE8 || c.at + 5 + rel != c.to) {
++            Log("start menu: not where version 2.21 has it (%#llx); no page of ours", (unsigned long long)c.at);
++            return;
++        }
++    }
++    u8* stubs = GameNearMemory(48, uintptr_t(base + calls[0].at));
++    if (!stubs) {
++        Log("start menu: no memory near the game's code; no page of ours");
++        return;
++    }
++    for (size_t i = 0; i < std::size(calls); ++i) {
++        u8* stub = stubs + i * 16;  // mov rax, host; jmp rax
++        const u64 host = reinterpret_cast<u64>(calls[i].host);
++        stub[0] = 0x48, stub[1] = 0xB8;
++        std::memcpy(stub + 2, &host, 8);
++        stub[10] = 0xFF, stub[11] = 0xE0;
++        const s32 rel = s32(s64(reinterpret_cast<u64>(stub)) - s64(base + calls[i].at + 5));
++        std::memcpy(reinterpret_cast<void*>(base + calls[i].at + 1), &rel, 4);
++    }
++    FlushInstructionCache(GetCurrentProcess(), stubs, 48);
++    Log("start menu: %s added", kPage);
++}
++
++} // namespace rb4
+-- 
+2.43.0
+

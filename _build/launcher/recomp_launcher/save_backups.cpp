@@ -7,6 +7,7 @@
 #endif
 #include <windows.h>
 #include <bcrypt.h>
+#include <tlhelp32.h>
 
 #include <toml.hpp>
 
@@ -19,6 +20,7 @@
 #include <system_error>
 
 #include "profile_store.h"
+#include "project.h"
 
 namespace launcher::saves {
 namespace {
@@ -52,12 +54,42 @@ std::wstring TitleName(uint32_t title_id) {
   return text;
 }
 
-// The folders copied, relative to the root (save_backups.h).
-std::vector<fs::path> Sources(const Location& location) {
+// The folders copied, relative to `base`: the location's root, or a backup's files\ (save_backups.h).
+#ifdef GAME_PS4_TITLE_ID
+std::vector<fs::path> Sources(const Location&, const fs::path& base) {
+  std::vector<fs::path> sources;
+  std::error_code ec;
+  for (const fs::path& home : {fs::path(L"user") / L"home", fs::path(L"home")}) {
+    std::error_code none;
+    for (fs::directory_iterator it(base / home, none), end; !none && it != end; it.increment(none)) {
+      const fs::path saves = home / it->path().filename() / L"savedata" / GAME_PS4_TITLE_ID;
+      if (fs::is_directory(base / saves, ec)) sources.push_back(saves);
+    }
+  }
+  return sources;
+}
+#else
+std::vector<fs::path> Sources(const Location& location, const fs::path&) {
   const std::wstring title = TitleName(location.title_id);
   std::vector<fs::path> sources = {fs::path(kUserContent) / title};
   sources.push_back(location.profile ? fs::path(title) : fs::path(title) / L"profile");
   return sources;
+}
+#endif
+
+// Whether the game runs, started from here or not (online play's scripts start it themselves).
+bool GameRuns() {
+  bool runs = false;
+  const HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+  if (snapshot == INVALID_HANDLE_VALUE) return false;
+  PROCESSENTRY32W entry{};
+  entry.dwSize = sizeof(entry);
+  for (BOOL more = Process32FirstW(snapshot, &entry); more && !runs; more = Process32NextW(snapshot, &entry)) {
+    runs = entry.th32ProcessID != GetCurrentProcessId() &&
+           _wcsicmp(entry.szExeFile, fs::path(GAME_EXE).c_str()) == 0;
+  }
+  CloseHandle(snapshot);
+  return runs;
 }
 
 // Every file under `base`'s sources, as paths relative to `base`, in one order (their UTF-8 text).
@@ -270,12 +302,12 @@ std::vector<Backup> List(const Location& location) {
 }
 
 Measure MeasureSaves(const Location& location) {
-  return Fingerprint(location.root, FilesOf(location.root, Sources(location)));
+  return Fingerprint(location.root, FilesOf(location.root, Sources(location, location.root)));
 }
 
 Made MakeBackup(const Location& location, Kind kind, std::string_view version, int keep_automatic) {
   Made made;
-  const std::vector<fs::path> sources = Sources(location);
+  const std::vector<fs::path> sources = Sources(location, location.root);
   const std::vector<fs::path> files = FilesOf(location.root, sources);
   if (files.empty()) {
     made.result = Made::Result::kNothing;
@@ -368,18 +400,16 @@ bool Delete(const Backup& backup) {
 
 Restored Restore(const Location& location, const Backup& backup, std::string_view version) {
   Restored restored;
+  if (GameRuns()) {
+    restored.error = "the game is running, close it first";
+    return restored;
+  }
   std::error_code ec;
   const fs::path from = backup.folder / kFilesFolder;
-  const std::vector<fs::path> sources = Sources(location);
+  const std::vector<fs::path> sources = Sources(location, from);
   const std::vector<fs::path> files = FilesOf(from, sources);
   if (files.empty() || Fingerprint(from, files).fingerprint != backup.fingerprint) {
     restored.error = "the backup is damaged (its files do not match it)";
-    return restored;
-  }
-  // The saves as they are, kept unless a backup already has them.
-  Made safety = MakeBackup(location, Kind::kBeforeRestore, version, 1 << 20);
-  if (safety.result == Made::Result::kFailed) {
-    restored.error = "the current saves could not be backed up first: " + safety.error;
     return restored;
   }
   // The backup's copy next to the saves, checked; then each folder swapped (the old one renamed away first).
@@ -392,6 +422,14 @@ Restored Restore(const Location& location, const Backup& backup, std::string_vie
   if (Fingerprint(staging, files).fingerprint != backup.fingerprint) {
     restored.error = "the copy differs from the backup";
     fs::remove_all(staging, ec);
+    return restored;
+  }
+  // Then the saves as they are, kept unless a backup already has them (after the copy: this may delete the older
+  // "before restoring" backup, which can be the one restored).
+  Made safety = MakeBackup(location, Kind::kBeforeRestore, version, 1 << 20);
+  if (safety.result == Made::Result::kFailed) {
+    fs::remove_all(staging, ec);
+    restored.error = "the current saves could not be backed up first: " + safety.error;
     return restored;
   }
   struct Swap {
