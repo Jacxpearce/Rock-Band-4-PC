@@ -69,6 +69,8 @@ game, add-ons, saves and settings. Turn on beta versions there to get pre-releas
   switch to turn the keyboard off. Vocals, guitar and drums each keep their own keys.
 - **Share the keyboard:** up to four players on one keyboard, each with their own keys (Controls → Keyboard).
 - **Auto strum** for guitar and controller players: pressing a fret plays the note by itself.
+- **Casual guitar timing** (Settings → General): notes judged like Clone Hero, with an infinite front end, no
+  anti-ghosting and a window that doesn't shrink on fast notes. Guitar and bass, also online.
 - **MIDI drum kits:** electronic kits play Drums and Pro Drums. Turn yours on under Controls > MIDI drums; most kits
   need no setup, and any pad can be assigned by hitting it. Pads can also be menu buttons, apart from what they play.
 - **Microphone:** choose which mic vocals use, with a level meter.

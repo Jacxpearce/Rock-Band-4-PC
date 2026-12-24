@@ -59,7 +59,8 @@ const GameTexts& GameTextsFor(uint32_t) {
                   "HDR", "Brighter lights on an HDR screen. Turn on HDR in Windows too.",
                   "HDR white", "How bright white is, in nits: menus, text and the highway.",
                   "HDR peak", "The brightest your screen gets, in nits.",
-                  "On-screen buttons", "The buttons the game and the launcher show."},
+                  "On-screen buttons", "The buttons the game and the launcher show.",
+                  "Guitar timing", "How strict the game is with guitar and bass notes."},
       .choice_help = {
           "Vocals: a controller as the game's own, for a player who sings (with the microphone chosen on the "
           "Controls tab) or only uses the menus. Guitar: a guitar the PC sees as a controller (an Xbox 360 guitar, "
@@ -104,7 +105,11 @@ const GameTexts& GameTextsFor(uint32_t) {
           "Too high, and the brightest lights lose their detail.",
           "Colors: the game shows green, red, yellow, blue and orange without letters, the launcher your controller's "
           "buttons. Automatic: both show the buttons of the controller you used last. The others always show that "
-          "controller's buttons. In the game it applies the next time it starts."},
+          "controller's buttons. In the game it applies the next time it starts.",
+          "Rock Band 4: the game's own. Casual: close to Clone Hero, and easier. Fast notes keep a window of 140 ms (the "
+          "game shrinks it to the gap between two notes), a HOPO's fret can be pressed any time after the note before it "
+          "(infinite front end), a wrong fret does not spoil the next HOPO, and a strum waits a little longer for its "
+          "frets. For guitar and bass, also online. It applies the next time the game starts."},
       .choice_values = {{{"Vocals", "Guitar", "Drums"},
                          {"Vocals", "Guitar", "Drums"},
                          {"Vocals", "Guitar", "Drums"},
@@ -130,7 +135,8 @@ const GameTexts& GameTextsFor(uint32_t) {
                          {"Off", "On"},
                          {},
                          {},
-                         {"Colors", "Automatic", "Xbox", "PlayStation", "Steam Deck", "Nintendo Switch"}}},
+                         {"Colors", "Automatic", "Xbox", "PlayStation", "Steam Deck", "Nintendo Switch"},
+                         {"Rock Band 4", "Casual"}}},
       .extracting_title = "Installing the game",
       .extracting_text =
           "RB4.exe installs the game, its update and its add-ons from your packages. This takes 10 to 30 "
