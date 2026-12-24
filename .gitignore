@@ -41,4 +41,5 @@ move_here.bat
 # Files extracted from the player's own game for research; never committed.
 _research/
 _build/build-linux-portable/
+_build/ccache-linux/
 _build/launcher/launcher_build_linux_portable/
