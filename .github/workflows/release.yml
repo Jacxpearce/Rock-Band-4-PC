@@ -1,0 +1,147 @@
+# Builds Rock Band 4 PC with _build\build_all.ps1, on GitHub.
+#   - Pushing a version tag (v1.0.4, or v1.0.4-beta.1 for a beta) builds that version and puts its zip in a DRAFT release:
+#     players' launchers offer it only once the draft is published, so the zip can be played first.
+#   - "Run workflow" on the Actions tab builds the next version as a test: its zip is on the run's page, with no release.
+name: Release
+
+on:
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+', 'v[0-9]+.[0-9]+.[0-9]+-*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+
+env:
+  # The LibForge fork's commit ForgeTool is built from. Change it to ship a newer ForgeTool.
+  LIBFORGE_COMMIT: a794520f4ff42ba51cdb8c184b250ea841b21290
+
+jobs:
+  forgetool:
+    # Visual Studio 2022, as in LibForge's own workflow: some of its libraries are for .NET Framework 3.5, which newer
+    # Visual Studios cannot build for by themselves.
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          repository: Jacxpearce/LibForge
+          ref: ${{ env.LIBFORGE_COMMIT }}
+
+      - name: Build ForgeTool
+        shell: powershell
+        run: .\build.ps1
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: forgetool
+          path: LibForge/ForgeTool/bin/Release
+          if-no-files-found: error
+
+  build:
+    needs: forgetool
+    # Visual Studio 2026 with its C++ Clang tools. Named, not windows-latest, so the compiler does not change by itself.
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 240
+    defaults:
+      run:
+        shell: powershell  # Windows PowerShell 5.1, which the build scripts are written for
+    steps:
+      - name: Set up git
+        run: |
+          git config --global core.autocrlf true
+          git config --global core.longpaths true
+
+      - uses: actions/checkout@v7
+
+      - name: Get LibForge  # for its license and commit; ForgeTool itself is the forgetool job's
+        uses: actions/checkout@v7
+        with:
+          repository: Jacxpearce/LibForge
+          ref: ${{ env.LIBFORGE_COMMIT }}
+          path: LibForge
+          fetch-depth: 0  # its branches: build_all.ps1 checks that the commit is on GitHub, and links to it
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: forgetool
+          path: LibForge/LibForge/ForgeTool/bin/Release
+
+      - name: Keep the Onyx and Node.js downloads
+        uses: actions/cache@v6
+        with:
+          path: _build/cache
+          key: downloads-${{ hashFiles('_build/build_all.ps1') }}
+          restore-keys: downloads-
+
+      - name: Build Rock Band 4 PC
+        run: |
+          $version = if ($env:GITHUB_REF_TYPE -eq 'tag') { $env:GITHUB_REF_NAME.Substring(1) } else { '' }
+          .\_build\build_all.ps1 -Version $version -LibForge "$env:GITHUB_WORKSPACE\LibForge"
+
+      # build_all.ps1 only warns when ForgeTool or Onyx is missing: a release must have both.
+      - name: Check the zip
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $zip = @(Get-ChildItem Releases\RB4PC-*.zip)
+          if ($zip.Count -ne 1) { throw "expected one zip in Releases, found $($zip.Count)" }
+          $archive = [IO.Compression.ZipFile]::OpenRead($zip[0].FullName)
+          $names = @($archive.Entries | ForEach-Object { $_.FullName })
+          $archive.Dispose()
+          $missing = @('RB4.exe', 'RB4Native.exe', 'Rock Band 4 Launcher.exe', 'gxnova.dll', 'forgetool/ForgeTool.exe',
+              'forgetool/x64/LibForgeVorbis.dll', 'onyx/SOURCE.txt', 'online/node/node.exe', 'online/somp/build/somp_server.exe',
+              'online/steam/build/steam_host.exe', 'online/steam/build/steam_join.exe') | Where-Object { $names -notcontains $_ }
+          if ($missing) { throw "missing from $($zip[0].Name): $($missing -join ', ')" }
+          "$($zip[0].Name): $($names.Count) files, $([math]::Round($zip[0].Length / 1MB)) MB"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-zip
+          path: Releases/RB4PC-*.zip
+          compression-level: 0
+          if-no-files-found: error
+
+      - name: Keep the build logs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: build-logs
+          path: |
+            _build/build_all.log
+            _build/build.log
+            _build/launcher/launcher_build.log
+
+  # Apart from the build, so that only this job can write to the repository.
+  release:
+    needs: build
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: release-zip
+
+      - name: Put the zip in the release
+        run: |
+          zip="RB4PC-${TAG#v}.zip"
+          if ! draft=$(gh release view "$TAG" --json isDraft --jq .isDraft); then
+            beta=()
+            if [[ "$TAG" == *-* ]]; then beta=(--prerelease); fi
+            gh release create "$TAG" "$zip" --draft --verify-tag --title "$TAG" --generate-notes "${beta[@]}"
+          elif [[ "$draft" == true ]]; then
+            gh release upload "$TAG" "$zip" --clobber
+          else
+            # Already published (made by hand on the Releases page). Without --clobber: a zip that players may
+            # already have is never replaced, and this fails instead.
+            gh release upload "$TAG" "$zip"
+          fi

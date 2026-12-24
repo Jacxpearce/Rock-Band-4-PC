@@ -193,6 +193,18 @@ launchers then offer it as an update. The first build takes 20 to 60 minutes. Th
 when it has been built in `D:\LibForge-RE\LibForge` (its `build_forgetool.bat`), Onyx into `onyx\`. Build logs:
 `_build\build_all.log`, `_build\build.log` and `_build\launcher\launcher_build.log`.
 
+**Releasing from GitHub.** `.github/workflows/release.yml` does the same build on GitHub, ForgeTool included. Commit the
+new version (`version.h` and the "Latest version" line), then push its tag:
+
+```
+git tag v1.0.4
+git push origin v1.0.4
+```
+
+The zip is put in a **draft** release: try it, then publish the draft, and launchers offer it as an update. A tag such as
+`v1.0.4-beta.1` makes a pre-release. **Run workflow** on the Actions tab builds a test zip without a release. A newer
+ForgeTool is shipped by changing `LIBFORGE_COMMIT` in the workflow.
+
 | Folder | What's in it |
 |---|---|
 | `_build\patches\` | This project's changes to shadPS4: fixes, the installer and the native runtime |

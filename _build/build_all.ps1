@@ -9,9 +9,17 @@
 # comes 0.9.91, then 0.9.92 and on: never 1.0.0 by itself. It is written
 # to launcher\res\version.h and README.md's "Latest version" line before compiling, and put back if the build fails.
 # A summary goes to build_all.log. Double-click build_all.bat to run it, or run this file from PowerShell.
+# -Version builds that version instead of the next one ("1.0.4", or "1.0.4-beta.1" for a beta), and -LibForge says where
+# the LibForge fork is: both for the release workflow (.github\workflows\release.yml).
 #
 # No part of Rock Band 4 is built into anything here: the package is shared without the game. The launcher installs
 # the player's own copy, and RB4.exe runs its code.
+
+param(
+    [ValidatePattern('^(\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?)?$')]
+    [string]$Version = '',
+    [string]$LibForge = 'D:\LibForge-RE\LibForge'
+)
 
 $ErrorActionPreference = 'Stop'
 $Root = $PSScriptRoot
@@ -57,7 +65,7 @@ function Finish([int]$Code, [string]$Text) {
     }
     Add-Content -LiteralPath $AllLog -Value "finished $(Get-Date) exit code $Code"
     $Host.UI.RawUI.WindowTitle = if ($Code -eq 0) { 'Rock Band 4 PC: built' } else { 'Rock Band 4 PC: build FAILED' }
-    if ($Host.Name -eq 'ConsoleHost') { Read-Host 'Press Enter to close' | Out-Null }
+    if ($Host.Name -eq 'ConsoleHost' -and -not $env:CI) { Read-Host 'Press Enter to close' | Out-Null }
     exit $Code
 }
 
@@ -77,7 +85,7 @@ function Run([string]$Log, [string]$Exe, [string[]]$Arguments) {
     }
 }
 
-# --- The version: one more than the last build's ---
+# --- The version: -Version, or one more than the last build's ---
 $VersionFile = Join-Path $LauncherDir 'res\version.h'
 $ReadmeFile = [IO.Path]::GetFullPath((Join-Path $Root '..\README.md'))
 $Utf8 = New-Object System.Text.UTF8Encoding($false)
@@ -94,7 +102,12 @@ if ($major -eq 0 -and $minor -eq 9) {
     if ($patch -gt 9) { $patch = 0; $minor++ }
     if ($minor -gt 9) { $minor = 0; $major++ }
 }
-$version = "$major.$minor.$patch"
+# PowerShell's names have no case: $version is the -Version parameter.
+if ($Version) {
+    $major, $minor, $patch = $Version.Split('-')[0].Split('.')
+} else {
+    $Version = "$major.$minor.$patch"
+}
 $text = [regex]::Replace($current, '(#define\s+RECOMP_VERSION\s+)[^\r\n]*', "`${1}$major, $minor, $patch, 0")
 $text = [regex]::Replace($text, '(RECOMP_VERSION_STR\s+")[^"]*', "`${1}$version")
 $readme = if (Test-Path -LiteralPath $ReadmeFile) { [IO.File]::ReadAllText($ReadmeFile) } else { $null }
@@ -294,9 +307,8 @@ Copy-Item -LiteralPath (Join-Path $Online 'third_party\node\LICENSE') -Destinati
 Say "Node.js $NodeVersion copied into online\node\"
 Copy-Item -LiteralPath (Join-Path $Online 'third_party\raknet\LICENSE') -Destination (Join-Path $Out 'licenses\RakNet-BSD.txt') -Force
 Copy-Item -LiteralPath (Join-Path $Online 'third_party\raknet\PATENTS') -Destination (Join-Path $Out 'licenses\RakNet-PATENTS.txt') -Force
-# ForgeTool, the LibForge fork's command line (LGPL 2.1, D:\LibForge-RE\LibForge): the Convert tab's converter, in
+# ForgeTool, the LibForge fork's command line (LGPL 2.1, in -LibForge): the Convert tab's converter, in
 # forgetool\ next to the launcher. Built there with its build.ps1; skipped with a warning when it is not built.
-$LibForge = 'D:\LibForge-RE\LibForge'
 $ForgeTool = Join-Path $LibForge 'LibForge\ForgeTool\bin\Release'
 if (Test-Path -LiteralPath (Join-Path $ForgeTool 'ForgeTool.exe')) {
     CopyTree $ForgeTool (Join-Path $Out 'forgetool')
@@ -372,6 +384,7 @@ if (Test-Path -LiteralPath (Join-Path $Out 'forgetool\ForgeTool.exe')) {
 $zip = Join-Path $Releases "$name.zip"
 if (Test-Path -LiteralPath $zip) { Remove-Item -LiteralPath $zip -Force }
 Add-Type -AssemblyName System.IO.Compression.FileSystem
+[AppContext]::SetSwitch('Switch.System.IO.Compression.ZipFile.UseBackslash', $false)  # PowerShell 5.1's default is '\'
 [IO.Compression.ZipFile]::CreateFromDirectory($dist, $zip)
 Say "release written to $dist (and $name.zip)" 'Green'
 
