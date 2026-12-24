@@ -7,7 +7,7 @@
 # Needs: git, cmake, ninja, clang/clang++, and the development packages of X11, Wayland, ALSA,
 # PulseAudio and udev (Ubuntu: libx11-dev libxrandr-dev libxcursor-dev libxi-dev libxext-dev
 # libwayland-dev libxkbcommon-dev libasound2-dev libpulse-dev libudev-dev). For the DLC tab's song
-# converters also wget and the .NET 8 SDK (dotnet-sdk-8.0); see build_convert_tools_linux.sh.
+# converters also wget, the .NET 8 SDK (dotnet-sdk-8.0) and Pango; see build_convert_tools_linux.sh.
 # Output: build-linux/RB4 and build-linux/"Rock Band 4 Launcher", with fonts/, native_shaders/,
 # forgetool/ and onyx/ beside them. Log: build-linux.log.
 #

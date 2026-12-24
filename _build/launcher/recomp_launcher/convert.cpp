@@ -465,6 +465,10 @@ int RunOnyx(const fs::path& onyx, const std::vector<fs::path>& paths, const std:
   options.die_with_launcher = true;  // this thread waits for its end below
   // Onyx (a Haskell program) stops at a path or a title its locale cannot write, as any accent in the plain C locale.
   options.environment = {"LC_ALL=C.UTF-8"};
+  // Onyx's own libraries, before the system's and before any Steam puts first (build_convert_tools_linux.sh).
+  if (onyx.filename() == "onyx") {
+    options.environment.push_back("LD_LIBRARY_PATH=" + (onyx.parent_path().parent_path() / "lib").string());
+  }
   if (!child.Start(onyx, arguments, options, &error)) return -1;
   std::ofstream out(log, std::ios::binary | std::ios::app);
   char buffer[8192];
