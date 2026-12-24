@@ -1,0 +1,335 @@
+From dae10479391ad46991a35aa4d109bd8a8606c968 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Thu, 24 Dec 2026 23:23:55 +0100
+Subject: [PATCH] rb4native: MIDI drums: each pad's lightest hit, and crosstalk
+ left out
+
+Tried by a player with a Roland TD-1: a hit on the green cymbal also set off the blue one, and the combo was lost. midi_drums_pad_velocity ("Ride=45,Hihat=30") is the lightest hit of single pads, where it is not the whole kit's. midi_drums_crosstalk (a percentage, 0 by default) leaves out a hit that is softer than this part of one on another pad within 30 ms, whichever was sent first; never the kick. RB4Native.log says what the kit sent around a hit on no note, and how hard each pad's hits were.
+---
+ src/input/midi_drums.cpp           | 168 +++++++++++++++++++++++++++--
+ src/input/midi_drums.h             |  13 +++
+ src/rb4/launcher_mode.cpp          |   6 ++
+ src/rb4native/host/drum_timing.cpp |   7 ++
+ 4 files changed, 188 insertions(+), 6 deletions(-)
+
+diff --git a/src/input/midi_drums.cpp b/src/input/midi_drums.cpp
+index 89dc10b..bd4b464 100644
+--- a/src/input/midi_drums.cpp
++++ b/src/input/midi_drums.cpp
+@@ -163,19 +163,24 @@ struct LaneState {
+     struct Hit {
+         u8 velocity;
+         Clock::time_point time;
++        Clock::time_point ready; // not read before: a harder one of another pad may come after it
+     };
+     std::deque<Hit> queued_hits;
+     u8 velocity{};
+     Clock::time_point release_time{};
+     bool release_reported{true};
+ 
+-    void Queue(u8 hit_velocity, Clock::time_point now) {
++    void Queue(u8 hit_velocity, Clock::time_point now, std::chrono::milliseconds wait = {}) {
+         DropOld(now);
+         if (queued_hits.size() < MaxQueuedHits) {
+-            queued_hits.push_back({hit_velocity, now});
++            queued_hits.push_back({hit_velocity, now, now + wait});
+         }
+     }
+ 
++    bool Waiting(Clock::time_point now) const {
++        return !queued_hits.empty() && now >= queued_hits.front().ready;
++    }
++
+     void DropOld(Clock::time_point now) {
+         while (!queued_hits.empty() && now - queued_hits.front().time > MaxHitAge) {
+             queued_hits.pop_front();
+@@ -187,10 +192,10 @@ struct LaneState {
+     u8 Read(Clock::time_point now, std::chrono::milliseconds pulse_width,
+             std::optional<Clock::time_point>* pressed = nullptr) {
+         DropOld(now);
+-        if (velocity != 0 && (now >= release_time || !queued_hits.empty())) {
++        if (velocity != 0 && (now >= release_time || Waiting(now))) {
+             velocity = 0;
+         }
+-        if (velocity == 0 && release_reported && !queued_hits.empty()) {
++        if (velocity == 0 && release_reported && Waiting(now)) {
+             velocity = queued_hits.front().velocity;
+             if (pressed) {
+                 *pressed = queued_hits.front().time;
+@@ -206,6 +211,19 @@ struct LaneState {
+     }
+ };
+ 
++// What the kit sent last, to find what another pad set off and to say so in the log.
++struct SentHit {
++    Lane lane;
++    u8 note;
++    u8 velocity;
++    Clock::time_point time;
++    bool played;
++};
++struct PadCount {
++    std::array<int, 128> hits{}; // by velocity
++    int left_out = 0;
++};
++
+ struct Kit {
+     std::string device; // part of its MIDI input's name; empty for every input
+     std::mutex lanes_mutex;
+@@ -222,6 +240,30 @@ static std::once_flag tuning_flag;
+ static std::array<Lane, 128> note_map;
+ static std::chrono::milliseconds pulse_width;
+ static u8 min_velocity;
++static std::string pad_velocities;
++static std::array<u8, NumLanes> pad_min_velocity; // each pad's lightest hit
++
++// A hit softer than this part of one on another pad, near enough in time, is that one's.
++static int crosstalk_percent = 0;
++constexpr std::chrono::milliseconds CrosstalkTime{30};
++// The softer one can be sent first: a hit soft enough to be another pad's is read this much later.
++// It is still judged at the time it was played (TakeHitAge).
++constexpr std::chrono::milliseconds CrosstalkWait{8};
++static std::mutex sent_mutex;
++static std::deque<SentHit> sent_hits;
++static std::array<PadCount, NumLanes> pad_counts;
++
++void SetPadVelocities(const std::string& pads) {
++    pad_velocities = pads;
++}
++
++void SetCrosstalk(int percent) {
++    crosstalk_percent = std::clamp(percent, 0, 90);
++}
++
++static bool IsCrosstalk(int softer, int harder) {
++    return softer * 100 < harder * crosstalk_percent;
++}
+ 
+ // The hits the game has read and not judged yet, for TakeHitAge.
+ struct ReadHit {
+@@ -273,6 +315,110 @@ static void LoadTuning() {
+     ApplyNoteOverrides(note_map, EmulatorSettings.GetMidiDrumsNoteOverrides());
+     pulse_width = std::chrono::milliseconds{EmulatorSettings.GetMidiDrumsPulseMs()};
+     min_velocity = static_cast<u8>(EmulatorSettings.GetMidiDrumsMinVelocity());
++    pad_min_velocity.fill(min_velocity);
++    for (const std::string& entry : Common::SplitString(pad_velocities, ',')) {
++        const auto separator = entry.find('=');
++        if (separator == std::string::npos) {
++            continue;
++        }
++        const auto lane = LaneFromName(std::string_view{entry}.substr(0, separator));
++        const int velocity = std::atoi(entry.c_str() + separator + 1);
++        if (!lane || *lane == Lane::None || velocity < 1 || velocity > 127) {
++            LOG_WARNING(Input, "Ignoring invalid MIDI drum pad velocity '{}'", entry);
++            continue;
++        }
++        pad_min_velocity[static_cast<size_t>(*lane)] = static_cast<u8>(velocity);
++    }
++}
++
++// Whether a hit is one that a harder hit on another pad set off; takes back a softer one that this
++// hit set off and the game has not read yet. With the kit's lanes_mutex held.
++static bool SetOffByAnother(Kit& kit, Lane lane, u8 velocity, Clock::time_point now) {
++    if (crosstalk_percent == 0) {
++        return false;
++    }
++    std::scoped_lock lock{sent_mutex};
++    for (auto it = sent_hits.rbegin(); it != sent_hits.rend() && now - it->time <= CrosstalkTime;
++         ++it) {
++        if (it->lane == lane || !it->played) {
++            continue;
++        }
++        if (lane != Lane::Kick && IsCrosstalk(velocity, it->velocity)) {
++            return true;
++        }
++        if (it->lane != Lane::Kick && IsCrosstalk(it->velocity, velocity)) {
++            auto& waiting = kit.lanes[static_cast<size_t>(it->lane)].queued_hits;
++            const auto hit = std::ranges::find(waiting, it->time, &LaneState::Hit::time);
++            if (hit != waiting.end()) {
++                waiting.erase(hit);
++                it->played = false;
++                auto& count = pad_counts[static_cast<size_t>(it->lane)];
++                ++count.left_out;
++                --count.hits[it->velocity];
++            }
++        }
++    }
++    return false;
++}
++
++static void RememberHit(Lane lane, u8 note, u8 velocity, Clock::time_point now, bool played,
++                        bool left_out) {
++    std::scoped_lock lock{sent_mutex};
++    if (sent_hits.size() >= 32) {
++        sent_hits.pop_front();
++    }
++    sent_hits.push_back({lane, note, velocity, now, played});
++    auto& count = pad_counts[static_cast<size_t>(lane)];
++    if (played) {
++        ++count.hits[velocity & 0x7F];
++    }
++    count.left_out += left_out;
++}
++
++std::string RecentHits(int ms) {
++    const auto now = Clock::now();
++    std::string text;
++    std::scoped_lock lock{sent_mutex};
++    for (const SentHit& hit : sent_hits) {
++        const auto age =
++            std::chrono::duration_cast<std::chrono::milliseconds>(now - hit.time).count();
++        if (age > ms) {
++            continue;
++        }
++        text += (text.empty() ? "" : ", ") + std::string(LaneNames[static_cast<size_t>(hit.lane)]) +
++                " " + std::to_string(hit.velocity) + " (note " + std::to_string(hit.note) + ", " +
++                std::to_string(age) + " ms ago" + (hit.played ? ")" : ", left out)");
++    }
++    return text;
++}
++
++std::string PadSummary() {
++    std::string text;
++    std::scoped_lock lock{sent_mutex};
++    for (size_t lane = 0; lane < NumLanes; lane++) {
++        const PadCount& count = pad_counts[lane];
++        int hits = 0, sum = 0, softest = 0;
++        for (int velocity = 127; velocity > 0; velocity--) {
++            if (count.hits[velocity] > 0) {
++                hits += count.hits[velocity];
++                sum += count.hits[velocity] * velocity;
++                softest = velocity;
++            }
++        }
++        if (hits == 0 && count.left_out == 0) {
++            continue;
++        }
++        text += (text.empty() ? "" : "; ") + std::string(LaneNames[lane]);
++        if (hits > 0) {
++            text += " " + std::to_string(hits) + " (softest " + std::to_string(softest) +
++                    ", average " + std::to_string(sum / hits) + ")";
++        }
++        if (count.left_out != 0) {
++            text += " " + std::to_string(count.left_out) + " left out";
++        }
++    }
++    pad_counts = {};
++    return text;
+ }
+ 
+ static void OnMessage(double, std::vector<unsigned char>* message, void* user_data) {
+@@ -285,7 +431,9 @@ static void OnMessage(double, std::vector<unsigned char>* message, void* user_da
+         return; // a note off
+     }
+     const Lane lane = note_map[note];
+-    const bool hard_enough = velocity >= min_velocity;
++    const bool hard_enough =
++        velocity >=
++        (lane == Lane::None ? min_velocity : pad_min_velocity[static_cast<size_t>(lane)]);
+     // In the menus the note's button there; it plays its pad only in a song.
+     const s8 menu = menu_map[note];
+     const bool navigates = menu >= 0 && (lane == Lane::None || (menu_check && menu_check()));
+@@ -301,6 +449,7 @@ static void OnMessage(double, std::vector<unsigned char>* message, void* user_da
+     }
+     if (!hard_enough && lane != Lane::None) {
+         soft_hits.fetch_add(1, std::memory_order_relaxed);
++        RememberHit(lane, note, velocity, Clock::now(), false, false);
+     }
+     if (!hard_enough || (!plays && !navigates)) {
+         return;
+@@ -311,7 +460,14 @@ static void OnMessage(double, std::vector<unsigned char>* message, void* user_da
+         kit->menu[static_cast<size_t>(menu)].Queue(velocity, Clock::now());
+         return;
+     }
+-    kit->lanes[static_cast<size_t>(lane)].Queue(velocity, Clock::now());
++    const auto now = Clock::now();
++    const bool set_off = SetOffByAnother(*kit, lane, velocity, now);
++    RememberHit(lane, note, velocity, now, !set_off, set_off);
++    if (!set_off) {
++        const bool may_be = lane != Lane::Kick && IsCrosstalk(velocity, 127);
++        kit->lanes[static_cast<size_t>(lane)].Queue(
++            velocity, now, may_be ? CrosstalkWait : std::chrono::milliseconds{});
++    }
+ }
+ 
+ static std::vector<std::string> PortNames(RtMidiIn& midi) {
+diff --git a/src/input/midi_drums.h b/src/input/midi_drums.h
+index 34b1d35..47b57ed 100644
+--- a/src/input/midi_drums.h
++++ b/src/input/midi_drums.h
+@@ -25,10 +25,23 @@ void Apply(const std::string& device, Libraries::Pad::OrbisPadData& data);
+ void SetMenuNotes(const std::string& notes);
+ void SetMenuCheck(bool (*in_menus)());
+ 
++// The lightest hit that counts on single pads, where it is not the whole kit's: "Ride=45,Hihat=30"
++// (the names of the notes' option). Before the first Apply.
++void SetPadVelocities(const std::string& pads);
++// Hitting a pad can shake another into a hit of its own. A hit softer than `percent` of one on
++// another pad within 30 ms is left out; 0 leaves none out. The kick is always played. Before the
++// first Apply.
++void SetCrosstalk(int percent);
++
+ // How long ago (ms) the drum hit that the game judges now was played; negative if it is not a MIDI
+ // kit's. `slot` is the game's lane: kick, red, yellow, blue, green. Each hit is given once.
+ float TakeHitAge(int slot);
+ // The hits left out for being softer than the lightest hit set.
+ u32 SoftHits();
++// What the kit sent in the last `ms`, for a log: "blue cymbal 31 (note 49, 12 ms ago), ...".
++std::string RecentHits(int ms);
++// Each pad's hits since the last call, how hard they were and how many were left out as another
++// pad's.
++std::string PadSummary();
+ 
+ } // namespace Input::MidiDrums
+diff --git a/src/rb4/launcher_mode.cpp b/src/rb4/launcher_mode.cpp
+index 5668562..7861730 100644
+--- a/src/rb4/launcher_mode.cpp
++++ b/src/rb4/launcher_mode.cpp
+@@ -387,6 +387,12 @@ void ApplyLauncherOptions() {
+             if (const auto* notes = get("midi_drums_menu_notes")) {
+                 Input::MidiDrums::SetMenuNotes(*notes);
+             }
++            if (const auto* pads = get("midi_drums_pad_velocity")) {
++                Input::MidiDrums::SetPadVelocities(*pads);
++            }
++            if (const auto* percent = get("midi_drums_crosstalk")) {
++                Input::MidiDrums::SetCrosstalk(std::atoi(percent->c_str()));
++            }
+         }
+         if (changed) {
+             EmulatorSettings.SetPlayers(players);
+diff --git a/src/rb4native/host/drum_timing.cpp b/src/rb4native/host/drum_timing.cpp
+index 41c0534..5a8db95 100644
+--- a/src/rb4native/host/drum_timing.cpp
++++ b/src/rb4native/host/drum_timing.cpp
+@@ -22,6 +22,7 @@
+ #include <filesystem>
+ #include <fstream>
+ #include <initializer_list>
++#include <string>
+ 
+ #include "input/midi_drums.h"
+ #include "rb4/hooks.h"
+@@ -204,6 +205,9 @@ void LogTally() {
+         std::sqrt(std::max(t.late_squares / n - mean * mean, 0.0f)), g_delay,
+         t.fastest > 1e8f ? 0.0f : t.fastest, t.timed ? t.age / float(t.timed) : 0.0f, t.oldest,
+         soft - g_soft);
++    if (const std::string pads = Input::MidiDrums::PadSummary(); !pads.empty()) {
++        Log("drums: the kit's hits: %s", pads.c_str());
++    }
+     g_soft = soft;
+     g_tally = {};
+     SaveDelay();
+@@ -307,6 +311,9 @@ SYSV bool Swing(Watcher* watcher, s32 slot, s32 a, s32 again, s32 flags) {
+                 DrumName(slot), ms, gap, gem->slots, unsigned(gem->flags), std::fabs(late),
+                 late < 0 ? "later" : "earlier", age, unsigned(flags),
+                 again ? ", not counted" : "");
++            if (const std::string kit = Input::MidiDrums::RecentHits(60); !kit.empty()) {
++                Log("drums:   the kit sent %s", kit.c_str());
++            }
+         }
+     }
+     if (t.hits + t.missed >= 100) LogTally();
+-- 
+2.43.0
+

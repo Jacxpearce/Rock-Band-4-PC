@@ -73,6 +73,7 @@ game, add-ons, saves and settings. Turn on beta versions there to get pre-releas
   anti-ghosting and a window that doesn't shrink on fast notes. Guitar and bass, also online.
 - **MIDI drum kits:** electronic kits play Drums and Pro Drums. Turn yours on under Controls > MIDI drums; most kits
   need no setup, and any pad can be assigned by hitting it. Pads can also be menu buttons, apart from what they play.
+  Each pad can have its own lightest hit, and hits that one pad sets off on another can be ignored.
 - **Microphone:** choose which mic vocals use, with a level meter.
 
 **Play online with friends, thanks to [shreddingvegeta](https://github.com/shreddingvegeta)**

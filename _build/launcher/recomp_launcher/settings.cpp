@@ -946,6 +946,8 @@ Options OptionsFromConfig(const Config& c, unsigned primary_dpi) {
   o.midi_player = std::clamp(GetInt(c, "midi_drums_player", 0), 0, 4);
   o.midi_device = GetEscapedString(c, "midi_drums_device");
   o.midi_min_velocity = std::clamp(GetInt(c, "midi_drums_min_velocity", 10), 1, 127);
+  o.midi_pad_velocity = GetEscapedString(c, "midi_drums_pad_velocity");
+  o.midi_crosstalk = std::clamp(GetInt(c, "midi_drums_crosstalk", 0), 0, 90);
   o.midi_notes = GetEscapedString(c, "midi_drums_notes");
   // Empty: never set, the default stays. "none": every one taken away.
   if (const std::string notes = GetEscapedString(c, "midi_drums_menu_notes"); !notes.empty()) {
@@ -1989,10 +1991,14 @@ bool SaveOptions(const Settings& s) {
        "# MIDI input's name (empty = every one), midi_drums_min_velocity the lightest hit that counts (1 to 127),\n"
        "# midi_drums_notes the notes given to a pad (\"38=Snare,49=Crash\"; Kick, Snare, HiTom, LowTom, FloorTom,\n"
        "# Hihat, Ride, Crash or None), midi_drums_menu_notes what a pad does in the menus (\"36=Cross,49=Up\"; Cross,\n"
-       "# Circle, Square, Triangle, L1, R1, Up, Down, Left, Right or Options; none = nothing).\n";
+       "# Circle, Square, Triangle, L1, R1, Up, Down, Left, Right or Options; none = nothing).\n"
+       "# midi_drums_pad_velocity: the lightest hit of single pads (\"Ride=45,Hihat=30\"); midi_drums_crosstalk: a hit\n"
+       "# softer than this percentage of one on another pad within 30 ms is left out (0 = none, up to 90).\n";
   f << "midi_drums_player = " << o.midi_player << "\n";
   f << "midi_drums_device = \"" << Escaped(o.midi_device) << "\"\n";
   f << "midi_drums_min_velocity = " << o.midi_min_velocity << "\n";
+  f << "midi_drums_pad_velocity = \"" << Escaped(o.midi_pad_velocity) << "\"\n";
+  f << "midi_drums_crosstalk = " << o.midi_crosstalk << "\n";
   f << "midi_drums_notes = \"" << Escaped(o.midi_notes) << "\"\n";
   f << "midi_drums_menu_notes = \"" << (o.midi_menu_notes.empty() ? "none" : Escaped(o.midi_menu_notes)) << "\"\n";
 #endif
