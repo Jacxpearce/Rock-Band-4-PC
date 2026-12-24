@@ -12,6 +12,7 @@ const GameTexts& GameTextsFor(uint32_t) {
       .welcome_text = nullptr,
       .toggles = {"Discord status", "Show the song you play on your Discord profile.",
                   "AMD FSR 1", "Sharper enlarging when the render resolution is below your screen's.",
+                  "Full frame rate venue", "The band and the stage as smooth as the highway. Needs a faster graphics card.",
                   "Rock Shop: everything unlocked", "Every outfit piece, instrument and track skin free in the Rock Shop.",
                   "Star sound", "The ding each time the band earns a star in a song.",
                   "Song title stays on screen", "The song's title and artist, for the whole song.",
@@ -23,6 +24,9 @@ const GameTexts& GameTextsFor(uint32_t) {
                       "Resolution 1 enlarges the picture with sharper edges than plain scaling, so a lower render "
                       "resolution runs faster and still looks clean. At or above your screen's resolution it does "
                       "nothing: the picture is then scaled down, which smooths its edges (supersampling).",
+                      "The game draws the band and the stage at half the frame rate, and only the highway at all of it. "
+                      "On, both are drawn every frame. If the highway then stutters, turn it off or lower the render "
+                      "resolution. It applies the next time the game starts.",
                       "The game's own Rock Shop cheat: any piece, locked by the campaign or not, can be taken free "
                       "(the shop marks it CHEAT! (UNLOCKED)). Off: the shop as the game has it.",
                       "On, a sound plays each time the band's score earns another star during a song. Off: the "

@@ -1,0 +1,45 @@
+From 134bb8b222f896c61da8888c62cb4d625121772d Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 25 Dec 2026 00:46:16 +0100
+Subject: [PATCH] rb4native: the venue at the full frame rate
+ (rb4_full_rate_venue), from the launcher
+
+---
+ src/rb4native/host/runtime.cpp | 14 ++++++++++++++
+ 1 file changed, 14 insertions(+)
+
+diff --git a/src/rb4native/host/runtime.cpp b/src/rb4native/host/runtime.cpp
+index b049870..c62b24d 100644
+--- a/src/rb4native/host/runtime.cpp
++++ b/src/rb4native/host/runtime.cpp
+@@ -442,6 +442,19 @@ void PatchIntro() {
+     }
+ }
+ 
++// The launcher's Settings > Graphics > Image > Full frame rate venue: the game draws its venue, the band
++// in it included, every second frame, and the highway every frame (its config/include/rnd.dta:
++// max_partial_framerate_scenes 1). The renderer's settings (0x6BB490) turn that on where the number is
++// not 0: "cmp [rbx+0x68], 0; setne [rbx+0xb4]". Here it stays off, as the game's own console command
++// toggle_partial_framerate leaves it, and every scene is polled and drawn at the full rate.
++void PatchVenueFrameRate() {
++    if (PatchCode(0x6BB86B, {0x0F, 0x95, 0x83, 0xB4, 0x00, 0x00, 0x00},
++                  {0xC6, 0x83, 0xB4, 0x00, 0x00, 0x00, 0x00},  // mov byte [rbx+0xb4], 0
++                  "full frame rate venue")) {
++        Log("venue: drawn every frame");
++    }
++}
++
+ // The Start menu's track speed goes by halves: its table (track_graphics.dta, breakneck_multipliers) has
+ // 1.0 to 2.5 in quarters, and the save its place in it, so the table stays and a press goes to the next
+ // even place, up (0xA4D290) or down (0xA4D2D0). A quarter saved before goes to the half beside it.
+@@ -620,6 +633,7 @@ void PrepareImage(const fs::path& game_folder) {
+     PatchBot();
+     if (Option("rb4_star_sound") == "false") PatchStarSound();
+     if (Option("rb4_skip_intro") == "true") PatchIntro();
++    if (Option("rb4_full_rate_venue") == "true") PatchVenueFrameRate();
+     PatchDrumNavigation();
+     PatchTrackSpeed();
+     PatchStartMenu();
+-- 
+2.43.0
+

@@ -57,6 +57,8 @@ game, add-ons, saves and settings. Turn on beta versions there to get pre-releas
 - **Ultrawide and 16:10:** on 21:9 or 32:9 the game draws wider, on 16:10 taller. No stretching, no bars, and the
   main menu's 16:9 dark fade is gone.
 - **Frame rate** from 60 to 240 FPS. Song timing follows the audio, so higher rates only look smoother.
+- **Full frame rate venue** (Settings → Graphics): the band and the stage as smooth as the highway. The game draws
+  them at half the frame rate.
 - **New Graphics settings!** Detail Level, Shadows, Ambient Occlusion, Fog and Light Beams, Bloom, Depth of Field, Anti-aliasing, Texture Sharpness, and HDR (Experimental)
 - Ray Tracing is coming!
 

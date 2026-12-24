@@ -122,9 +122,11 @@ inline constexpr std::array<Language, 0> kLanguages{};
 // drawn there for this game): AMD FSR 1 (rb4_fsr) for a picture smaller than the window.
 // Settings > Game also: the Rock Shop with everything unlocked (rb4_rock_shop_unlocked: the game's own Rock Shop cheat,
 // any piece taken free).
-inline constexpr std::array<Toggle, 7> kToggles{{
+inline constexpr std::array<Toggle, 8> kToggles{{
     {.cvar = "rb4_discord_presence", .default_value = true, .group = ToggleGroup::kGame},
     {.cvar = "rb4_fsr", .default_value = false, .group = ToggleGroup::kUpscaling},
+    // RB4.exe's (runtime.cpp): the venue drawn every frame, as the highway is; the game draws it every second one.
+    {.cvar = "rb4_full_rate_venue", .default_value = false, .group = ToggleGroup::kUpscaling},
     {.cvar = "rb4_rock_shop_unlocked", .default_value = false, .group = ToggleGroup::kGame},
     // RB4.exe's (runtime.cpp): the ding of a star earned in a song.
     {.cvar = "rb4_star_sound", .default_value = true, .group = ToggleGroup::kGame},
