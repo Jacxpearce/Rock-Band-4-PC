@@ -1,0 +1,5 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <Compile Include="$(LibForge)/Dependencies/DtxCS/Library/**/*.cs" Exclude="$(LibForge)/Dependencies/DtxCS/Library/obj/**;$(LibForge)/Dependencies/DtxCS/Library/bin/**" />
+  </ItemGroup>
+</Project>

@@ -14,6 +14,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxfixes-dev libxss-dev \
         libxtst-dev libxkbcommon-dev libwayland-dev wayland-protocols libdecor-0-dev libegl-dev \
         libasound2-dev libpulse-dev libudev-dev libdbus-1-dev \
+        dotnet-sdk-8.0 \
     && rm -rf /var/lib/apt/lists/* \
     && ln -s /usr/bin/clang-21 /usr/local/bin/clang && ln -s /usr/bin/clang++-21 /usr/local/bin/clang++ \
     && ln -s /usr/bin/ld.lld-21 /usr/local/bin/ld.lld \

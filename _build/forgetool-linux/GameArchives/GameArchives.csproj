@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <!-- Its own build without System.Drawing (Release-minimal): it would read each package's thumbnails with it, which
+         works on Windows alone. -->
+    <DefineConstants>$(DefineConstants);MINIMAL</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="$(LibForge)/Dependencies/GameArchives/Library/**/*.cs" Exclude="$(LibForge)/Dependencies/GameArchives/Library/obj/**;$(LibForge)/Dependencies/GameArchives/Library/bin/**" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,8 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <DefineConstants>$(DefineConstants);CORE</DefineConstants>  <!-- as its own .NET Core project -->
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="$(LibForge)/Dependencies/LibOrbisPkg/LibOrbisPkg/**/*.cs" Exclude="$(LibForge)/Dependencies/LibOrbisPkg/LibOrbisPkg/obj/**;$(LibForge)/Dependencies/LibOrbisPkg/LibOrbisPkg/bin/**" />
+  </ItemGroup>
+</Project>

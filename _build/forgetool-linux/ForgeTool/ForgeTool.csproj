@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <!-- One program with the .NET runtime in it: nothing for the player to install. -->
+    <RuntimeIdentifier>linux-x64</RuntimeIdentifier>
+    <SelfContained>true</SelfContained>
+    <PublishSingleFile>true</PublishSingleFile>
+    <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
+    <!-- No ICU library needed either; numbers are read and written the same whatever the system's language. -->
+    <InvariantGlobalization>true</InvariantGlobalization>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="Encodings.cs" />
+    <Compile Include="$(LibForge)/LibForge/ForgeTool/Program.cs;$(LibForge)/LibForge/ForgeTool/Properties/AssemblyInfo.cs" />
+    <ProjectReference Include="../LibForge/LibForge.csproj" />
+    <Reference Include="MidiCS"><HintPath>$(LibForge)/Dependencies/MidiCS.dll</HintPath></Reference>
+  </ItemGroup>
+</Project>

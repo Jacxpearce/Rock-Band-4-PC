@@ -359,6 +359,19 @@ bool Child::Start(const std::filesystem::path& exe, const std::vector<std::strin
   std::vector<char*> argv;
   for (std::string& a : argv_text) argv.push_back(a.data());
   argv.push_back(nullptr);
+  // Made before the fork: after it, only calls that take no memory.
+  std::vector<std::string> added = options.environment;
+  std::vector<char*> envp;
+  for (char** variable = environ; variable && *variable; ++variable) {
+    const std::string_view text = *variable;
+    const std::string_view name = text.substr(0, text.find('=') + 1);  // with its '='
+    const bool replaced = !name.empty() && std::any_of(added.begin(), added.end(), [&](const std::string& other) {
+      return other.compare(0, name.size(), name) == 0;
+    });
+    if (!replaced) envp.push_back(*variable);
+  }
+  for (std::string& variable : added) envp.push_back(variable.data());
+  envp.push_back(nullptr);
   const pid_t parent = getpid();
 
   pid_t pid = fork();
@@ -387,7 +400,7 @@ bool Child::Start(const std::filesystem::path& exe, const std::vector<std::strin
       (void)!write(status_pipe[1], &code, sizeof(code));
       _exit(127);
     }
-    execv(argv_text[0].c_str(), argv.data());
+    execve(argv_text[0].c_str(), argv.data(), envp.data());
     int code = errno;
     (void)!write(status_pipe[1], &code, sizeof(code));
     _exit(127);

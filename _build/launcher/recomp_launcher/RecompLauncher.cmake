@@ -380,6 +380,7 @@ std::string_view Resource(int id) {
       "${dir}/page_profile_edit.cpp"
       "${dir}/profile_view.cpp"
       "${dir}/convert.cpp"
+      "${dir}/venue.cpp"
       "${dir}/page_convert.cpp"
       "${dir}/character_mods.cpp"
       "${dir}/page_characters.cpp"

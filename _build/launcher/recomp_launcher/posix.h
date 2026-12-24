@@ -95,6 +95,7 @@ class Child {
     // Killed when the thread that started it ends (the game from Play, started on the main thread: when Steam stops
     // the launcher the game goes too). Not for a start from a worker thread, which ends before the program.
     bool die_with_launcher = false;
+    std::vector<std::string> environment;  // "NAME=value", over the launcher's own environment
   };
 
   Child() = default;

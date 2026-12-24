@@ -165,7 +165,7 @@ void App::AddConvertPaths(std::vector<std::string> paths) {
 }
 
 void App::PollConvert() {
-  if (!game::kHasConvert || !kSongConversion) return;
+  if (!game::kHasConvert) return;
   {
     std::vector<std::string> chosen;
     {
@@ -243,7 +243,6 @@ void App::StartCloneHeroScan() {
 }
 
 void App::PollCloneHero() {
-  if (!kSongConversion) return;  // not on Linux for now (convert.h)
 #ifdef GAME_PS4_TITLE_ID
   if (!clone_hero_started_) {
     clone_hero_started_ = true;

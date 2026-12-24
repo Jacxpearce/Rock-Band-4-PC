@@ -734,10 +734,6 @@ void App::Navigate(Page page, bool focus) {
     if (page == Page::kModsTools) page = Page::kGame;
     if (page == Page::kModsCharacters || page == Page::kModsInstruments) page = Page::kDlcImport;
   }
-#ifdef GAME_PS4_TITLE_ID
-  // The Clone Hero and Convert sections, where there is no conversion (Linux for now, convert.h): the official DLC.
-  if (!kSongConversion && (page == Page::kDlcImport || page == Page::kDlcCustom)) page = Page::kDlc;
-#endif
   StopListening();
   SetRowEditing(0);
   // Settings > Saves: the profile's backups read again each time it opens (another profile may be current).

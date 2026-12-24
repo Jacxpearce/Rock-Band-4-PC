@@ -26,6 +26,9 @@
 #include "clone_hero_library.h"
 #include "dlc.h"
 #include "launcher_log.h"
+#ifndef _WIN32
+#include "venue.h"
+#endif
 
 namespace launcher {
 namespace {
@@ -349,9 +352,10 @@ std::string ErrorFromLog(const fs::path& log) {
       text += (text.empty() ? "" : " ") + lines[i];
     }
   }
-  // ForgeTool (.NET): "Unhandled Exception: System.SomeException: its message", then its stack ("   at ...").
+  // ForgeTool (.NET): "Unhandled Exception: System.SomeException: its message", then its stack ("   at ..."); the
+  // newer .NET of its Linux build writes "Unhandled exception. System....".
   for (size_t i = 0; text.empty() && i < lines.size(); ++i) {
-    if (lines[i].rfind("Unhandled Exception:", 0) != 0) continue;
+    if (lines[i].rfind("Unhandled Exception:", 0) != 0 && lines[i].rfind("Unhandled exception.", 0) != 0) continue;
     text = Trim(lines[i].substr(std::strlen("Unhandled Exception:")));
     if (const size_t colon = text.find(": "); colon != std::string::npos && text.rfind("System.", 0) == 0) {
       text = text.substr(colon + 2);  // the message, without its type
@@ -458,6 +462,9 @@ int RunOnyx(const fs::path& onyx, const std::vector<fs::path>& paths, const std:
   posix::Child::Options options;
   options.folder = onyx.parent_path();
   options.capture_output = true;
+  options.die_with_launcher = true;  // this thread waits for its end below
+  // Onyx (a Haskell program) stops at a path or a title its locale cannot write, as any accent in the plain C locale.
+  options.environment = {"LC_ALL=C.UTF-8"};
   if (!child.Start(onyx, arguments, options, &error)) return -1;
   std::ofstream out(log, std::ios::binary | std::ios::app);
   char buffer[8192];
@@ -512,9 +519,13 @@ std::vector<ConvertSource> FindConvertSources(const fs::path& path) {
 
 #ifdef GAME_PS4_TITLE_ID
 // Onyx's command line, in onyx\ next to the launcher (build_all.ps1 puts its release there): its first program named
-// onyx*.exe, a folder down at most.
+// onyx*.exe, a folder down at most. On Linux the program of its AppImage, extracted there (build_convert_tools_linux.sh).
 fs::path OnyxCommandLine(const fs::path& exe_dir) {
   std::error_code ec;
+#ifndef _WIN32
+  fs::path program = exe_dir / "onyx" / "usr" / "bin" / "onyx";
+  return fs::is_regular_file(program, ec) ? program : fs::path();
+#else
   for (fs::recursive_directory_iterator it(exe_dir / "onyx", ec), end; !ec && it != end; it.increment(ec)) {
     if (it.depth() > 1) {
       it.disable_recursion_pending();
@@ -527,15 +538,21 @@ fs::path OnyxCommandLine(const fs::path& exe_dir) {
     }
   }
   return {};
+#endif
 }
 #endif
 
 fs::path OnyxProgram(const fs::path& exe_dir) {
   std::error_code ec;
 #ifdef GAME_PS4_TITLE_ID
-  // A PlayStation 4 game: the LibForge fork's ForgeTool (forgetool\ForgeTool.exe, a .NET Framework program).
+  // A PlayStation 4 game: the LibForge fork's ForgeTool (forgetool\ForgeTool.exe, a .NET Framework program; on Linux
+  // forgetool/ForgeTool, the same built for .NET 8).
   {
+#ifdef _WIN32
     fs::path program = exe_dir / "forgetool" / "ForgeTool.exe";
+#else
+    fs::path program = exe_dir / "forgetool" / "ForgeTool";
+#endif
     return fs::is_regular_file(program, ec) ? program : fs::path();
   }
 #endif
@@ -951,7 +968,17 @@ void Conversion::RunForgeTool(fs::path forgetool, fs::path work, fs::path output
           code = 1;
           error = "Onyx made no project of it";
         }
+#ifdef _WIN32
         if (code == 0 && !AddRb3Target(project / "song.yml", error, "require")) code = 1;
+#else
+        // Without Magma, a Windows program: the song's venue is the launcher's (venue.h). A song whose MIDI file that
+        // does not read is made all the same, its stage dark.
+        if (code == 0 && !AddRb3Target(project / "song.yml", error, "false")) code = 1;
+        std::string venue_error;
+        if (code == 0 && !AddVenueToFile(project / "notes.mid", venue_error)) {
+          Log("convert: %s: no venue made: %s", source.Label().c_str(), venue_error.c_str());
+        }
+#endif
       }
       package = folder / "song_rb3con";
       if (code == 0 && !cancel_) {

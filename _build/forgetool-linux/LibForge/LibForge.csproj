@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <Compile Include="$(LibForge)/LibForge/LibForge/**/*.cs" Exclude="$(LibForge)/LibForge/LibForge/obj/**;$(LibForge)/LibForge/LibForge/bin/**" />
+    <ProjectReference Include="../DtxCS/DtxCS.csproj" />
+    <ProjectReference Include="../GameArchives/GameArchives.csproj" />
+    <ProjectReference Include="../LibOrbisPkg/LibOrbisPkg.csproj" />
+    <Reference Include="MidiCS"><HintPath>$(LibForge)/Dependencies/MidiCS.dll</HintPath></Reference>
+    <!-- The ch2 commands' codecs, at the versions of its own project. -->
+    <PackageReference Include="NVorbis" Version="0.10.5" />
+    <PackageReference Include="NLayer" Version="1.16.0" />
+    <PackageReference Include="Concentus" Version="2.2.2" />
+    <PackageReference Include="OggVorbisEncoder" Version="1.2.2" />
+    <!-- Only to compile: it works on Windows alone, so tex2png, png2tex and the ch2 commands' album art do not work
+         here. con2folder, the command the launcher uses, does not need it. -->
+    <PackageReference Include="System.Drawing.Common" Version="8.0.10" />
+  </ItemGroup>
+</Project>
