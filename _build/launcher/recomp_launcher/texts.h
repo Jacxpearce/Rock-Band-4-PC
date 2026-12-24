@@ -1154,6 +1154,11 @@ struct Texts {
   const char* native_only;
   const char* launcher_glyphs;
   const char* launcher_glyphs_help;
+  const char* launcher_window = "Launcher window";
+  const char* launcher_window_hint = "Full screen, or a window you can move and resize.";
+  const char* launcher_window_help =
+      "Show the launcher in full screen or in a window that you can move and resize. F11 or Alt+Enter switches too. "
+      "The game's own display mode is under Display.";
   const char* framerate_warn;
   const char* online_warn;
   const char* vsync_affects;

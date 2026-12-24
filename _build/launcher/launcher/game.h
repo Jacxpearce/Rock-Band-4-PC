@@ -122,7 +122,7 @@ inline constexpr std::array<Language, 0> kLanguages{};
 // drawn there for this game): AMD FSR 1 (rb4_fsr) for a picture smaller than the window.
 // Settings > Game also: the Rock Shop with everything unlocked (rb4_rock_shop_unlocked: the game's own Rock Shop cheat,
 // any piece taken free).
-inline constexpr std::array<Toggle, 6> kToggles{{
+inline constexpr std::array<Toggle, 7> kToggles{{
     {.cvar = "rb4_discord_presence", .default_value = true, .group = ToggleGroup::kGame},
     {.cvar = "rb4_fsr", .default_value = false, .group = ToggleGroup::kUpscaling},
     {.cvar = "rb4_rock_shop_unlocked", .default_value = false, .group = ToggleGroup::kGame},
@@ -130,6 +130,8 @@ inline constexpr std::array<Toggle, 6> kToggles{{
     {.cvar = "rb4_star_sound", .default_value = true, .group = ToggleGroup::kGame},
     // The launcher's own (character_mods.cpp, KeepSongTitle): a changed game file in mods\.
     {.cvar = "rb4_song_title", .default_value = false, .group = ToggleGroup::kGame},
+    // RB4.exe's (lyrics.cpp): the song's words over the song.
+    {.cvar = "rb4_lyrics", .default_value = false, .group = ToggleGroup::kGame},
     {.cvar = "rb4_skip_intro", .default_value = false, .group = ToggleGroup::kDeveloper},
 }};
 inline constexpr bool kHasModPacks = false;
@@ -140,11 +142,12 @@ inline constexpr bool kHasConvert = true;
 // controller reported to the game as a controller, a guitar or a drum kit (the Controls tab's Players section).
 inline constexpr std::array<const char*, 3> kInstrumentValues{"controller", "guitar", "drums"};
 // The launcher's button glyphs (Controls > Players > Glyphs; App::UpdateGlyphPictures, glyphs\ next to the launcher,
-// Xelu's free controller prompts, CC0): the controller's own with Automatic. The game's are rb4_game_glyphs.
+// Xelu's free controller prompts, CC0): the controller's own with Automatic, always now: rb4_game_glyphs is the row for both.
 inline constexpr std::array<const char*, 6> kGlyphValues{"auto", "original", "xbox_series", "ps5", "steam_deck",
                                                           "switch"};
-// The buttons in the game's prompts (Settings > Developer Settings; character_mods.cpp, ButtonPictures, and RB4.exe's
+// The buttons shown, in the game's prompts and the launcher's (Settings > General > Launcher; character_mods.cpp, ButtonPictures, and RB4.exe's
 // lib_pad.cpp, ShowButtonsOf): the frets' colours alone, the controller's own (auto), or always one kind's.
+// With the colours the launcher shows the controller's own (App::UpdateGlyphPictures).
 inline constexpr std::array<const char*, 6> kGameGlyphValues{"colors", "auto", "xbox", "ps5", "steam_deck", "switch"};
 // The game's render resolution (Settings > Display > Screen, under Resolution): it draws and outputs at this size, the window shows it scaled
 // (the emulator passes the game's own -resolution switch; 1920x1080 is the PS4's). The usual 16:9 sizes, then the
@@ -201,7 +204,7 @@ inline constexpr std::array<Choice, 26> kChoices{{
     {.cvar = "rb4_hdr", .values = kHdrValues, .default_value = "off", .group = ToggleGroup::kQuality, .quoted = true},
     {.cvar = "rb4_hdr_white", .values = kHdrWhiteValues, .default_value = "200", .group = ToggleGroup::kQuality, .shown_row = "rb4_hdr", .shown_values = "on"},
     {.cvar = "rb4_hdr_peak", .values = kHdrPeakValues, .default_value = "1000", .group = ToggleGroup::kQuality, .shown_row = "rb4_hdr", .shown_values = "on"},
-    {.cvar = "rb4_game_glyphs", .values = kGameGlyphValues, .default_value = "colors", .group = ToggleGroup::kDeveloper, .quoted = true},
+    {.cvar = "rb4_game_glyphs", .values = kGameGlyphValues, .default_value = "colors", .group = ToggleGroup::kLauncher, .quoted = true},
 }};
 inline constexpr bool kHighwayPreview = false;
 inline constexpr HighwayGallery kHighwayGallery{};

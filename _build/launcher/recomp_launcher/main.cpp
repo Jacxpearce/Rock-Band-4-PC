@@ -501,6 +501,7 @@ extern "C" __declspec(dllexport) int __cdecl GXNovaRun(const GXNovaStart* start)
 
   App app(std::move(settings), language);
   app.SetWindow(window);
+  bool fullscreen_setting = app.settings().o.ui_fullscreen;
   // The window's size for the next time, in pixels at 100 % scaling, and every setting: before the game starts
   // and when the launcher closes.
   auto save = [&] {
@@ -553,7 +554,8 @@ extern "C" __declspec(dllexport) int __cdecl GXNovaRun(const GXNovaStart* start)
       LogGamepads("after GameInput's installer");
     }
     // Play: the game starts, and the launcher stays.
-    if (app.result() == App::Result::kPlay && (app.RefusePlayWithoutSetup() || app.RefusePlayUntilOnline())) {
+    if (app.result() == App::Result::kPlay &&
+        (app.RefusePlayWithoutSetup() || app.RefusePlayWhileSongs() || app.RefusePlayUntilOnline())) {
       continue;
     }
     if (app.result() == App::Result::kPlay) {
@@ -734,7 +736,7 @@ extern "C" __declspec(dllexport) int __cdecl GXNovaRun(const GXNovaStart* start)
         launcher::Log("fullscreen %s", fullscreen ? "on" : "off");
         SDL_SetWindowFullscreen(window, fullscreen);
         if (!SteamWantsFullscreen()) {
-          app.settings().o.ui_fullscreen = fullscreen;
+          app.settings().o.ui_fullscreen = fullscreen_setting = fullscreen;
           save();
         }
         continue;
@@ -743,6 +745,12 @@ extern "C" __declspec(dllexport) int __cdecl GXNovaRun(const GXNovaStart* start)
         continue;
       }
       ImGui_ImplSDL3_ProcessEvent(&event);
+    }
+    // Settings > General > Launcher window.
+    if (app.settings().o.ui_fullscreen != fullscreen_setting) {
+      fullscreen = fullscreen_setting = app.settings().o.ui_fullscreen;
+      launcher::Log("fullscreen %s, from the settings", fullscreen ? "on" : "off");
+      SDL_SetWindowFullscreen(window, fullscreen);
     }
     idle_frames = input ? 0 : idle_frames + 1;
     if (app.result() == App::Result::kQuit || app.result() == App::Result::kRestart) {

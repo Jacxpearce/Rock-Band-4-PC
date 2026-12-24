@@ -1,0 +1,709 @@
+From 4ece72e03879c52d33e3b01e6142fb56a7ca3969 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 23 Dec 2026 22:32:46 -0500
+Subject: [PATCH] rb4native: a song's lyrics on screen (rb4_lyrics); cymbals on
+ keys and controller buttons of their own
+
+---
+ CMakeLists.txt                     |   2 +
+ src/rb4/controller_remap.cpp       |  76 ++++++++---
+ src/rb4/controller_remap.h         |   6 +-
+ src/rb4/launcher_mode.cpp          |   2 +-
+ src/rb4native/host/lib_pad.cpp     |  35 ++++-
+ src/rb4native/host/lyrics.cpp      | 210 +++++++++++++++++++++++++++++
+ src/rb4native/host/lyrics_text.h   | 100 ++++++++++++++
+ src/rb4native/host/quit_prompt.cpp |   9 ++
+ src/rb4native/host/runtime.cpp     |   2 +
+ 9 files changed, 419 insertions(+), 23 deletions(-)
+ create mode 100644 src/rb4native/host/lyrics.cpp
+ create mode 100644 src/rb4native/host/lyrics_text.h
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 325eb859..374ea2e6 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -1222,6 +1222,8 @@ set(RB4NATIVE_SOURCES
+     src/rb4native/host/mounts.h
+     src/rb4native/host/options.cpp
+     src/rb4native/host/options.h
++    src/rb4native/host/lyrics.cpp
++    src/rb4native/host/lyrics_text.h
+     src/rb4native/host/quit_prompt.cpp
+     src/rb4native/host/runtime.cpp
+     src/rb4native/host/runtime.h
+diff --git a/src/rb4/controller_remap.cpp b/src/rb4/controller_remap.cpp
+index 0529ce9d..57b204c9 100644
+--- a/src/rb4/controller_remap.cpp
++++ b/src/rb4/controller_remap.cpp
+@@ -145,6 +145,18 @@ std::string_view SectionType(std::string_view section) {
+     return colon == std::string_view::npos ? std::string_view() : Trim(section.substr(0, colon));
+ }
+ 
++u64 InputsOf(std::string_view inputs) {
++    u64 mask = 0;
++    ForEachPiece(inputs, '|', [&](std::string_view input) {
++        const auto i = std::find_if(std::begin(kInputNames), std::end(kInputNames),
++                                    [&](const InputName& n) { return EqualsCI(input, n.name); });
++        if (i != std::end(kInputNames)) {
++            mask |= Bit(i->input);
++        }
++    });
++    return mask;
++}
++
+ void ApplyEntries(std::string_view entries, Sources& sources) {
+     ForEachPiece(entries, ',', [&](std::string_view entry) {
+         const size_t equals = entry.find('=');
+@@ -157,15 +169,7 @@ void ApplyEntries(std::string_view entries, Sources& sources) {
+         if (c == std::end(kControlNames)) {
+             return;
+         }
+-        u64 mask = 0;
+-        ForEachPiece(entry.substr(equals + 1), '|', [&](std::string_view input) {
+-            const auto i = std::find_if(std::begin(kInputNames), std::end(kInputNames),
+-                                        [&](const InputName& n) { return EqualsCI(input, n.name); });
+-            if (i != std::end(kInputNames)) {
+-                mask |= Bit(i->input);
+-            }
+-        });
+-        sources[size_t(c - std::begin(kControlNames))] = mask;
++        sources[size_t(c - std::begin(kControlNames))] = InputsOf(entry.substr(equals + 1));
+     });
+ }
+ 
+@@ -195,6 +199,27 @@ Sources DeviceSources(std::string_view text, std::string_view device_text, std::
+     return sources;
+ }
+ 
++// The controller's section of gamepad_drum_song_binds: its cymbals' inputs.
++std::array<u64, 3> CymbalsOf(std::string_view text, SDL_Gamepad* gamepad) {
++    constexpr const char* kNames[] = {"yellow_cymbal", "blue_cymbal", "green_cymbal"};
++    std::array<u64, 3> cymbals{};
++    ForEachPiece(text, ';', [&](std::string_view section) {
++        const size_t colon = section.rfind(':');
++        if (colon == std::string_view::npos || !SameController(gamepad, Trim(section.substr(0, colon)))) {
++            return;
++        }
++        ForEachPiece(section.substr(colon + 1), ',', [&](std::string_view entry) {
++            const size_t equals = entry.find('=');
++            for (size_t i = 0; i < cymbals.size() && equals != std::string_view::npos; ++i) {
++                if (EqualsCI(Trim(entry.substr(0, equals)), kNames[i])) {
++                    cymbals[i] = InputsOf(entry.substr(equals + 1));
++                }
++            }
++        });
++    });
++    return cymbals;
++}
++
+ // --- The whammy bar's and tilt's calibration ---
+ 
+ constexpr const char* kAxisNames[] = {"lx", "ly", "rx", "ry", "lt", "rt"};
+@@ -242,6 +267,8 @@ Calibration CalibrationOf(std::string_view text, SDL_Gamepad* gamepad) {
+ 
+ struct Device {
+     Sources sources = kDefaultSources;
++    std::array<u64, 3> cymbals{}; // yellow, blue, green
++    u64 held_back = 0;            // the cymbals' inputs while a song is played
+     bool custom = false; // its layout differs from the standard one
+     Calibration whammy;
+     Calibration tilt;
+@@ -250,7 +277,7 @@ struct Device {
+ };
+ 
+ std::mutex g_mutex;
+-std::string g_remap, g_device_remap, g_whammy, g_tilt;
++std::string g_remap, g_device_remap, g_whammy, g_tilt, g_cymbals;
+ std::unordered_map<SDL_JoystickID, Device> g_devices;
+ 
+ std::string GuidOf(SDL_Gamepad* gamepad) {
+@@ -307,6 +334,7 @@ Device& DeviceOf(SDL_Gamepad* gamepad) {
+     device.custom = device.sources != kDefaultSources;
+     device.whammy = CalibrationOf(g_whammy, gamepad);
+     device.tilt = CalibrationOf(g_tilt, gamepad);
++    device.cymbals = CymbalsOf(g_cymbals, gamepad);
+     if (device.custom || device.whammy.axis >= 0 || device.tilt.axis >= 0 || device.tilt.off) {
+         LOG_INFO(Input, "rb4: controller {} ({}) uses the launcher's layout{}{}", key,
+                  type ? type : "standard", device.whammy.axis >= 0 ? ", whammy calibrated" : "",
+@@ -336,7 +364,7 @@ bool InputPressed(SDL_Gamepad* gamepad, int input) {
+ 
+ bool ControlPressed(SDL_Gamepad* gamepad, const Device& device, int control) {
+     for (int input = 0; input < 64; ++input) {
+-        if ((device.sources[control] & Bit(input)) && InputPressed(gamepad, input)) {
++        if ((device.sources[control] & ~device.held_back & Bit(input)) && InputPressed(gamepad, input)) {
+             return true;
+         }
+     }
+@@ -346,7 +374,7 @@ bool ControlPressed(SDL_Gamepad* gamepad, const Device& device, int control) {
+ int TriggerValue(SDL_Gamepad* gamepad, const Device& device, int control) {
+     int value = 0;
+     for (int input = 0; input < 64; ++input) {
+-        if (!(device.sources[control] & Bit(input))) {
++        if (!(device.sources[control] & ~device.held_back & Bit(input))) {
+             continue;
+         }
+         if (input == kInputLeftTrigger || input == kInputRightTrigger) {
+@@ -382,12 +410,13 @@ std::optional<u8> Calibrated(SDL_Gamepad* gamepad, const Calibration& c, double
+ } // namespace
+ 
+ void SetOptions(std::string remap, std::string device_remap, std::string whammy,
+-                std::string tilt) {
++                std::string tilt, std::string cymbals) {
+     std::scoped_lock lock{g_mutex};
+     g_remap = std::move(remap);
+     g_device_remap = std::move(device_remap);
+     g_whammy = std::move(whammy);
+     g_tilt = std::move(tilt);
++    g_cymbals = std::move(cymbals);
+     g_devices.clear();
+ }
+ 
+@@ -408,7 +437,7 @@ bool Button(SDL_Gamepad* gamepad, SDL_GamepadButton target) {
+     std::scoped_lock lock{g_mutex};
+     const int control = ControlOfButton(target);
+     const Device& device = DeviceOf(gamepad);
+-    if (control < 0 || !device.custom) {
++    if (control < 0 || !(device.custom || device.held_back)) {
+         return SDL_GetGamepadButton(gamepad, target);
+     }
+     return ControlPressed(gamepad, device, control);
+@@ -417,7 +446,7 @@ bool Button(SDL_Gamepad* gamepad, SDL_GamepadButton target) {
+ int Axis(SDL_Gamepad* gamepad, SDL_GamepadAxis target) {
+     std::scoped_lock lock{g_mutex};
+     const Device& device = DeviceOf(gamepad);
+-    if (!device.custom ||
++    if (!(device.custom || device.held_back) ||
+         (target != SDL_GAMEPAD_AXIS_LEFT_TRIGGER && target != SDL_GAMEPAD_AXIS_RIGHT_TRIGGER)) {
+         return SDL_GetGamepadAxis(gamepad, target);
+     }
+@@ -439,6 +468,23 @@ bool TiltOff(SDL_Gamepad* gamepad) {
+     return DeviceOf(gamepad).tilt.off;
+ }
+ 
++u8 Cymbals(SDL_Gamepad* gamepad, bool playing) {
++    std::scoped_lock lock{g_mutex};
++    Device& device = DeviceOf(gamepad);
++    device.held_back = playing ? device.cymbals[0] | device.cymbals[1] | device.cymbals[2] : 0;
++    u8 pressed = 0;
++    for (int input = 0; input < 64 && device.held_back; ++input) {
++        if ((device.held_back & Bit(input)) && InputPressed(gamepad, input)) {
++            for (size_t i = 0; i < device.cymbals.size(); ++i) {
++                if (device.cymbals[i] & Bit(input)) {
++                    pressed |= u8(1 << i);
++                }
++            }
++        }
++    }
++    return pressed;
++}
++
+ bool RewriteEvent(const SDL_Event& event, std::vector<SDL_Event>& out) {
+     SDL_JoystickID id;
+     if (event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN || event.type == SDL_EVENT_GAMEPAD_BUTTON_UP) {
+diff --git a/src/rb4/controller_remap.h b/src/rb4/controller_remap.h
+index 57d14558..f1824d91 100644
+--- a/src/rb4/controller_remap.h
++++ b/src/rb4/controller_remap.h
+@@ -26,7 +26,7 @@
+ namespace Rb4::Remap {
+ 
+ void SetOptions(std::string remap, std::string device_remap, std::string whammy,
+-                std::string tilt);
++                std::string tilt, std::string cymbals = {});
+ 
+ // The control `target` (the standard Xbox-style button) as the controller's layout presses it.
+ bool Button(SDL_Gamepad* gamepad, SDL_GamepadButton target);
+@@ -39,6 +39,10 @@ bool IsController(SDL_Gamepad* gamepad, std::string_view key);
+ // was given to him: it is the only one of the `connected`, or was when it was first asked about. As
+ // player 2 it would open another user's save.
+ bool IsLoneController(SDL_JoystickID id, int connected);
++// The buttons given to the cymbals (gamepad_drum_song_binds, "controller:yellow_cymbal=rt,...") that
++// are pressed: 1 yellow, 2 blue, 4 green. While `playing` those buttons are only that: Button and Axis
++// do not see them.
++u8 Cymbals(SDL_Gamepad* gamepad, bool playing);
+ // A trigger (`target` LEFT_TRIGGER or RIGHT_TRIGGER) as the layout presses it; other axes as they are.
+ int Axis(SDL_Gamepad* gamepad, SDL_GamepadAxis target);
+ 
+diff --git a/src/rb4/launcher_mode.cpp b/src/rb4/launcher_mode.cpp
+index 7f684493..5668562d 100644
+--- a/src/rb4/launcher_mode.cpp
++++ b/src/rb4/launcher_mode.cpp
+@@ -435,7 +435,7 @@ void ApplyLauncherOptions() {
+         };
+         Rb4::Remap::SetOptions(text("gamepad_remap"), text("gamepad_device_remap"),
+                                text("gamepad_whammy_calibration"),
+-                               text("gamepad_tilt_calibration"));
++                               text("gamepad_tilt_calibration"), text("gamepad_drum_song_binds"));
+     }
+     if (const auto* monitor = get("monitor")) {
+         g_launcher_monitor = std::max(0, std::atoi(monitor->c_str()));
+diff --git a/src/rb4native/host/lib_pad.cpp b/src/rb4native/host/lib_pad.cpp
+index 8f4d1550..93dba197 100644
+--- a/src/rb4native/host/lib_pad.cpp
++++ b/src/rb4native/host/lib_pad.cpp
+@@ -195,6 +195,10 @@ void ScanControllers() {
+ 
+ // ---- The keyboard, with the launcher's keyboard page's keys
+ 
++// The cymbals' own keys: bits no pad button has, for ApplyKeyboardDrums only.
++constexpr u32 kYellowCymbalKey = 0x1000000, kBlueCymbalKey = 0x2000000, kGreenCymbalKey = 0x4000000;
++constexpr u32 kCymbalKeys = kYellowCymbalKey | kBlueCymbalKey | kGreenCymbalKey;
++
+ struct KeyBinding {
+     SDL_Scancode key;
+     u32 button = 0;     // a pad button
+@@ -301,6 +305,9 @@ std::vector<KeyBinding> LauncherBindings(const std::string& prefix = "") {
+         {"keybind_lstick_up", 0, 1, -1},         {"keybind_lstick_down", 0, 1, 1},
+         {"keybind_rstick_left", 0, 2, -1},       {"keybind_rstick_right", 0, 2, 1},
+         {"keybind_rstick_up", 0, 3, -1},         {"keybind_rstick_down", 0, 3, 1},
++        {"keybind_yellow_cymbal", kYellowCymbalKey, -1, 0},
++        {"keybind_blue_cymbal", kBlueCymbalKey, -1, 0},
++        {"keybind_green_cymbal", kGreenCymbalKey, -1, 0},
+     };
+     std::vector<KeyBinding> out;
+     for (const Control& c : kControls) {
+@@ -470,8 +477,8 @@ void ApplyKeyboardGuitar(int player, OrbisPadData& data) {
+ 
+ // The keyboard as its player's drums: the keys of the launcher's keyboard page as a controller
+ // playing drums has them (input/instruments.cpp): Circle red, Triangle yellow, Square blue, Cross
+-// green, and with R1's key held the yellow, blue and green cymbals; L1's key the kick (L3's the
+-// second). In a song a key pressed is one hit, as a kit reports it (input/midi_drums.cpp): the pad's
++// green, and with R1's key held the yellow, blue and green cymbals, which can also have keys of their
++// own (keybind_yellow_cymbal...); L1's key the kick (L3's the second). In a song a key pressed is one hit, as a kit reports it (input/midi_drums.cpp): the pad's
+ // velocity and button for 40 ms, not for as long as the key is held. Added to what a kit or
+ // controller already reports (EncodeDrums only adds); the d-pad, Options and Back (the kit's select)
+ // when nothing is hit, as a controller playing drums has them.
+@@ -489,8 +496,9 @@ void ApplyKeyboardDrums(int player, OrbisPadData& data) {
+         bool down = false;
+         std::chrono::steady_clock::time_point until{};
+     };
+-    static constexpr std::array<Pad, 6> kPads{{{0x2000}, {0x1000}, {0x8000}, {0x4000}, {0x400}, {0x2}}};
+-    static std::array<std::array<Pad, 6>, 4> all_pads{kPads, kPads, kPads, kPads};
++    static constexpr std::array<Pad, 9> kPads{{{0x2000}, {0x1000}, {0x8000}, {0x4000}, {0x400}, {0x2},
++                                               {kYellowCymbalKey}, {kBlueCymbalKey}, {kGreenCymbalKey}}};
++    static std::array<std::array<Pad, 9>, 4> all_pads{kPads, kPads, kPads, kPads};
+     static std::mutex mutex;
+     std::scoped_lock lock{mutex};
+     auto& pads = all_pads[size_t(player - 1)];
+@@ -506,7 +514,7 @@ void ApplyKeyboardDrums(int player, OrbisPadData& data) {
+         return;
+     }
+     const auto now = std::chrono::steady_clock::now();
+-    std::array<bool, 6> hit{};
++    std::array<bool, 9> hit{};
+     for (size_t i = 0; i < pads.size(); ++i) {
+         const bool down = (k & pads[i].bit) != 0;
+         if (down && !pads[i].down) pads[i].until = now + kPulse;
+@@ -519,10 +527,13 @@ void ApplyKeyboardDrums(int player, OrbisPadData& data) {
+     if (hit[1]) drums.velocities[cymbal ? Report::YellowCymbal : Report::Yellow] = kHit;
+     if (hit[2]) drums.velocities[cymbal ? Report::BlueCymbal : Report::Blue] = kHit;
+     if (hit[3]) drums.velocities[cymbal ? Report::GreenCymbal : Report::Green] = kHit;
++    if (hit[6]) drums.velocities[Report::YellowCymbal] = kHit;
++    if (hit[7]) drums.velocities[Report::BlueCymbal] = kHit;
++    if (hit[8]) drums.velocities[Report::GreenCymbal] = kHit;
+     drums.kick1 = hit[4];
+     drums.kick2 = hit[5];
+     Report::EncodeDrums(drums, data);
+-    if (!hit[0] && !hit[1] && !hit[2] && !hit[3]) {
++    if (!hit[0] && !hit[1] && !hit[2] && !hit[3] && !hit[6] && !hit[7] && !hit[8]) {
+         Report::Navigation nav;
+         static constexpr std::array<u8, 16> kHats = {8, 0, 2, 1, 4, 8, 3, 8, 6, 7, 8, 8, 5, 8, 8, 8};
+         nav.hat = kHats[(k & 0x10 ? 1 : 0) | (k & 0x20 ? 2 : 0) | (k & 0x40 ? 4 : 0) | (k & 0x80 ? 8 : 0)];
+@@ -680,6 +691,9 @@ void ReadController(int player, OrbisPadData& data) {
+                              std::chrono::steady_clock::now().time_since_epoch())
+                              .count());
+     SDL_Gamepad* pad = LiveGamepad(g_players[size_t(player - 1)]);
++    // The cymbals' own buttons (the launcher's Controls), while a drummer plays.
++    const bool drums = Input::Instruments::GetDeviceClass(player) == OrbisPadDeviceClass::Drum;
++    const u8 cymbals = pad ? Rb4::Remap::Cymbals(pad, drums && !InMenus()) : 0;
+     if (pad) {
+         auto button = [pad](SDL_GamepadButton b) { return Rb4::Remap::Button(pad, b); };
+         u32 b = 0;
+@@ -720,6 +734,14 @@ void ReadController(int player, OrbisPadData& data) {
+     // A guitar or drum kit's report from the controller first; then the keyboard's player's keyboard:
+     // added to a guitar's as a guitar (ApplyKeyboardGuitar), else as the controller's buttons.
+     Input::Instruments::Apply(player, pad, data);
++    if (cymbals) {
++        namespace Report = Input::InstrumentReport;
++        Report::DrumState hits;
++        for (const auto& [bit, lane] : {std::pair{1, Report::YellowCymbal}, {2, Report::BlueCymbal}, {4, Report::GreenCymbal}}) {
++            if (cymbals & bit) hits.velocities[lane] = 200;
++        }
++        Report::EncodeDrums(hits, data);
++    }
+     if (IsKeyboardPlayer(player)) {
+         if (Input::Instruments::GetDeviceClass(player) == OrbisPadDeviceClass::Guitar) {
+             ApplyKeyboardGuitar(player, data);
+@@ -727,6 +749,7 @@ void ReadController(int player, OrbisPadData& data) {
+             ApplyKeyboardDrums(player, data);
+         } else {
+             ApplyKeyboard(player, data);
++            data.buttons = static_cast<Buttons>(static_cast<u32>(data.buttons) & ~kCymbalKeys);
+         }
+         data.connected = true;  // the keyboard's player always has it
+         data.connectedCount = 1;
+diff --git a/src/rb4native/host/lyrics.cpp b/src/rb4native/host/lyrics.cpp
+new file mode 100644
+index 00000000..c29af0db
+--- /dev/null
++++ b/src/rb4native/host/lyrics.cpp
+@@ -0,0 +1,210 @@
++// SPDX-FileCopyrightText: Copyright 2026 RB4Recomp
++// SPDX-License-Identifier: GPL-2.0-or-later
++
++// The launcher's Settings > General > Lyrics (rb4_lyrics): the song's words at the top of the screen while it is
++// played, the line being sung with its words lit as they come, the next one under it. Drawn over the game like the
++// quit prompt (quit_prompt.cpp). Not while someone in the band sings: the game shows the words itself then.
++//
++// The words are the game's own notes of PART VOCALS, which it reads with every song, singer or not:
++//   1aef770  the Game: +0xa0 its song (1aefce0 is the same), +0xb8 its band (+0x10 the players' list)
++//   a477ba   Game::Poll, every frame of a song: its call of a47cd0(game, the song's time in ms)
++//   song +0x48, +0x138, +0x120: the vocal tracks, 0xb8 bytes each: PART VOCALS, then the harmonies;
++//            its notes at +0x40 (as 1223b40 and f74f70 read them)
++//   a note, 0x40 bytes: +0x00 its phrase, +0x0c start and +0x14 length in ms, +0x28 its word or syllable,
++//            +0x30 the phrase's last, +0x36 a slide from the note before (its word goes on)
++// They are copied on the game's own thread, at the song's first frame.
++
++#include <algorithm>
++#include <atomic>
++#include <cfloat>
++#include <cstring>
++#include <mutex>
++#include <string>
++#include <vector>
++
++#include <imgui.h>
++#include <windows.h>
++
++#include "common/types.h"
++#include "imgui/imgui_layer.h"
++#include "rb4native/host/log.h"
++#include "rb4native/host/lyrics_text.h"
++#include "rb4native/host/options.h"
++#include "rb4native/host/sysv.h"
++
++namespace rb4 {
++
++u64 GameImageBase();                                      // runtime.cpp
++u8* GameNearMemory(size_t size, uintptr_t near_address);  // song_sources.cpp
++bool InSong();                                            // quit_prompt.cpp, these two
++ImFont* LauncherFont();
++
++namespace {
++
++using Lyrics::Line;
++
++constexpr u64 kPollCall = 0xA477BA;  // "call 0xa47cd0"
++constexpr u64 kPolled = 0xA47CD0;
++constexpr u32 kVocals = 3;  // a player's track (+0x510)
++
++template <typename T>
++T Load(const u8* at, size_t offset) {
++    T value;
++    std::memcpy(&value, at + offset, sizeof(T));
++    return value;
++}
++
++std::mutex g_mutex;
++std::vector<Line> g_lines;
++bool g_singer = false;
++std::atomic<float> g_time{0.0f};
++std::atomic<u64> g_polled_at{0};  // GetTickCount64
++
++void ReadLyrics(const u8* first, const u8* last) {
++    constexpr size_t kNote = 0x40;
++    std::vector<Lyrics::Note> notes;
++    const size_t count = size_t(last - first) / kNote;
++    if (first && last > first && count < 20000) {
++        notes.reserve(count);
++        for (const u8* note = first; note + kNote <= last; note += kNote) {
++            const char* text = Load<const char*>(note, 0x28);
++            notes.push_back({.phrase = Load<s32>(note, 0x00),
++                             .start = Load<float>(note, 0x0C),
++                             .length = Load<float>(note, 0x14),
++                             .text = text ? std::string(text, strnlen(text, 64)) : std::string(),
++                             .last = note[0x30] != 0,
++                             .slide = note[0x36] != 0});
++        }
++    }
++    std::vector<Line> lines = Lyrics::Lines(notes);
++    Log("lyrics: %zu lines of %zu notes", lines.size(), notes.size());
++    std::lock_guard lock(g_mutex);
++    g_lines = std::move(lines);
++}
++
++SYSV void Polled(u8* game, float time) {
++    static const u8* shown_first = nullptr;
++    static const u8* shown_last = nullptr;
++    static float shown_time = 0.0f;
++    const u8 *first = nullptr, *last = nullptr;
++    if (const u8* song = Load<const u8*>(game, 0xA0)) {
++        const u8* data = Load<const u8*>(song, 0x48);
++        const u8* vocals = data ? Load<const u8*>(data, 0x138) : nullptr;
++        const u8* track = vocals ? Load<const u8*>(vocals, 0x120) : nullptr;
++        if (track && Load<const u8*>(vocals, 0x128) > track) {
++            first = Load<const u8*>(track, 0x40);
++            last = Load<const u8*>(track, 0x48);
++        }
++    }
++    // Another song, or this one from its start (another song's notes can be where this one's were).
++    if (first != shown_first || last != shown_last || time < shown_time - 1000.0f) {
++        shown_first = first;
++        shown_last = last;
++        ReadLyrics(first, last);
++    }
++    shown_time = time;
++    bool singer = false;
++    if (const u8* band = Load<const u8*>(game, 0xB8)) {
++        const u8* const* player = Load<const u8* const*>(band, 0x10);
++        const u8* const* end = Load<const u8* const*>(band, 0x18);
++        for (; player && player < end; ++player) singer |= *player && Load<u32>(*player, 0x510) == kVocals;
++    }
++    {
++        std::lock_guard lock(g_mutex);
++        g_singer = singer;
++    }
++    g_time = time;
++    g_polled_at = GetTickCount64();
++    reinterpret_cast<SYSV void (*)(u8*, float)>(GameImageBase() + kPolled)(game, time);
++}
++
++class LyricsLayer final : public ImGui::Layer {
++public:
++    void Draw() override {
++        // Nothing for a moment: the song is paused, over, or not begun.
++        if (GetTickCount64() - g_polled_at > 250 || !InSong()) return;
++        const float time = g_time;
++        std::lock_guard lock(g_mutex);
++        if (g_singer) return;
++        const int at = Lyrics::LineAt(g_lines, time);
++        if (at < 0) return;
++        const ImGuiViewport* viewport = ImGui::GetMainViewport();
++        ImDrawList* draw = ImGui::GetForegroundDrawList();
++        ImFont* font = LauncherFont();
++        const float k = viewport->Size.y / 1080.0f;  // laid out for 1080 lines
++        const float centre = viewport->Pos.x + viewport->Size.x * 0.5f;
++        const float widest = viewport->Size.x * 0.62f;
++        const auto width = [&](const Line& line, float size) {
++            float w = 0.0f;
++            for (const auto& s : line.syllables) w += font->CalcTextSizeA(size, FLT_MAX, 0.0f, s.text.c_str()).x;
++            return w;
++        };
++        const Line& line = g_lines[size_t(at)];
++        const Line* next = size_t(at) + 1 < g_lines.size() ? &g_lines[size_t(at) + 1] : nullptr;
++        // The next line only when it follows soon.
++        if (next && next->start - line.end > 8000.0f) next = nullptr;
++        float size = 46.0f * k, small = 30.0f * k;
++        const float w = width(line, size);
++        if (w > widest) size *= widest / w;
++        const float next_w = next ? width(*next, small) : 0.0f;
++        if (next_w > widest) small *= widest / next_w;
++        const float line_w = std::min(w, widest), row = std::max(line_w, std::min(next_w, widest));
++        const float top = viewport->Pos.y + 26.0f * k, pad = 26.0f * k;
++        const float bottom = top + 62.0f * k + (next ? 40.0f * k : 0.0f);
++        draw->AddRectFilled(ImVec2(centre - row * 0.5f - pad, top - 4.0f * k), ImVec2(centre + row * 0.5f + pad, bottom),
++                            IM_COL32(0, 0, 0, 150), 16.0f * k);
++        // Each word lights from left to right while it is sung.
++        const float y = top + (56.0f * k - size) * 0.5f;
++        float x = centre - line_w * 0.5f;
++        for (const auto& s : line.syllables) {
++            const float sw = font->CalcTextSizeA(size, FLT_MAX, 0.0f, s.text.c_str()).x;
++            const float sung = std::clamp((time - s.start) / std::max(s.end - s.start, 1.0f), 0.0f, 1.0f);
++            draw->AddText(font, size, ImVec2(x, y), IM_COL32(235, 235, 240, 255), s.text.c_str());
++            if (sung > 0.0f) {
++                draw->PushClipRect(ImVec2(x, top - size), ImVec2(x + sw * sung, bottom + size), true);
++                draw->AddText(font, size, ImVec2(x, y), IM_COL32(255, 176, 46, 255), s.text.c_str());
++                draw->PopClipRect();
++            }
++            x += sw;
++        }
++        if (next) {
++            float nx = centre - std::min(next_w, widest) * 0.5f;
++            for (const auto& s : next->syllables) {
++                draw->AddText(font, small, ImVec2(nx, top + 58.0f * k), IM_COL32(190, 190, 200, 200), s.text.c_str());
++                nx += font->CalcTextSizeA(small, FLT_MAX, 0.0f, s.text.c_str()).x;
++            }
++        }
++    }
++};
++
++LyricsLayer g_layer;
++
++}  // namespace
++
++// Called with the game's image mapped and still writable.
++void PatchLyrics() {
++    if (Option("rb4_lyrics") != "true") return;
++    u8* call = reinterpret_cast<u8*>(GameImageBase() + kPollCall);
++    s32 to = 0;
++    std::memcpy(&to, call + 1, 4);
++    if (call[0] != 0xE8 || kPollCall + 5 + to != kPolled) {
++        Log("lyrics: not where version 2.21 has them; not shown");
++        return;
++    }
++    u8* stub = GameNearMemory(16, uintptr_t(call));
++    if (!stub) {
++        Log("lyrics: no memory near the game's code; not shown");
++        return;
++    }
++    const u64 host = reinterpret_cast<u64>(&Polled);  // "mov rax, host; jmp rax"
++    stub[0] = 0x48, stub[1] = 0xB8;
++    std::memcpy(stub + 2, &host, 8);
++    stub[10] = 0xFF, stub[11] = 0xE0;
++    FlushInstructionCache(GetCurrentProcess(), stub, 16);
++    to = s32(s64(reinterpret_cast<u64>(stub)) - s64(reinterpret_cast<u64>(call) + 5));
++    std::memcpy(call + 1, &to, 4);
++    ImGui::Layer::AddLayer(&g_layer);
++    Log("lyrics: shown over the song");
++}
++
++}  // namespace rb4
+diff --git a/src/rb4native/host/lyrics_text.h b/src/rb4native/host/lyrics_text.h
+new file mode 100644
+index 00000000..9d50133c
+--- /dev/null
++++ b/src/rb4native/host/lyrics_text.h
+@@ -0,0 +1,100 @@
++// SPDX-FileCopyrightText: Copyright 2026 RB4Recomp
++// SPDX-License-Identifier: GPL-2.0-or-later
++
++// A song's vocal notes as lines of words (lyrics.cpp). As songs are charted: "Hel-" "lo" is one word, "=" a hyphen
++// that is shown, "+" the word before going on, and a mark at the end says how it is sung ("#" and "^" spoken, "$"
++// hidden in a harmony, "%" a range's end), which is not shown.
++
++#pragma once
++
++#include <algorithm>
++#include <string>
++#include <vector>
++
++namespace rb4::Lyrics {
++
++struct Note {
++    int phrase = 0;
++    float start = 0, length = 0;  // ms
++    std::string text;
++    bool last = false;   // of its phrase
++    bool slide = false;  // the word before goes on
++};
++struct Syllable {
++    std::string text;  // with the space after it, if any
++    float start = 0, end = 0;
++};
++struct Line {
++    float start = 0, end = 0;
++    std::vector<Syllable> syllables;
++};
++
++// Text that is not UTF-8 is Latin-1.
++inline std::string Utf8(const std::string& s) {
++    bool valid = true;
++    for (size_t i = 0; i < s.size() && valid;) {
++        const unsigned char c = static_cast<unsigned char>(s[i]);
++        const size_t more = c < 0x80 ? 0 : c >= 0xC2 && c < 0xE0 ? 1 : (c & 0xF0) == 0xE0 ? 2 : (c & 0xF8) == 0xF0 ? 3 : 9;
++        valid = more < 9 && i + more < s.size();
++        for (size_t j = 1; j <= more && valid; ++j) valid = (static_cast<unsigned char>(s[i + j]) & 0xC0) == 0x80;
++        i += more + 1;
++    }
++    if (valid) return s;
++    std::string out;
++    for (const char ch : s) {
++        const unsigned char c = static_cast<unsigned char>(ch);
++        if (c < 0x80) {
++            out += ch;
++        } else {
++            out += static_cast<char>(0xC0 | c >> 6);
++            out += static_cast<char>(0x80 | (c & 0x3F));
++        }
++    }
++    return out;
++}
++
++inline std::vector<Line> Lines(const std::vector<Note>& notes) {
++    std::vector<Line> lines;
++    int phrase = 0;
++    bool open = false;
++    for (const Note& note : notes) {
++        std::string text = note.text;
++        while (!text.empty() && std::string("#^$%/* ").find(text.back()) != std::string::npos) text.pop_back();
++        const float end = note.start + note.length;
++        const bool goes_on = note.slide || text == "+";
++        if (goes_on || text.empty()) {
++            if (goes_on && !lines.empty() && !lines.back().syllables.empty()) {
++                lines.back().syllables.back().end = std::max(lines.back().syllables.back().end, end);
++                lines.back().end = std::max(lines.back().end, end);
++            }
++        } else {
++            if (!open || note.phrase != phrase) lines.push_back({.start = note.start, .end = end, .syllables = {}});
++            open = true;
++            const bool joined = text.back() == '-' || text.back() == '=';
++            if (text.back() == '-') text.pop_back();
++            if (!text.empty() && text.back() == '=') text.back() = '-';
++            lines.back().syllables.push_back({Utf8(text) + (joined ? "" : " "), note.start, end});
++            lines.back().end = std::max(lines.back().end, end);
++        }
++        phrase = note.phrase;
++        if (note.last) open = false;
++    }
++    for (Line& line : lines) {
++        std::string& text = line.syllables.back().text;
++        if (!text.empty() && text.back() == ' ') text.pop_back();
++    }
++    return lines;
++}
++
++// The line to show at `time`: the one being sung, or the next from 2.5 seconds before it; -1 for none.
++inline int LineAt(const std::vector<Line>& lines, float time) {
++    for (size_t i = 0; i < lines.size(); ++i) {
++        // A line stays a moment after its last word, unless the next one begins.
++        const float until = i + 1 < lines.size() ? std::min(lines[i].end + 700.0f, std::max(lines[i].end, lines[i + 1].start))
++                                                 : lines[i].end + 700.0f;
++        if (time < until) return time >= lines[i].start - 2500.0f ? int(i) : -1;
++    }
++    return -1;
++}
++
++}  // namespace rb4::Lyrics
+diff --git a/src/rb4native/host/quit_prompt.cpp b/src/rb4native/host/quit_prompt.cpp
+index 03607b05..6071cfb4 100644
+--- a/src/rb4native/host/quit_prompt.cpp
++++ b/src/rb4native/host/quit_prompt.cpp
+@@ -288,6 +288,15 @@ QuitPromptLayer g_layer;
+ 
+ }  // namespace
+ 
++// The launcher's bold font, or until it is loaded the overlay's own (lyrics.cpp). In a layer's Draw only.
++ImFont* LauncherFont() {
++    if (!g_fonts_tried) {
++        LoadFonts();
++        return ImGui::GetFont();
++    }
++    return Or(g_button_font);
++}
++
+ void RegisterQuitPrompt() {
+     ImGui::Layer::AddLayer(&g_layer);
+ }
+diff --git a/src/rb4native/host/runtime.cpp b/src/rb4native/host/runtime.cpp
+index 9eb3c597..b0498708 100644
+--- a/src/rb4native/host/runtime.cpp
++++ b/src/rb4native/host/runtime.cpp
+@@ -77,6 +77,7 @@ std::vector<LoadedModule>& Modules() {
+ 
+ void PatchSongSources();  // song_sources.cpp
+ void PatchStartMenu();    // start_menu.cpp
++void PatchLyrics();       // lyrics.cpp
+ u8* GameNearMemory(size_t size, uintptr_t near_address);  // song_sources.cpp: executable, a rel32 from the game
+ 
+ const LoadedModule* ModuleAt(u64 address) {
+@@ -622,6 +623,7 @@ void PrepareImage(const fs::path& game_folder) {
+     PatchDrumNavigation();
+     PatchTrackSpeed();
+     PatchStartMenu();
++    PatchLyrics();
+     g_prepared = true;
+ }
+ 
+-- 
+2.43.0
+

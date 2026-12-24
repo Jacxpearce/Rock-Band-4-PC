@@ -328,14 +328,16 @@ int PrimaryInput(uint64_t sources) {
 // The controls of Guitar Hero III's layout in a song, as the SDK names them, and the sticks pushed as two more inputs.
 // GXNova: and strummed as a guitar (strum up and down, the tilt), and a drum kit's kick (the SDK's
 // gamepad_strum_song_binds and gamepad_drum_song_binds use the same names). Guitar Hero III's layout has the first eight.
-constexpr int kSongActions = 12;
+constexpr int kSongActions = 15;
 constexpr int kGh3SongActions = 8;
 constexpr const char* kSongActionNames[kSongActions] = {"green", "red",  "yellow", "blue",     "orange",     "open",
-                                                        "star",  "whammy", "strum_up", "strum_down", "tilt", "kick"};
+                                                        "star",  "whammy", "strum_up", "strum_down", "tilt", "kick",
+                                                        "yellow_cymbal", "blue_cymbal", "green_cymbal"};
 constexpr int kSongStrumUp = 8;
 constexpr int kSongStrumDown = 9;
 constexpr int kSongTilt = 10;
 constexpr int kSongKick = 11;
+constexpr int kSongYellowCymbal = 12;  // then blue and green: Rock Band 4's, on no button by default
 // Which buttons for songs: Guitar Hero III's layout, strummed as a guitar, a drum kit's.
 enum SongSet { kSetGh3, kSetStrum, kSetDrums };
 constexpr int kInputLeftStick = 34;
@@ -839,7 +841,7 @@ bool App::OnPadCapture(const SDL_Event& event) {
       int stick = event.gaxis.axis == SDL_GAMEPAD_AXIS_LEFTX || event.gaxis.axis == SDL_GAMEPAD_AXIS_LEFTY     ? 0
                   : event.gaxis.axis == SDL_GAMEPAD_AXIS_RIGHTX || event.gaxis.axis == SDL_GAMEPAD_AXIS_RIGHTY ? 1
                                                                                                                 : -1;
-      if (song_listen_ >= 0 && stick >= 0 && event.gaxis.which == pad_listen_id_ &&
+      if (song_listen_ >= 0 && song_listen_ < kSongYellowCymbal && stick >= 0 && event.gaxis.which == pad_listen_id_ &&
           song_stick_free_[size_t(stick)] && std::abs(int(event.gaxis.value)) > kTriggerPressed) {
         AssignSong(stick == 0 ? "lstick" : "rstick");
       }
@@ -2427,12 +2429,36 @@ void App::PadControlRows(const ControlDevice& device, std::vector<ControlRow>& r
   // those buttons' rows in the kit's order (game.h's GameDrumPadsFor), the cymbals a pad with R1 held.
   if (ps4_drums) {
     start_section(t_.section_song);
+    int cymbal = kSongYellowCymbal;  // yellow, blue, green, as the game's list has them
+    const SongTokens cymbals = SongTokensOf(settings_.o.drum_song_binds, key, kSetDrums);
     for (const game::GameControlGroup& pads : game::GameDrumPadsFor(language_)) {
       start_group(pads.title);
       for (const game::GameControl& pad : pads.controls) {
         const int control = ControlOf(pad.bind);
         if (control < 0) {
-          fixed("drum:" + std::string(pad.name), pad.name, pad.on_pad, Format(t_.bind_desc_button, pad.name));
+          // A cymbal: a button of its own, if any (RB4.exe's controller_remap.cpp, Cymbals).
+          const int a = cymbal++;
+          ControlRow row;
+          row.kind = ControlRow::Kind::kBind;
+          row.id = "drum:" + std::string(pad.name);
+          row.label = pad.name;
+          row.dot = Hex(pad.chip_color);
+          row.desc = Format(t_.bind_desc_button, pad.name) + " Without one: " + pad.on_pad +
+                     ". In a song the button is only the cymbal.";
+          for (const std::string& token : cymbals[size_t(a)]) {
+            row.slots.push_back(token.empty() ? ControlSlot{} : SlotOf(SongLabelOf(token, type, t_)));
+          }
+          row.default_text = t_.unbound;
+          if (song_listen_ == a && pad_listen_id_ == id && song_listen_set_ == int(kSetDrums)) row.listening = song_listen_slot_;
+          row.listen = [this, id, a](int slot) { StartSongListen(id, a, slot, int(kSetDrums)); };
+          row.clear = [this, key, a](int slot) {
+            std::string& text = settings_.o.drum_song_binds;
+            SongTokens now = SongTokensOf(text, key, kSetDrums);
+            now[size_t(a)][size_t(slot)].clear();
+            text = WithSongTokens(text, key, now, kSetDrums);
+            Changed();
+          };
+          push(std::move(row));
           continue;
         }
         pad_bind(control, pad.name, Hex(pad.chip_color), Format(t_.bind_desc_button, pad.name));
@@ -2572,6 +2598,9 @@ void App::ResetControlDevice(const ControlDevice& device) {
     const std::string type_key = TypeKey(device.type);
     o.device_remap = WithDeviceLayout(o.device_remap, key, SourcesFor(o.gamepad_remap, type_key, false),
                                       SourcesFor(o.gamepad_remap, type_key, true));
+#ifdef GAME_PS4_TITLE_ID
+    o.drum_song_binds = WithSongTokens(o.drum_song_binds, key, DefaultSongTokens(kSetDrums), kSetDrums);
+#endif
     if (game::kHasGh3PadLayout) {
       o.song_binds = WithSongTokens(o.song_binds, key, DefaultSongTokens());
       o.strum_song_binds = WithSongTokens(o.strum_song_binds, key, DefaultSongTokens(kSetStrum), kSetStrum);

@@ -121,6 +121,8 @@ class App {
   bool RefusePlayWithoutSetup();
   // Play with the Online switch on, before this PC is online: asked first ("Play offline"). True when Play waits.
   bool RefusePlayUntilOnline();
+  // Play while songs are converted, installed or scanned: refused, a dialog saying which. True when refused.
+  bool RefusePlayWhileSongs();
   // The user folder Play starts the game with when it goes online (RB4_USER_DIR); empty: the normal one.
   std::filesystem::path OnlineUserFolder() { return play_offline_ ? std::filesystem::path() : online_.Ready(); }
   // Play started the game (main.cpp): until its window shows, the launcher draws "Starting the game…" over its
@@ -455,6 +457,7 @@ class App {
   // A key's assignment target past the menus' Binds: a song key, a drum key (GXNova's Controls).
   static constexpr int kSongKeyBase = 100;
   static constexpr int kDrumKeyBase = 200;
+  static constexpr int kCymbalKeyBase = 300;
   std::string& ListenKeys(int target);
   void StopListening();
   void Assign(std::string token);
@@ -478,6 +481,8 @@ class App {
   // (the game's rbb_glyphs row, or the controller's own with Automatic): GlyphSet, settings.h; the drawn glyphs where its
   // pictures are missing.
   void UpdateGlyphPictures();
+  // The buttons chosen for the game and the launcher (rb4_game_glyphs); "" for a game without the row.
+  std::string_view GameGlyphs() const;
   int auto_glyph_set_ = kGlyphSetXboxSeries;  // the controller in use's set (GlyphSet)
   ImGuiID controls_section_focus_ = 0;  // the Controls tab's section shown (its item)
   int glyph_pictures_set_ = 0;  // the set loaded; 0 none

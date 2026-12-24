@@ -1684,6 +1684,22 @@ void App::SettingsRowsOf(Page page, Options& o, std::vector<OptionRow>& rows) {
   // GXNova's Launcher group under General: its buttons' glyphs (automatic: the controller's).
   if (category == kCategoryGame) {
     group(t_.group_launcher);
+    {
+      // The window follows it at once (main.cpp).
+      OptionRow row;
+      row.id = "launcher_window";
+      row.title = t_.launcher_window;
+      row.sub = t_.launcher_window_hint;
+      row.help = t_.launcher_window_help;
+      row.values = {t_.fullscreen, t_.window};
+      row.index = o.ui_fullscreen ? 0 : 1;
+      row.default_index = 0;
+      row.apply = [&o](int index) { o.ui_fullscreen = index == 0; };
+      push(std::move(row));
+    }
+    // Rock Band 4: one row for the launcher's buttons and the game's.
+    toggle_rows(game::ToggleGroup::kLauncher);
+    if (!GameGlyphs().empty()) return;
     OptionRow row;
     row.id = "launcher_glyphs";
     row.title = t_.launcher_glyphs;

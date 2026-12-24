@@ -101,6 +101,7 @@ inline constexpr int kSongKeys = 11;
 inline constexpr const char* kSongKeyNames[kSongKeys] = {"green", "red",  "yellow",   "blue",       "orange", "open",
                                                          "star",  "whammy", "strum_up", "strum_down", "tilt"};
 inline constexpr int kDrumKeys = 7;
+inline constexpr const char* kCymbalKeyCvars[3] = {"keybind_yellow_cymbal", "keybind_blue_cymbal", "keybind_green_cymbal"};
 inline constexpr const char* kDrumKeyNames[kDrumKeys] = {"red", "yellow", "blue", "orange", "green", "kick", "star"};
 
 enum class Bind : int {
@@ -264,6 +265,9 @@ struct Options {
   // keybind_drum_*, with keybind_song_only): a guitar's (kSongKeyNames) and a drum kit's (kDrumKeyNames).
   std::array<std::string, kSongKeys> song_keys;
   std::array<std::string, kDrumKeys> drum_keys;
+  // Rock Band 4: keys of the cymbals' own while the keyboard plays drums (keybind_yellow_cymbal..., none by default):
+  // the keyboard's one player's, then players 1 to 4's while they share it (launcher_player<N>_keybind_...).
+  std::array<std::array<std::string, 3>, 5> cymbal_keys;
 
   // The controllers' buttons moved to other Xbox 360 controls: the SDK's gamepad_remap (recomp change 36: one layout
   // per type of controller, as launchers before 3.4 wrote them) and gamepad_device_remap (change 59: one per
@@ -373,6 +377,8 @@ void ResetControlsGlyphs(Options& o);  // launcher next: Controls > Glyphs
 void ResetAudio(Options& o);
 void ResetOnline(Options& o);
 void ResetKeyboard(Options& o);
+// Which of cymbal_keys the keyboard page shows, as binds_instrument.
+int CymbalKeysOf(const Options& o);
 // The keyboard's song keys from the menus' keys of the same controls (the frets on A, B, Y, X and LB's...), and back to
 // the defaults (the default keys' own).
 void SongKeysFromMenus(Options& o);

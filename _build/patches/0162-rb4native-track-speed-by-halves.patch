@@ -1,0 +1,52 @@
+From c7e27d1725db9396e84229113b31646e8af2fa2f Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 23 Dec 2026 22:20:17 -0500
+Subject: [PATCH] rb4native: the Start menu's track speed goes by halves
+
+---
+ src/rb4native/host/runtime.cpp | 22 ++++++++++++++++++++++
+ 1 file changed, 22 insertions(+)
+
+diff --git a/src/rb4native/host/runtime.cpp b/src/rb4native/host/runtime.cpp
+index 64e92249..9eb3c597 100644
+--- a/src/rb4native/host/runtime.cpp
++++ b/src/rb4native/host/runtime.cpp
+@@ -441,6 +441,27 @@ void PatchIntro() {
+     }
+ }
+ 
++// The Start menu's track speed goes by halves: its table (track_graphics.dta, breakneck_multipliers) has
++// 1.0 to 2.5 in quarters, and the save its place in it, so the table stays and a press goes to the next
++// even place, up (0xA4D290) or down (0xA4D2D0). A quarter saved before goes to the half beside it.
++void PatchTrackSpeed() {
++    // Both: push rax; <the step>; mov [rdi+0x10], eax; mov rax, [rdi]; call [rax+0x110]; mov al, 1;
++    // pop rcx; ret. The game's have rbp for rax and rcx, and a step of one.
++    const bool up = PatchCode(0xA4D2AD,
++                              {0x55, 0x48, 0x89, 0xE5, 0xFF, 0xC0, 0x89, 0x47, 0x10, 0x48, 0x8B,
++                               0x07, 0xFF, 0x90, 0x10, 0x01, 0x00, 0x00, 0xB0, 0x01, 0x5D, 0xC3},
++                              {0x50, 0x83, 0xC8, 0x01, 0xFF, 0xC0, 0x89, 0x47, 0x10, 0x48, 0x8B,  // or eax, 1; inc eax
++                               0x07, 0xFF, 0x90, 0x10, 0x01, 0x00, 0x00, 0xB0, 0x01, 0x59, 0xC3},
++                              "track speed up");
++    const bool down = PatchCode(0xA4D2D7,
++                                {0x55, 0x48, 0x89, 0xE5, 0xFF, 0xC8, 0x89, 0x47, 0x10, 0x48, 0x8B,
++                                 0x07, 0xFF, 0x90, 0x10, 0x01, 0x00, 0x00, 0xB0, 0x01, 0x5D, 0xC3},
++                                {0x50, 0xFF, 0xC8, 0x83, 0xE0, 0xFE, 0x89, 0x47, 0x10, 0x48, 0x8B,  // dec eax; and eax, -2
++                                 0x07, 0xFF, 0x90, 0x10, 0x01, 0x00, 0x00, 0xB0, 0x01, 0x59, 0xC3},
++                                "track speed down");
++    if (up && down) Log("track speed: by halves");
++}
++
+ // The game's own setting "drum navigation" (the drum pads move through its menus; RBSystemOptions
+ // +0xFB) starts on: the game's default is off, and every save has that written down as 0, the same as
+ // one switched off by hand. So one switched off is saved as 2 from now on, and only that reads as off.
+@@ -599,6 +620,7 @@ void PrepareImage(const fs::path& game_folder) {
+     if (Option("rb4_star_sound") == "false") PatchStarSound();
+     if (Option("rb4_skip_intro") == "true") PatchIntro();
+     PatchDrumNavigation();
++    PatchTrackSpeed();
+     PatchStartMenu();
+     g_prepared = true;
+ }
+-- 
+2.43.0
+

@@ -561,6 +561,8 @@ static constexpr const char* kSharedKeys[4][int(Bind::kCount)] = {
 };
 #endif
 
+int CymbalKeysOf(const Options& o) { return o.binds_instrument >= 3 ? o.binds_instrument - 2 : 0; }
+
 void ResetKeyboard(Options& o) {
   for (int i = 0; i < int(Bind::kCount); ++i) {
     o.binds[i] = DefaultKeys(i);
@@ -568,6 +570,7 @@ void ResetKeyboard(Options& o) {
     if (o.binds_instrument >= 3) o.binds[i] = kSharedKeys[o.binds_instrument - 3][i];
 #endif
   }
+  o.cymbal_keys[size_t(CymbalKeysOf(o))] = {};
   o.keyboard_tap = false;
   o.gh3_keyboard = true;
   o.mnk_mouse = false;
@@ -916,6 +919,16 @@ Options OptionsFromConfig(const Config& c, unsigned primary_dpi) {
 #endif
   o.gamepad_remap = GetString(c, "gamepad_remap");
   o.device_remap = GetEscapedString(c, "gamepad_device_remap");
+#ifdef GAME_PS4_TITLE_ID
+  // The cymbals' own buttons and keys.
+  o.drum_song_binds = GetEscapedString(c, "gamepad_drum_song_binds");
+  for (int p = 0; p < 5; ++p) {
+    for (int i = 0; i < 3; ++i) {
+      o.cymbal_keys[size_t(p)][size_t(i)] =
+          GetString(c, (p ? "launcher_player" + std::to_string(p) + "_" : std::string()) + kCymbalKeyCvars[i]);
+    }
+  }
+#endif
   if (game::kHasGh3PadLayout) {
     o.song_binds = GetEscapedString(c, "gamepad_song_binds");
     o.strum_song_binds = GetEscapedString(c, "gamepad_strum_song_binds");
@@ -1942,6 +1955,16 @@ bool SaveOptions(const Settings& s) {
   // standard layout.
   f << "gamepad_remap = \"" << o.gamepad_remap << "\"\n";
   f << "gamepad_device_remap = \"" << Escaped(o.device_remap) << "\"\n";
+#ifdef GAME_PS4_TITLE_ID
+  // A drummer's cymbals on buttons ("<GUID>:yellow_cymbal=lt,green_cymbal=rt") and keys of their own.
+  f << "gamepad_drum_song_binds = \"" << Escaped(o.drum_song_binds) << "\"\n";
+  for (int p = 0; p < 5; ++p) {
+    for (int i = 0; i < 3; ++i) {
+      if (p) f << "launcher_player" << p << "_";
+      f << kCymbalKeyCvars[i] << " = \"" << o.cymbal_keys[size_t(p)][size_t(i)] << "\"\n";
+    }
+  }
+#endif
   if (game::kHasGh3PadLayout) {
     // Each controller's buttons in a song on Guitar Hero III's layout ("<GUID>:orange=north,star=back|dpup").
     f << "gamepad_song_binds = \"" << Escaped(o.song_binds) << "\"\n";

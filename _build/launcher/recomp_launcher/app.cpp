@@ -265,6 +265,25 @@ bool App::RefusePlayUntilOnline() {
   return true;
 }
 
+bool App::RefusePlayWhileSongs() {
+  const char* what = nullptr;
+  if (conversion_.Get().state == Conversion::State::kRunning ||
+      clone_hero_conversion_.Get().state == Conversion::State::kRunning) {
+    what = "Songs are still being converted.";
+  } else if (dlc_install_.Get().state == DlcInstall::State::kRunning) {
+    what = "Songs are still being installed.";
+  } else if (convert_scan_.valid() || clone_hero_scan_.valid() || dlc_scan_.valid()) {
+    what = "Your songs are still being scanned.";
+  }
+  if (!what) return false;
+  Log("Play: refused, %s", what);
+  result_ = Result::kNone;
+  AskConfirm("Wait for your songs", std::string(what) + "\n\nThe game would start without them, or with broken ones. "
+             "Press Play again when it is done. The Convert and DLC tabs show how far it is.", "OK", [] {});
+  confirm_.buttons = 1;
+  return true;
+}
+
 bool App::Busy() const {
   Update::State update = update_.Get().state;
   bool updating = update == Update::State::kDownloading || update == Update::State::kVerifying ||
@@ -407,6 +426,14 @@ void App::ReleaseAchievementIcons() {
   }
 }
 
+std::string_view App::GameGlyphs() const {
+  for (size_t i = 0; i < game::kChoices.size(); ++i) {
+    const game::Choice& choice = game::kChoices[i];
+    if (std::string_view(choice.cvar) == "rb4_game_glyphs") return choice.values[size_t(settings_.o.choices[i])];
+  }
+  return {};
+}
+
 void App::UpdateGlyphPictures() {
   // The game's row (rbb_glyphs, game.h), the launcher's too: Automatic follows the controller in use.
   int chosen = kGlyphSetAutomatic;
@@ -415,6 +442,14 @@ void App::UpdateGlyphPictures() {
     // rbb_glyphs: the game's and the launcher's; a game whose glyphs are the launcher's only names its row
     // <game>_launcher_glyphs (Rock Band 4's rb4_launcher_glyphs).
     if (cvar == "rbb_glyphs" || cvar.ends_with("_launcher_glyphs")) chosen = settings_.o.choices[i];
+  }
+  // Rock Band 4's one row for both (with the frets' colours, the launcher's are automatic).
+  if (const std::string_view both = GameGlyphs(); !both.empty()) {
+    chosen = both == "xbox"         ? kGlyphSetXboxSeries
+             : both == "ps5"        ? kGlyphSetPlayStation5
+             : both == "steam_deck" ? kGlyphSetSteamDeck
+             : both == "switch"     ? kGlyphSetSwitch
+                                    : kGlyphSetAutomatic;
   }
   if (chosen < kGlyphSetAutomatic || chosen > kGlyphSetSwitch) chosen = kGlyphSetAutomatic;
   const int wanted = chosen == kGlyphSetAutomatic ? auto_glyph_set_ : chosen;
@@ -835,8 +870,13 @@ void App::FrameContents(ImVec2 size) {
   }
   // Settings > General's on-screen buttons (GXNova): a controller's as Xbox's or PlayStation's, whatever it is; the
   // keyboard's keys stay.
-  if (settings_.o.ui_glyphs != 0 && glyph_style_ != ui::GlyphStyle::kKeyboard) {
-    const bool xbox = settings_.o.ui_glyphs == 1;
+  const std::string_view both = GameGlyphs();
+  const int ui_glyphs = both.empty()                              ? settings_.o.ui_glyphs
+                        : both == "xbox" || both == "steam_deck" ? 1
+                        : both == "ps5"                           ? 2
+                                                                  : 0;
+  if (ui_glyphs != 0 && glyph_style_ != ui::GlyphStyle::kKeyboard) {
+    const bool xbox = ui_glyphs == 1;
     const bool same = (glyph_style_ == ui::GlyphStyle::kXbox) == xbox && glyph_style_ != ui::GlyphStyle::kNintendo;
     ui::SetGlyphStyle(xbox ? ui::GlyphStyle::kXbox : ui::GlyphStyle::kPlayStation,
                       same ? view_label_ : xbox ? "View" : "Create");

@@ -15,6 +15,7 @@ const GameTexts& GameTextsFor(uint32_t) {
                   "Rock Shop: everything unlocked", "Every outfit piece, instrument and track skin free in the Rock Shop.",
                   "Star sound", "The ding each time the band earns a star in a song.",
                   "Song title stays on screen", "The song's title and artist, for the whole song.",
+                  "Lyrics", "The song's words at the top of the screen while you play, as karaoke.",
                   "Skip the intro", "The game opens on its title screen, without the logo's movie."},
       .toggle_help = {"While Discord is open on this PC, your profile shows Playing Rock Band 4, with the main menu "
                       "or the song you play (its title, artist and time). Off: Discord shows nothing from the game.",
@@ -28,6 +29,9 @@ const GameTexts& GameTextsFor(uint32_t) {
                       "stars still fill on screen, silently, as in Practice.",
                       "On, the title and artist shown when a song starts stay until it ends. Off: they fade out after "
                       "a few seconds, as on the console. It applies the next time the game starts.",
+                      "On, the line being sung is at the top of the screen, its words lighting up in time, and the next "
+                      "line under it. For songs with vocals. When someone in the band sings, the game shows its own "
+                      "instead. It applies the next time the game starts.",
                       "On, the game goes from the rating to its title screen as soon as it has loaded what it "
                       "needs, without the Harmonix logo's movie. Off: as on the console."},
       .choices = {"Player 1's instrument", "What the game sees player 1's controller as.",
@@ -55,7 +59,7 @@ const GameTexts& GameTextsFor(uint32_t) {
                   "HDR", "Brighter lights on an HDR screen. Turn on HDR in Windows too.",
                   "HDR white", "How bright white is, in nits: menus, text and the highway.",
                   "HDR peak", "The brightest your screen gets, in nits.",
-                  "Buttons in the game", "What the game's own button prompts show."},
+                  "On-screen buttons", "The buttons the game and the launcher show."},
       .choice_help = {
           "Vocals: a controller as the game's own, for a player who sings (with the microphone chosen on the "
           "Controls tab) or only uses the menus. Guitar: a guitar the PC sees as a controller (an Xbox 360 guitar, "
@@ -98,8 +102,9 @@ const GameTexts& GameTextsFor(uint32_t) {
           "How bright white is in the menus, the text and the highway. 200 suits most rooms; higher for a bright one.",
           "Set it to your screen's highest HDR brightness (its specifications say it, such as HDR600 or HDR1000). "
           "Too high, and the brightest lights lose their detail.",
-          "Colors: green, red, yellow, blue and orange, without letters. Automatic: the buttons of the controller you "
-          "used last. The others always show that controller's buttons. It applies the next time the game starts."},
+          "Colors: the game shows green, red, yellow, blue and orange without letters, the launcher your controller's "
+          "buttons. Automatic: both show the buttons of the controller you used last. The others always show that "
+          "controller's buttons. In the game it applies the next time it starts."},
       .choice_values = {{{"Vocals", "Guitar", "Drums"},
                          {"Vocals", "Guitar", "Drums"},
                          {"Vocals", "Guitar", "Drums"},

@@ -328,8 +328,11 @@ void App::StopListening() {
 }
 
 // The keys a key being assigned goes into: a menus' control's (Bind), a song key's (kSongKeyBase + its index), a drum
-// key's (kDrumKeyBase + its index).
+// key's (kDrumKeyBase + its index), a cymbal's own (kCymbalKeyBase + its index).
 std::string& App::ListenKeys(int target) {
+  if (target >= kCymbalKeyBase) {
+    return settings_.o.cymbal_keys[size_t(CymbalKeysOf(settings_.o))][size_t(target - kCymbalKeyBase)];
+  }
   if (target >= kDrumKeyBase) return settings_.o.drum_keys[size_t(target - kDrumKeyBase)];
   if (target >= kSongKeyBase) return settings_.o.song_keys[size_t(target - kSongKeyBase)];
   return KeyBinds()[size_t(target)];
@@ -914,17 +917,14 @@ void App::KeyControlRows(std::vector<ControlRow>& rows) {
     start_section(t_.section_song);
     Options pad_defaults = o;
     ResetKeyboard(pad_defaults);
+    int cymbal = 0;  // yellow, blue, green, as the game's list has them
     for (const game::GameControlGroup& pads : game::GameDrumPadsFor(language_)) {
       start_group(pads.title);
       for (const game::GameControl& pad : pads.controls) {
         if (pad.bind < 0) {
-          ControlRow row;
-          row.kind = ControlRow::Kind::kFixed;
-          row.id = "drum:" + std::string(pad.name);
-          row.label = pad.name;
-          row.value = pad.on_pad;
-          row.desc = describe(pad.name);
-          push(std::move(row));
+          // A cymbal: a key of its own, if any.
+          key_row("drum:" + std::string(pad.name), kCymbalKeyBase + cymbal++, pad.name, Hex(pad.chip_color),
+                  describe(pad.name) + " Without one: " + pad.on_pad + ".", "");
           continue;
         }
         key_row("drum:" + std::to_string(pad.bind), pad.bind, pad.name, Hex(pad.chip_color), describe(pad.name),
