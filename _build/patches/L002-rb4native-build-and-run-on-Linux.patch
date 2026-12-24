@@ -1,7 +1,7 @@
 From 7a4265c195a2364f3147faf2d41fe2c275ffd529 Mon Sep 17 00:00:00 2001
 From: RB4Recomp <rb4@local>
 Date: Tue, 22 Dec 2026 21:00:34 +0000
-Subject: [PATCH 155/157] rb4native: build and run on Linux
+Subject: [PATCH 2/4] rb4native: build and run on Linux
 
 The runtime's system calls go through platform.h (threads' ids and names, the executable's folder, pages, clocks, the player's error message) or have a Linux branch: POSIX threads (scePthreadExit returns to the thread's start by longjmp), semaphores, files (FreeBSD's errno numbers), the crash log through shadPS4's signal dispatch, and Discord's Unix socket. Windows keeps its own code.
 ---

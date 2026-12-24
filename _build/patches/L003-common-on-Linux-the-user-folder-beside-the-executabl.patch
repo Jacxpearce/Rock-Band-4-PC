@@ -1,7 +1,7 @@
 From 31c4d26429d6f2b4e2801783685ef7888c1164c2 Mon Sep 17 00:00:00 2001
 From: RB4Recomp <rb4@local>
 Date: Tue, 22 Dec 2026 21:21:13 +0000
-Subject: [PATCH 156/157] common: on Linux, the user folder beside the
+Subject: [PATCH 3/4] common: on Linux, the user folder beside the
  executable, as on Windows
 
 user/ next to RB4, where the launcher reads the trophies and saves (not the working folder's); $XDG_DATA_HOME/RB4Recomp when it already has the player's data or the game's folder cannot be written.

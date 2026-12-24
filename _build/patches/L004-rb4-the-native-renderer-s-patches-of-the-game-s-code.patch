@@ -1,7 +1,7 @@
 From d9b19634066e623f0c710680d3a6824ece934239 Mon Sep 17 00:00:00 2001
 From: RB4Recomp <rb4@local>
 Date: Tue, 22 Dec 2026 22:14:23 +0000
-Subject: [PATCH 157/157] rb4: the native renderer's patches of the game's code
+Subject: [PATCH 4/4] rb4: the native renderer's patches of the game's code
  on Linux
 
 The game's code is read and execute on Linux too (runtime.cpp): its backend functions and the
