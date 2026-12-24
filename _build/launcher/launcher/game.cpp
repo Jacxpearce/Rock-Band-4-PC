@@ -14,7 +14,7 @@ const GameTexts& GameTextsFor(uint32_t) {
                   "AMD FSR 1", "Sharper enlarging when the render resolution is below your screen's.",
                   "Rock Shop: everything unlocked", "Every outfit piece, instrument and track skin free in the Rock Shop.",
                   "Star sound", "The ding each time the band earns a star in a song.",
-                  "Bot", "The game plays every note by itself.",
+                  "Song title stays on screen", "The song's title and artist, for the whole song.",
                   "Skip the intro", "The game opens on its title screen, without the logo's movie."},
       .toggle_help = {"While Discord is open on this PC, your profile shows Playing Rock Band 4, with the main menu "
                       "or the song you play (its title, artist and time). Off: Discord shows nothing from the game.",
@@ -26,9 +26,8 @@ const GameTexts& GameTextsFor(uint32_t) {
                       "(the shop marks it CHEAT! (UNLOCKED)). Off: the shop as the game has it.",
                       "On, a sound plays each time the band's score earns another star during a song. Off: the "
                       "stars still fill on screen, silently, as in Practice.",
-                      "The game's own autoplay: guitar, bass, drums and keys hit every note on time by themselves "
-                      "(vocals are not played). For testing songs and charts; it applies the next time the game "
-                      "starts.",
+                      "On, the title and artist shown when a song starts stay until it ends. Off: they fade out after "
+                      "a few seconds, as on the console. It applies the next time the game starts.",
                       "On, the game goes from the rating to its title screen as soon as it has loaded what it "
                       "needs, without the Harmonix logo's movie. Off: as on the console."},
       .choices = {"Player 1's instrument", "What the game sees player 1's controller as.",
@@ -36,7 +35,7 @@ const GameTexts& GameTextsFor(uint32_t) {
                   "Player 3's instrument", "What the game sees player 3's controller as.",
                   "Player 4's instrument", "What the game sees player 4's controller as.",
                   "Render resolution", "The size the game draws at. 1920x1080 is the PS4's.",
-                  "Button glyphs", "The buttons the launcher shows. The game keeps its own.",
+                  "Button glyphs", "The buttons the launcher shows.",
                   "Player 1's auto strum", "Playing guitar, the frets play notes without strumming.",
                   "Player 2's auto strum", "Playing guitar, the frets play notes without strumming.",
                   "Player 3's auto strum", "Playing guitar, the frets play notes without strumming.",
@@ -44,7 +43,6 @@ const GameTexts& GameTextsFor(uint32_t) {
                   "Sharpening", "AMD CAS-style sharpening (RCAS) of the whole picture.",
                   "Brightness", "Lighter or darker than the game's own picture.",
                   "Texture filtering", "How smoothly textures blend into the distance.",
-                  "Bot's part", "The part the bot plays.",
                   "Keyboard's player", "The player the keyboard plays as.",
                   "Detail level", "The game's own quality level: lighting, shadows and effects.",
                   "Shadows", "The spotlights' shadows. High is the PS4's.",
@@ -56,7 +54,8 @@ const GameTexts& GameTextsFor(uint32_t) {
                   "Texture sharpness", "Clearer textures in the distance.",
                   "HDR", "Brighter lights on an HDR screen. Turn on HDR in Windows too.",
                   "HDR white", "How bright white is, in nits: menus, text and the highway.",
-                  "HDR peak", "The brightest your screen gets, in nits."},
+                  "HDR peak", "The brightest your screen gets, in nits.",
+                  "Buttons in the game", "What the game's own button prompts show."},
       .choice_help = {
           "Vocals: a controller as the game's own, for a player who sings (with the microphone chosen on the "
           "Controls tab) or only uses the menus. Guitar: a guitar the PC sees as a controller (an Xbox 360 guitar, "
@@ -80,8 +79,6 @@ const GameTexts& GameTextsFor(uint32_t) {
           "Game's own: as the PS4 draws. Trilinear: the textures of the stage, the crowd and the highway blend between "
           "their detail levels instead of stepping, so no visible lines where they get blurrier. Anisotropic filtering "
           "(below) keeps them sharp at an angle, such as the highway toward the horizon.",
-          "Every part: the game plays guitar, bass and drums by itself. Guitar, Bass or Drums: only that part; the "
-          "others play as usual (vocals are never played by the bot). It applies the next time the game starts.",
           "The player the keyboard plays as in the game. Player 1 by default; Player 2 or more lets a second "
           "player use the keyboard while player 1 has a controller.",
           "Game's own: the level the game chooses. Low, Medium and High are the game's own levels for its lights, "
@@ -100,7 +97,9 @@ const GameTexts& GameTextsFor(uint32_t) {
           "without it the game stays in SDR. AMD FSR 1 and Sharpening do not apply in HDR.",
           "How bright white is in the menus, the text and the highway. 200 suits most rooms; higher for a bright one.",
           "Set it to your screen's highest HDR brightness (its specifications say it, such as HDR600 or HDR1000). "
-          "Too high, and the brightest lights lose their detail."},
+          "Too high, and the brightest lights lose their detail.",
+          "Colors: green, red, yellow, blue and orange, without letters. Automatic: the buttons of the controller you "
+          "used last. The others always show that controller's buttons. It applies the next time the game starts."},
       .choice_values = {{{"Vocals", "Guitar", "Drums"},
                          {"Vocals", "Guitar", "Drums"},
                          {"Vocals", "Guitar", "Drums"},
@@ -114,7 +113,6 @@ const GameTexts& GameTextsFor(uint32_t) {
                          {"Off", "Low", "Medium", "High"},
                          {"Darker", "Slightly darker", "Default", "Slightly brighter", "Brighter"},
                          {"Game's own", "Trilinear"},
-                         {"Every part", "Guitar", "Bass", "Drums"},
                          {"Player 1", "Player 2", "Player 3", "Player 4"},
                          {"Game's own", "Low", "Medium", "High"},
                          {"Off", "Low", "Medium", "High", "Ultra"},
@@ -126,7 +124,8 @@ const GameTexts& GameTextsFor(uint32_t) {
                          {"Game's own", "Sharper", "Sharpest"},
                          {"Off", "On"},
                          {},
-                         {}}},
+                         {},
+                         {"Colors", "Automatic", "Xbox", "PlayStation", "Steam Deck", "Nintendo Switch"}}},
       .extracting_title = "Installing the game",
       .extracting_text =
           "RB4.exe installs the game, its update and its add-ons from your packages. This takes 10 to 30 "

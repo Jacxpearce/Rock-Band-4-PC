@@ -1,0 +1,38 @@
+From ebc6d7896364b2e6aca269927844108cff46a361 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 23 Dec 2026 22:08:43 -0500
+Subject: [PATCH] rb4native: the game's buttons by their own launcher row
+ (rb4_game_glyphs): the frets' colours without letters by default
+
+---
+ src/rb4native/host/lib_pad.cpp | 10 +++++-----
+ 1 file changed, 5 insertions(+), 5 deletions(-)
+
+diff --git a/src/rb4native/host/lib_pad.cpp b/src/rb4native/host/lib_pad.cpp
+index c70d27af..8f4d1550 100644
+--- a/src/rb4native/host/lib_pad.cpp
++++ b/src/rb4native/host/lib_pad.cpp
+@@ -650,15 +650,15 @@ u8 Stick(int value) {
+ 
+ // The buttons the game shows in its prompts. It has the pictures of the PS4's and of the Xbox One's, and its
+ // screens choose by the platform they are told: a number that only they read (current_platform, 0x3A57C0), 7 for
+-// the PS4 and 3 for a PC, which has the Xbox's. The launcher's Button glyphs decide (rb4_launcher_glyphs), with
+-// Automatic the controller used last. A Steam Deck's or a Switch's are in the Xbox pictures' place
+-// (the launcher's character_mods.cpp, ButtonPictures).
++// the PS4 and 3 for a PC, which has the Xbox's. The launcher's Buttons in the game decide (rb4_game_glyphs):
++// one kind always, or the controller used last (auto; and colors, for the Options button, as the others have no
++// letters then). What the launcher puts in the pictures' place: its character_mods.cpp, ButtonPictures.
+ void ShowButtonsOf(SDL_Gamepad* pad) {
+     constexpr u64 kCurrentPlatform = 0x19BDBF8;
+     constexpr s32 kPc = 3, kPs4 = 7;
+-    static const std::string chosen = Option("rb4_launcher_glyphs");
++    static const std::string chosen = Option("rb4_game_glyphs");
+     s32 platform = kPc;
+-    if (chosen.empty() || chosen == "auto") {
++    if (chosen.empty() || chosen == "colors" || chosen == "auto") {
+         const SDL_GamepadType type = SDL_GetGamepadType(pad);
+         if (type == SDL_GAMEPAD_TYPE_PS3 || type == SDL_GAMEPAD_TYPE_PS4 || type == SDL_GAMEPAD_TYPE_PS5) {
+             platform = kPs4;
+-- 
+2.43.0
+

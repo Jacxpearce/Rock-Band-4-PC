@@ -126,10 +126,10 @@ inline constexpr std::array<Toggle, 6> kToggles{{
     {.cvar = "rb4_discord_presence", .default_value = true, .group = ToggleGroup::kGame},
     {.cvar = "rb4_fsr", .default_value = false, .group = ToggleGroup::kUpscaling},
     {.cvar = "rb4_rock_shop_unlocked", .default_value = false, .group = ToggleGroup::kGame},
-    // RB4.exe's (runtime.cpp): the ding of a star earned in a song; Settings > Developer's Bot, the game's own
-    // autoplay.
+    // RB4.exe's (runtime.cpp): the ding of a star earned in a song.
     {.cvar = "rb4_star_sound", .default_value = true, .group = ToggleGroup::kGame},
-    {.cvar = "rb4_bot", .default_value = false, .group = ToggleGroup::kDeveloper},
+    // The launcher's own (character_mods.cpp, KeepSongTitle): a changed game file in mods\.
+    {.cvar = "rb4_song_title", .default_value = false, .group = ToggleGroup::kGame},
     {.cvar = "rb4_skip_intro", .default_value = false, .group = ToggleGroup::kDeveloper},
 }};
 inline constexpr bool kHasModPacks = false;
@@ -140,9 +140,12 @@ inline constexpr bool kHasConvert = true;
 // controller reported to the game as a controller, a guitar or a drum kit (the Controls tab's Players section).
 inline constexpr std::array<const char*, 3> kInstrumentValues{"controller", "guitar", "drums"};
 // The launcher's button glyphs (Controls > Players > Glyphs; App::UpdateGlyphPictures, glyphs\ next to the launcher,
-// Xelu's free controller prompts, CC0): the controller's own with Automatic. The game keeps the PS4's own prompts.
+// Xelu's free controller prompts, CC0): the controller's own with Automatic. The game's are rb4_game_glyphs.
 inline constexpr std::array<const char*, 6> kGlyphValues{"auto", "original", "xbox_series", "ps5", "steam_deck",
                                                           "switch"};
+// The buttons in the game's prompts (Settings > Developer Settings; character_mods.cpp, ButtonPictures, and RB4.exe's
+// lib_pad.cpp, ShowButtonsOf): the frets' colours alone, the controller's own (auto), or always one kind's.
+inline constexpr std::array<const char*, 6> kGameGlyphValues{"colors", "auto", "xbox", "ps5", "steam_deck", "switch"};
 // The game's render resolution (Settings > Display > Screen, under Resolution): it draws and outputs at this size, the window shows it scaled
 // (the emulator passes the game's own -resolution switch; 1920x1080 is the PS4's). The usual 16:9 sizes, then the
 // usual 21:9 ones; the row shows those of the image's shape (page_settings.cpp, kRenderResolutionNames).
@@ -161,9 +164,6 @@ inline constexpr std::array<const char*, 4> kSharpeningValues{"off", "low", "med
 // At most 6 values a row (GameTexts::choice_values).
 inline constexpr std::array<const char*, 5> kBrightnessValues{"-2", "-1", "0", "1", "2"};
 inline constexpr std::array<const char*, 2> kTextureFilteringValues{"game", "trilinear"};
-// Settings > Developer Settings > Bot's part (RB4.exe's PatchBot): every part, or one: the game's
-// beatmatchers are numbered by part (guitar, bass, drums), not by player.
-inline constexpr std::array<const char*, 4> kBotPartValues{"all", "guitar", "bass", "drums"};
 // The keyboard's player (Controls > Keyboard > Player; RB4.exe's pad library gives it the keyboard).
 inline constexpr std::array<const char*, 4> kKeyboardPlayerValues{"1", "2", "3", "4"};
 // Settings > Graphics > Quality (RB4.exe's LauncherPicture).
@@ -189,7 +189,6 @@ inline constexpr std::array<Choice, 26> kChoices{{
     {.cvar = "rb4_sharpening", .values = kSharpeningValues, .default_value = "off", .group = ToggleGroup::kUpscaling, .quoted = true},
     {.cvar = "rb4_brightness", .values = kBrightnessValues, .default_value = "0", .group = ToggleGroup::kUpscaling},
     {.cvar = "rb4_texture_filtering", .values = kTextureFilteringValues, .default_value = "game", .group = ToggleGroup::kUpscaling, .quoted = true},
-    {.cvar = "rb4_bot_part", .values = kBotPartValues, .default_value = "all", .group = ToggleGroup::kDeveloper, .quoted = true, .needs = "rb4_bot"},
     {.cvar = "rb4_keyboard_player", .values = kKeyboardPlayerValues, .default_value = "1", .group = ToggleGroup::kControlsGlyphs, .quoted = true},
     {.cvar = "rb4_quality_level", .values = kQualityLevelValues, .default_value = "game", .group = ToggleGroup::kQuality, .quoted = true},
     {.cvar = "rb4_shadows", .values = kShadowValues, .default_value = "high", .group = ToggleGroup::kQuality, .quoted = true},
@@ -202,6 +201,7 @@ inline constexpr std::array<Choice, 26> kChoices{{
     {.cvar = "rb4_hdr", .values = kHdrValues, .default_value = "off", .group = ToggleGroup::kQuality, .quoted = true},
     {.cvar = "rb4_hdr_white", .values = kHdrWhiteValues, .default_value = "200", .group = ToggleGroup::kQuality, .shown_row = "rb4_hdr", .shown_values = "on"},
     {.cvar = "rb4_hdr_peak", .values = kHdrPeakValues, .default_value = "1000", .group = ToggleGroup::kQuality, .shown_row = "rb4_hdr", .shown_values = "on"},
+    {.cvar = "rb4_game_glyphs", .values = kGameGlyphValues, .default_value = "colors", .group = ToggleGroup::kDeveloper, .quoted = true},
 }};
 inline constexpr bool kHighwayPreview = false;
 inline constexpr HighwayGallery kHighwayGallery{};

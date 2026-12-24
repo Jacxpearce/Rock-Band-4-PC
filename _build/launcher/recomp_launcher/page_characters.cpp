@@ -70,10 +70,36 @@ void App::ReadCharacters(std::vector<std::string> add, bool rebuild) {
 
 void App::PollCharacters() {
 #ifdef GAME_PS4_TITLE_ID
-  // The game's screen fixes built once with this launcher, characters or not.
-  if (!characters_files_checked_) {
-    characters_files_checked_ = true;
-    if (!characters::FilesCurrent(exe_dir_ / "mods")) ReadCharacters({}, true);
+  // The game's screen fixes built once with this launcher, characters or not, and again when the song title's switch
+  // or the buttons it shows change. Not while the game runs: it has the files open.
+  bool song_title = false;
+  for (size_t i = 0; i < game::kToggles.size(); ++i)
+    if (std::string_view(game::kToggles[i].cvar) == "rb4_song_title") song_title = settings_.o.toggles[i];
+  // The buttons in the game's prompts (rb4_game_glyphs); with Automatic, the controller in use's, and with none in use
+  // yet those that are there.
+  using characters::ButtonArt;
+  std::string_view glyphs = "colors";
+  for (size_t i = 0; i < game::kChoices.size(); ++i)
+    if (std::string_view(game::kChoices[i].cvar) == "rb4_game_glyphs") glyphs = game::kChoices[i].values[size_t(settings_.o.choices[i])];
+  ButtonArt buttons = glyphs == "colors"       ? ButtonArt::kColours
+                      : glyphs == "steam_deck" ? ButtonArt::kSteamDeck
+                      : glyphs == "switch"     ? ButtonArt::kSwitch
+                                               : ButtonArt::kGame;
+  if (glyphs == "auto") {
+    if (glyph_style_ == ui::GlyphStyle::kKeyboard) {
+      buttons = characters_files_checked_ ? characters_files_checked_->second : characters::BuiltButtons(exe_dir_ / "mods");
+      if (buttons == ButtonArt::kColours) buttons = ButtonArt::kGame;
+    } else if (auto_glyph_set_ == kGlyphSetSteamDeck) {
+      buttons = ButtonArt::kSteamDeck;
+    } else if (auto_glyph_set_ == kGlyphSetSwitch) {
+      buttons = ButtonArt::kSwitch;
+    }
+  }
+  const std::pair files{song_title, buttons};
+  if (characters_files_checked_ != files && !game_running_ && !characters_read_.valid() &&
+      !characters_build_.Running()) {
+    characters_files_checked_ = files;
+    if (!characters::FilesCurrent(exe_dir_ / "mods", song_title, buttons)) ReadCharacters({}, true);
   }
   {
     std::vector<std::string> chosen;
@@ -100,6 +126,8 @@ void App::PollCharacters() {
     }
     if (read.rebuild && !characters_build_.Running()) {
       Log("characters: building");
+      characters_->song_title = song_title;
+      characters_->buttons = buttons;
       characters_build_.Start(exe_dir_, *characters_);
       characters_build_seen_ = characters::Build::State::kRunning;
     }

@@ -35,9 +35,15 @@ struct Character {
   std::string error;        // why it cannot be built (read when added, or the last build), English
 };
 
+// The game's own button pictures (the PS4's and the Xbox's); the frets' colours alone in the place of both; or a
+// Steam Deck's or a Switch's in the Xbox ones'.
+enum class ButtonArt { kGame, kColours, kSteamDeck, kSwitch };
+
 struct Library {
   std::filesystem::path folder;  // the Characters folder
   std::vector<Character> characters;
+  bool song_title = false;  // the build's: the song's title stays on screen (Settings > Game)
+  ButtonArt buttons = ButtonArt::kGame;  // the build's too
 };
 
 // <the game's user data>\Characters.
@@ -98,14 +104,17 @@ Library ScanFolder(const std::filesystem::path& characters_folder);
 AddResult AddFrom(const std::filesystem::path& characters_folder, Library& library, const std::filesystem::path& source);
 bool AssignCostumesIn(const std::filesystem::path& game_data, Library& library, std::string* error);
 
-// Whether mods\ holds files built with this launcher's fixes (else they are built once when it starts).
-bool FilesCurrent(const std::filesystem::path& out_folder);
+// Whether mods\ holds files built with this launcher's fixes and this setting (else they are built once).
+bool FilesCurrent(const std::filesystem::path& out_folder, bool song_title, ButtonArt buttons);
+// The buttons that the files there were built with.
+ButtonArt BuiltButtons(const std::filesystem::path& out_folder);
 
 // The whole build, on the calling thread (Build's work; the test tool's). `progress` told each character's name.
 // Returns the error (empty: built). `errors` gets each character's own error.
 std::string BuildFiles(const std::filesystem::path& game_data, const std::filesystem::path& characters_folder,
                        const std::vector<Character>& characters, const std::filesystem::path& out_folder,
                        const std::function<void(size_t, const std::string&)>& progress,
-                       std::vector<std::pair<std::string, std::string>>& errors);
+                       std::vector<std::pair<std::string, std::string>>& errors, bool song_title = false,
+                       ButtonArt buttons = ButtonArt::kGame);
 
 }  // namespace launcher::characters

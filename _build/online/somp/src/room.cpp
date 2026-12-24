@@ -507,6 +507,9 @@ void Room::ApplyMembers() {
             to.account.value = from.join.account;
             to.leader = i == 0;
             to.ready = PlayerOf(from) != nullptr;
+            if (Player* player = PlayerOf(from)) {
+                player->may_choose = to.leader;
+            }
             to.with_band = from.with_band;
         }
     }

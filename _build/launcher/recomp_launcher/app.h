@@ -891,7 +891,8 @@ class App {
   std::string characters_selected_;  // the folder of the character shown at the right
   int characters_focus_kind_ = 0;   // the footer's hints: 0 a button, 1 a character
   bool play_after_characters_ = false;
-  bool characters_files_checked_ = false;  // mods\ checked for this launcher's fixes once
+  // The song title switch and the game's buttons that mods\ was last checked for.
+  std::optional<std::pair<bool, characters::ButtonArt>> characters_files_checked_;
 
   // The Mods tab's Packs section (launcher next, mod_packs.h, game::kHasModPacks): the Mods folder's packs, read when
   // the launcher opens (a pack updated is off before Play) and after each change; a pack added on a thread (the file

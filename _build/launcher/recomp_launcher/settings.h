@@ -297,8 +297,9 @@ struct Options {
   std::string midi_device;
   int midi_min_velocity = 10;
   std::string midi_notes;
-  // What a pad does in the menus instead ("36=Cross,49=Up"; a note without one does nothing there).
-  std::string midi_menu_notes;
+  // What a pad does in the menus instead ("36=Cross,49=Up"; a note without one does nothing there). The usual kits'
+  // hi-hat pedal, which plays nothing in a song, is Options (it pauses the song too).
+  std::string midi_menu_notes = "44=Options";
 
   // Singing (game::kHasMicrophones, the Controls tab): the recording device of each of the game's USB microphones
   // (the SDK's usb_microphone_1 and _2, recomp change 55: a device's name, kSystemMicrophone for the system's default,

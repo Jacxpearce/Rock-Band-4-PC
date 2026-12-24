@@ -1,0 +1,175 @@
+From 1688e72dbd8edf8448e49df1b7d46f1ed765a75b Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 23 Dec 2026 21:01:49 -0500
+Subject: [PATCH] rb4native: the pads sampled every 4 ms with their history, as
+ on the PS4: no press between two reads is lost
+
+---
+ src/rb4native/host/lib_pad.cpp | 85 ++++++++++++++++++++++++++--------
+ 1 file changed, 65 insertions(+), 20 deletions(-)
+
+diff --git a/src/rb4native/host/lib_pad.cpp b/src/rb4native/host/lib_pad.cpp
+index b6e52e1a..481f0738 100644
+--- a/src/rb4native/host/lib_pad.cpp
++++ b/src/rb4native/host/lib_pad.cpp
+@@ -1,8 +1,8 @@
+ // libScePad: the players' controllers, read by the runtime itself from this PC's devices.
+ //
+ // Each player (1 to 4, the PS4 users 1000 to 1003) has a controller: the one the launcher assigned
+-// to that player, or the next one connected. Its state comes straight from SDL each time the game
+-// reads it, through the controller's layout from the launcher (rb4/controller_remap.h), and becomes
++// to that player, or the next one connected. Its state comes straight from SDL every 4 ms (SamplePads,
++// as the PS4 does), through the controller's layout from the launcher (rb4/controller_remap.h), and becomes
+ // the PS4 pad report: buttons, sticks, analog triggers. A player who plays a guitar or a drum kit
+ // gets the instrument's report on top (input/instruments.h: the controller as an instrument, a
+ // MIDI kit or a USB dongle). One player also has the keyboard (player 1, or the launcher's
+@@ -15,11 +15,13 @@
+ #include <chrono>
+ #include <cstdlib>
+ #include <cstring>
++#include <deque>
+ #include <fstream>
+ #include <map>
+ #include <mutex>
+ #include <optional>
+ #include <string>
++#include <thread>
+ #include <utility>
+ #include <vector>
+ 
+@@ -27,6 +29,7 @@
+ #include <SDL3/SDL_keyboard.h>
+ #include <SDL3/SDL_scancode.h>
+ 
++#include "common/thread.h"
+ #include "core/emulator_settings.h"
+ #include "core/libraries/pad/pad.h"
+ #include "core/user_settings.h"
+@@ -84,12 +87,14 @@ struct Player {
+ struct Handle {
+     s32 player = 0;     // 1-4; 0 for a port with nothing behind it
+     s32 user = 0, type = 0, index = 0;
++    std::deque<OrbisPadData> samples;  // since the game's last scePadRead, the oldest first
+ };
+ 
+ std::mutex g_mutex;
+ bool g_initialized = false;
+ std::array<Player, 4> g_players;
+ std::map<s32, Handle> g_handles;
++std::array<std::optional<OrbisPadData>, 4> g_latest;  // each player's last sample
+ // The player each port of each user was last logged as. The game opens and closes its ports about
+ // a hundred times a second to see what is connected, so a port is logged only when that changes.
+ std::map<std::pair<s32, s32>, s32> g_logged_ports;
+@@ -724,11 +729,43 @@ OrbisPadDeviceClass DeviceClass(int player) {
+     return player ? Input::Instruments::GetDeviceClass(player) : OrbisPadDeviceClass::Standard;
+ }
+ 
+-const Handle* FindHandle(s32 handle) {
++Handle* FindHandle(s32 handle) {
+     auto it = g_handles.find(handle);
+     return it == g_handles.end() ? nullptr : &it->second;
+ }
+ 
++OrbisPadData NoController() {
++    OrbisPadData data{};
++    data.leftStick = data.rightStick = {128, 128};
++    data.orientation = {0.0f, 0.0f, 0.0f, 1.0f};
++    return data;
++}
++
++// The pads' history, as the PS4 keeps it: a sample every 4 ms, its time with it. The game's own pad
++// thread (0x8D0E80) comes every 11 ms and reads until there is nothing new (0x8D17CC), and its frame
++// goes through the samples one by one, each with its age. With one state a read, which never was
++// "nothing new", its buffer of 64 filled with one moment, and a press between two frames was lost.
++void SamplePads() {
++    Common::SetCurrentThreadName("rb4: pads");
++    Common::SetCurrentThreadPriority(Common::ThreadPriority::High);
++    for (;;) {
++        {
++            std::lock_guard lock(g_mutex);
++            ScanControllers();
++            for (int player = 1; player <= 4; ++player) {
++                auto& latest = g_latest[size_t(player - 1)];
++                latest = NoController();
++                if (Connected(player)) ReadController(player, *latest);
++            }
++            for (auto& [handle, info] : g_handles) {
++                if (info.samples.size() >= size_t(kMaxData)) info.samples.pop_front();
++                info.samples.push_back(info.player ? *g_latest[size_t(info.player - 1)] : NoController());
++            }
++        }
++        Common::AccurateSleep(std::chrono::milliseconds(4), nullptr, false);
++    }
++}
++
+ // ---- The library
+ 
+ SYSV s32 scePadInit() {
+@@ -737,6 +774,8 @@ SYSV s32 scePadInit() {
+     Input::MidiDrums::SetMenuCheck(&InMenus);
+     ScanControllers();
+     LoginDevicePlayers();
++    static std::once_flag sampling;
++    std::call_once(sampling, [] { std::thread(SamplePads).detach(); });
+     return 0;
+ }
+ 
+@@ -780,32 +819,38 @@ SYSV s32 scePadClose(s32 handle) {
+     return g_handles.erase(handle) ? 0 : kInvalidHandle;
+ }
+ 
+-s32 Read(s32 handle, OrbisPadData* data, s32 count) {
++// The samples since the last read, the oldest first: how many, 0 when there is nothing new.
++SYSV s32 scePadRead(s32 handle, OrbisPadData* data, s32 count) {
+     if (!data || count < 1 || count > kMaxData) return kInvalidArg;
++    s32 read = 0;
+     {
+         std::lock_guard lock(g_mutex);
+-        const Handle* h = FindHandle(handle);
++        Handle* h = FindHandle(handle);
+         if (!h) return kInvalidHandle;
+-        ScanControllers();
+-        if (h->player && Connected(h->player)) {
+-            ReadController(h->player, data[0]);
+-        } else {
+-            data[0] = {};
+-            data[0].leftStick = data[0].rightStick = {128, 128};
+-            data[0].orientation = {0.0f, 0.0f, 0.0f, 1.0f};
++        for (; read < count && !h->samples.empty(); ++read) {
++            data[read] = h->samples.front();
++            h->samples.pop_front();
+         }
+     }
+-    QuitPromptFilter(handle, data, 1);
+-    return 1;
+-}
+-
+-SYSV s32 scePadRead(s32 handle, OrbisPadData* data, s32 count) {
+-    return Read(handle, data, count);
++    for (s32 i = 0; i < read; ++i) QuitPromptFilter(handle, &data[i], 1);  // each press seen
++    return read;
+ }
+ 
+ SYSV s32 scePadReadState(s32 handle, OrbisPadData* data) {
+-    const s32 result = Read(handle, data, 1);
+-    return result < 0 ? result : 0;
++    if (!data) return kInvalidArg;
++    {
++        std::lock_guard lock(g_mutex);
++        const Handle* h = FindHandle(handle);
++        if (!h) return kInvalidHandle;
++        *data = NoController();
++        if (h->player && g_latest[size_t(h->player - 1)]) {
++            *data = *g_latest[size_t(h->player - 1)];
++        } else if (h->player && Connected(h->player)) {
++            ReadController(h->player, *data);  // before the first sample
++        }
++    }
++    QuitPromptFilter(handle, data, 1);
++    return 0;
+ }
+ 
+ SYSV s32 scePadGetControllerInformation(s32 handle, OrbisPadControllerInformation* info) {
+-- 
+2.43.0
+

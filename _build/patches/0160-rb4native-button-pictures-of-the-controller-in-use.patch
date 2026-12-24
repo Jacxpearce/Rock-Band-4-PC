@@ -1,0 +1,67 @@
+From 029c1c8b84011c69246fa99358113aadc4ad9a65 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 23 Dec 2026 22:02:44 -0500
+Subject: [PATCH] rb4native: the game's button pictures follow the controller
+ in use, PlayStation's or Xbox's (the launcher's Button glyphs)
+
+---
+ src/rb4native/host/lib_pad.cpp | 29 +++++++++++++++++++++++++++++
+ 1 file changed, 29 insertions(+)
+
+diff --git a/src/rb4native/host/lib_pad.cpp b/src/rb4native/host/lib_pad.cpp
+index 481f0738..c70d27af 100644
+--- a/src/rb4native/host/lib_pad.cpp
++++ b/src/rb4native/host/lib_pad.cpp
+@@ -46,6 +46,7 @@ namespace rb4 {
+ void QuitPromptFilter(s32 handle, Libraries::Pad::OrbisPadData* data, s32 count);
+ bool InSong();  // quit_prompt.cpp: the song screen is up
+ bool InMenus();  // quit_prompt.cpp: no song, or the song paused
++u64 GameImageBase();  // runtime.cpp
+ 
+ namespace {
+ 
+@@ -647,6 +648,30 @@ u8 Stick(int value) {
+     return u8(std::clamp((value + 32768) >> 8, 0, 255));
+ }
+ 
++// The buttons the game shows in its prompts. It has the pictures of the PS4's and of the Xbox One's, and its
++// screens choose by the platform they are told: a number that only they read (current_platform, 0x3A57C0), 7 for
++// the PS4 and 3 for a PC, which has the Xbox's. The launcher's Button glyphs decide (rb4_launcher_glyphs), with
++// Automatic the controller used last. A Steam Deck's or a Switch's are in the Xbox pictures' place
++// (the launcher's character_mods.cpp, ButtonPictures).
++void ShowButtonsOf(SDL_Gamepad* pad) {
++    constexpr u64 kCurrentPlatform = 0x19BDBF8;
++    constexpr s32 kPc = 3, kPs4 = 7;
++    static const std::string chosen = Option("rb4_launcher_glyphs");
++    s32 platform = kPc;
++    if (chosen.empty() || chosen == "auto") {
++        const SDL_GamepadType type = SDL_GetGamepadType(pad);
++        if (type == SDL_GAMEPAD_TYPE_PS3 || type == SDL_GAMEPAD_TYPE_PS4 || type == SDL_GAMEPAD_TYPE_PS5) {
++            platform = kPs4;
++        }
++    } else if (chosen == "ps5") {
++        platform = kPs4;
++    }
++    s32& now = *reinterpret_cast<s32*>(GameImageBase() + kCurrentPlatform);
++    if (now == platform) return;
++    now = platform;
++    Log("input: the game shows %s buttons", platform == kPs4 ? "PlayStation" : "Xbox");
++}
++
+ void ReadController(int player, OrbisPadData& data) {
+     data = {};
+     data.leftStick = data.rightStick = {128, 128};
+@@ -681,6 +706,10 @@ void ReadController(int player, OrbisPadData& data) {
+         if (data.analogButtons.l2 > 30) b |= 0x100;
+         if (data.analogButtons.r2 > 30) b |= 0x200;
+         data.buttons = static_cast<Buttons>(b);
++        // The first controller found, then whoever presses a button.
++        static bool shown = false;
++        if (b || !shown) ShowButtonsOf(pad);
++        shown = true;
+         data.leftStick = {Stick(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTX)),
+                           Stick(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTY))};
+         data.rightStick = {Stick(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHTX)),
+-- 
+2.43.0
+

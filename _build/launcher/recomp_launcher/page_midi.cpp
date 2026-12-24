@@ -293,8 +293,8 @@ constexpr MenuControl kMenuControls[] = {
     {"L1", "L1", "The menus' L1."},
     {"R1", "R1", "The menus' R1."},
     {"Options", "Options (pause)",
-     "To pause during a song, use a pad or pedal that plays nothing there: hit pads that play notes only play notes "
-     "until the song is paused."},
+     "The Start button. The hi-hat pedal (note 44 on most kits) by default, which pauses during a song too. Clear it "
+     "if you tap the pedal while you play. A pad that plays notes only pauses in the menus."},
 };
 constexpr int kMenuListen = 100;  // midi_listen_ of the first of them
 
@@ -552,7 +552,7 @@ void App::MidiControlRows(std::vector<ControlRow>& rows) {
     row.slots.push_back(slot);
     if (midi_listen_ == kMenuListen + c) row.listening = 0;
     row.listen_text = "Hit the pad\xE2\x80\xA6";
-    row.default_text = t_.unbound;
+    row.default_text = std::string_view(kMenuControls[c].name) == "Options" ? "44" : t_.unbound;
     row.listen = [this, c](int) {
       StopListening();
       midi_listen_ = kMenuListen + c;

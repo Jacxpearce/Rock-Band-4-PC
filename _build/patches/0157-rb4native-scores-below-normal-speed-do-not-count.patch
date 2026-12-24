@@ -1,0 +1,110 @@
+From 012fa3fe625d2163b570ed28e01ca26baf64a6c1 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 23 Dec 2026 20:14:37 -0500
+Subject: [PATCH] rb4native: a song played slower than normal: its score does
+ not count (not saved, as with autoplay)
+
+---
+ src/rb4native/host/start_menu.cpp | 27 ++++++++++++++++++++++-----
+ 1 file changed, 22 insertions(+), 5 deletions(-)
+
+diff --git a/src/rb4native/host/start_menu.cpp b/src/rb4native/host/start_menu.cpp
+index d1d2352a..c349f3a7 100644
+--- a/src/rb4native/host/start_menu.cpp
++++ b/src/rb4native/host/start_menu.cpp
+@@ -12,6 +12,9 @@
+ //           ({rb4pc_menu_row}), so an unchanged slot_states.dta has no row that does nothing.
+ //   a46969  Game::Restart's setting of the song's speed to 1.0: to the chosen speed. Practice sets its
+ //           own speed after it, and online every player has to play at the same one: 1.0 for both.
++//   969b02, 969c54  the two ways into the game's check whether a player's score counts (969b10; not
++//           with autoplay, for one), asked before a result goes to the save, the tour or the
++//           leaderboards: a song slowed down does not count either.
+ //
+ // The rows' tokens are the words themselves: the game shows a token it has no text for as it is.
+ 
+@@ -35,6 +38,7 @@ namespace {
+ constexpr u64 kRegisterFunction = 0x2221F0;
+ constexpr u64 kMakeSymbol = 0x256FD0;
+ constexpr u64 kSetSpeed = 0x25B0C0;     // TimeMgr's, +0x20
++constexpr u64 kScoreCounts = 0x969B10;  // the game's data, player, song
+ constexpr u64 kAddRow = 0x8C39D0;       // UIListData's: the new row's number
+ constexpr u64 kSetCell = 0x8C4470;      // UIListData's: row, column, value (a UIListCom's is at its +0x78)
+ constexpr u64 kEvaluate = 0xC7D30;      // an array's node by its number, evaluated
+@@ -46,6 +50,7 @@ constexpr const char* kPage = "RB4PC Settings";  // the same in the launcher's s
+ constexpr int kSlowest = 50, kFastest = 200;
+ int g_speed = 100;  // percent; 100 again each time the game starts
+ bool g_row_wanted = false;
++bool g_slowed = false;  // the song being played, or just played, was started slower than normal
+ 
+ // The game's DataNode and DataArray (their fields that are read here).
+ struct Node {
+@@ -94,8 +99,8 @@ SYSV Node* SongSpeed(Node* result, Array* command) {
+         const int by = command->nodes[1].integer;
+         g_speed = by == 0 ? 100 : std::clamp(g_speed + by, kSlowest, kFastest);
+     }
+-    char text[32];
+-    std::snprintf(text, sizeof(text), "Song Speed: %d%%", g_speed);
++    char text[48];
++    std::snprintf(text, sizeof(text), "Song Speed: %d%%%s", g_speed, g_speed < 100 ? " (no scores)" : "");
+     Node words{.bits = 0, .type = kSymbol};
+     words.symbol = MakeSymbol(text);
+     if (change) {
+@@ -135,32 +140,44 @@ SYSV void SetStartSpeed(void* time_manager, float speed) {
+         speed = float(g_speed) / 100.0f;
+         Log("song speed: %d%%", g_speed);
+     }
++    g_slowed = speed < 1.0f;
+     Game<SYSV void(void*, float)>(kSetSpeed)(time_manager, speed);
+ }
+ 
++SYSV bool ScoreCounts(void* game_data, void* player, void* song) {
++    if (g_slowed) {
++        Log("song speed: slower than normal, this score does not count");
++        return false;
++    }
++    return Game<SYSV bool(void*, void*, void*)>(kScoreCounts)(game_data, player, song);
++}
++
+ } // namespace
+ 
+ void PatchStartMenu() {
+     struct Call {
+         u64 at, to;
+         void* host;
++        u8 opcode = 0xE8;  // call; E9: jmp
+     };
+     const Call calls[] = {
+         {0x257672, kRegisterFunction, reinterpret_cast<void*>(&RegisterFunctions)},
+         {0xBFD0D2, kAddRow, reinterpret_cast<void*>(&AddRows)},
+         {0xA46969, kSetSpeed, reinterpret_cast<void*>(&SetStartSpeed)},
++        {0x969B02, kScoreCounts, reinterpret_cast<void*>(&ScoreCounts), 0xE9},
++        {0x969C54, kScoreCounts, reinterpret_cast<void*>(&ScoreCounts), 0xE9},
+     };
+     const u64 base = GameImageBase();
+     for (const Call& c : calls) {
+         const auto* code = reinterpret_cast<const u8*>(base + c.at);
+         s32 rel = 0;
+         std::memcpy(&rel, code + 1, 4);
+-        if (code[0] != 0xE8 || c.at + 5 + rel != c.to) {
++        if (code[0] != c.opcode || c.at + 5 + rel != c.to) {
+             Log("start menu: not where version 2.21 has it (%#llx); no page of ours", (unsigned long long)c.at);
+             return;
+         }
+     }
+-    u8* stubs = GameNearMemory(48, uintptr_t(base + calls[0].at));
++    u8* stubs = GameNearMemory(std::size(calls) * 16, uintptr_t(base + calls[0].at));
+     if (!stubs) {
+         Log("start menu: no memory near the game's code; no page of ours");
+         return;
+@@ -174,7 +191,7 @@ void PatchStartMenu() {
+         const s32 rel = s32(s64(reinterpret_cast<u64>(stub)) - s64(base + calls[i].at + 5));
+         std::memcpy(reinterpret_cast<void*>(base + calls[i].at + 1), &rel, 4);
+     }
+-    FlushInstructionCache(GetCurrentProcess(), stubs, 48);
++    FlushInstructionCache(GetCurrentProcess(), stubs, std::size(calls) * 16);
+     Log("start menu: %s added", kPage);
+ }
+ 
+-- 
+2.43.0
+

@@ -1,0 +1,320 @@
+From a46e44ffd10a3543d52815f2196bc881e64bee04 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 23 Dec 2026 20:48:10 -0500
+Subject: [PATCH] rb4native: autoplay in the Start menu's page, instead of the
+ launcher's Bot (rb4_bot, rb4_bot_part): on and off at any time, no scores
+ with it, never online
+
+---
+ src/rb4native/host/runtime.cpp    | 112 ++++++++++++------------------
+ src/rb4native/host/start_menu.cpp |  54 +++++++++++---
+ 2 files changed, 88 insertions(+), 78 deletions(-)
+
+diff --git a/src/rb4native/host/runtime.cpp b/src/rb4native/host/runtime.cpp
+index d9493ede..64e92249 100644
+--- a/src/rb4native/host/runtime.cpp
++++ b/src/rb4native/host/runtime.cpp
+@@ -251,14 +251,12 @@ bool PatchCode(u64 at, std::initializer_list<unsigned char> expected, std::initi
+     return true;
+ }
+ 
+-// The launcher's Settings > Developer Settings > Bot: the beatmatcher's own autoplay (the gem
++// Autoplay (the Start menu's RB4PC Settings page, start_menu.cpp): the beatmatcher's own (the gem
+ // players': guitar, bass, drums and keys; not the vocals). Its flag (+0xE4, read by its hit logic at
+ // 0x122F2F0, 0x122F3DA, 0x1230F20 and 0x1231361, which hits each gem on time, its error +0xE8 left at
+-// 0) is decided by its track's type and the launcher's Bot part (rb4_bot_part: "all", "guitar",
+-// "bass" or "drums"): in the constructor (0x122E203, "movb $0, 0xe4(%r13)", made a call to
+-// BotDecide) and in its setter (0x122FE60, made a jump to BotSetAutoplay). A saved state put back
+-// (rollback's) copies the flag as it was saved.
+-u32 g_bot_types = 0;  // bit n: the notes of tracks of type n are played by the game
++// 0) is decided by its track's type each time it is polled, so a song being played follows the menu.
++u32 g_bot_types = 0;       // bit n: the notes of tracks of type n are played by the game
++bool g_bot_played = false;  // it hit a note since the song's start: no score counts
+ 
+ // The type of the beatmatcher's track (+0xC8, the song's track index: songs.dta's order, not the
+ // part) in its song data (+0x98): a vector at +0x138 of 0x38-byte entries, the type at +0x2C, as
+@@ -272,22 +270,14 @@ s32 BotTrackType(const u8* self) {
+     return *reinterpret_cast<const s32*>(tracks[0] + size_t(track) * 0x38 + 0x2C);
+ }
+ 
+-SYSV void BotDecide(u8* self) {
++// Poll's first call (0x122F2D5: 0x1231340, its tick). Never online: the others play for real.
++SYSV void BotPoll(u8* self, s32 tick) {
+     const s32 type = BotTrackType(self);
+-    const bool known = type >= 0 && type < 32;
+-    const bool on = known && ((g_bot_types >> type) & 1) != 0;
+-    self[0xE4] = on ? 1 : 0;
+-    // Each type logged once.
+-    static std::atomic<u32> logged{0};
+-    if (known && !(logged.fetch_or(1u << type) & (1u << type))) {
+-        static constexpr const char* kTypes[] = {"drums", "guitar", "bass", "vocals"};
+-        Log("bot: track %d, type %d (%s): %s", *reinterpret_cast<const s32*>(self + 0xC8), type,
+-            type < 4 ? kTypes[type] : "another", on ? "the game plays its notes" : "played by the player");
+-    }
++    const bool online = *reinterpret_cast<const u8*>(g_image.base + 0x1B156A0 + 0x8990) != 0;  // as start_menu.cpp
++    self[0xE4] = !online && type >= 0 && type < 32 && ((g_bot_types >> type) & 1) != 0;
++    reinterpret_cast<SYSV void (*)(u8*, s32)>(g_image.base + 0x1231340)(self, tick);
+ }
+ 
+-SYSV void BotSetAutoplay(u8* self, bool) { BotDecide(self); }
+-
+ // A fill's autoplay (Poll at 0x122F328, every 80 ms in a fill): the game swings slot 0 (the kick)
+ // only, which never hits the fill's last note. A drum beatmatcher (vtable 0x19A7698) swings every
+ // pad (slots 0 to 4) through the same 0x108 a player's fill swing takes (0x1231D38), so the last
+@@ -300,7 +290,7 @@ SYSV void BotFillSwing(u8* self, s32 tick) {
+     for (s32 slot = 0; slot < slots; ++slot) swing(self, tick, slot);
+     static std::atomic<int> logged{0};
+     if (slots > 1 && logged.fetch_add(1) < 5) {
+-        Log("bot: drum fill hits at tick %d (%d of %d to crash)", tick, *reinterpret_cast<const s32*>(self + 0x170),
++        Log("autoplay: drum fill hits at tick %d (%d of %d to crash)", tick, *reinterpret_cast<const s32*>(self + 0x170),
+             *reinterpret_cast<const s32*>(self + 0x174));
+     }
+ }
+@@ -314,7 +304,8 @@ SYSV void BotFillSwing(u8* self, s32 tick) {
+ SYSV void BotHit(u8* self, u8* node, u32 lanes, u32 flags, float ms) {
+     using Hit = SYSV void (*)(u8*, u8*, u32, u32, float);
+     const u64 vtable = *reinterpret_cast<const u64*>(self);
+-    if (vtable == g_image.base + 0x19A7698 + 0x10 && (lanes & 0x10)) {
++    if (self[0xE4]) g_bot_played = true;  // else a hit Poll makes for the player
++    if (self[0xE4] && vtable == g_image.base + 0x19A7698 + 0x10 && (lanes & 0x10)) {
+         using FillEnd = SYSV bool (*)(u8*, s32, s32*, float);
+         using InFill = SYSV bool (*)(u8*, s32, s32);
+         using Swing = SYSV void (*)(u8*, s32, s32, u8*, s32);
+@@ -330,7 +321,7 @@ SYSV void BotHit(u8* self, u8* node, u32 lanes, u32 flags, float ms) {
+         const s32 ready = *reinterpret_cast<const s32*>(self + 0x174);
+         static std::atomic<int> logged{0};
+         if (fill[1] != s32(0x80000001) && logged.fetch_add(1) < 40) {  // a fill found here, ready or not
+-            Log("bot: green at tick %d: %s (fill %d-%d), %s, %d of %d fill hits, fill autoplay %d", tick,
++            Log("autoplay: green at tick %d: %s (fill %d-%d), %s, %d of %d fill hits, fill autoplay %d", tick,
+                 end ? "the fill's end, ready" : "a fill, not ready or out of time", fill[0], fill[1],
+                 in_fill ? "in the fill" : "after it",
+                 hits, ready, self[0xE5]);
+@@ -346,61 +337,39 @@ SYSV void BotHit(u8* self, u8* node, u32 lanes, u32 flags, float ms) {
+ }
+ 
+ void PatchBot() {
+-    const std::string who = Option("rb4_bot_part");
+-    g_bot_types = who == "guitar" ? 2u : who == "bass" ? 4u : who == "drums" ? 1u : ~0u;
+-    constexpr u64 kConstructor = 0x122E203;
+-    constexpr u64 kSetter = 0x122FE60;  // 16 bytes to the next function: its "ret" and nops
++    constexpr u64 kPoll = 0x122F2D5;       // "call 0x1231340"
+     constexpr u64 kFillSwing = 0x122F328;  // "mov rax, [r13]; xor edx, edx; ...; call [rax+0x108]"
+     constexpr u64 kHit = 0x122F52E;  // Poll's autoplay hit: "call 0x1230ef0"
+-    auto* ctor = reinterpret_cast<unsigned char*>(g_image.base + kConstructor);
+-    auto* setter = reinterpret_cast<unsigned char*>(g_image.base + kSetter);
++    auto* poll = reinterpret_cast<unsigned char*>(g_image.base + kPoll);
+     auto* fill = reinterpret_cast<unsigned char*>(g_image.base + kFillSwing);
+     auto* hit = reinterpret_cast<unsigned char*>(g_image.base + kHit);
+-    const unsigned char ctor_expected[] = {0x41, 0xC6, 0x85, 0xE4, 0x00, 0x00, 0x00, 0x00};
+-    const unsigned char setter_expected[] = {0x40, 0x88, 0xB7, 0xE4, 0x00, 0x00, 0x00, 0xC3};
++    const unsigned char poll_expected[] = {0xE8, 0x66, 0x20, 0x00, 0x00};
+     const unsigned char fill_expected[] = {0x49, 0x8B, 0x45, 0x00, 0x31, 0xD2, 0x4C, 0x89, 0xEF,
+                                            0x44, 0x89, 0xF6, 0xFF, 0x90, 0x08, 0x01, 0x00, 0x00};
+     const unsigned char hit_expected[] = {0xE8, 0xBD, 0x19, 0x00, 0x00};
+-    if (std::memcmp(ctor, ctor_expected, sizeof(ctor_expected)) != 0 ||
+-        std::memcmp(setter, setter_expected, sizeof(setter_expected)) != 0 ||
++    if (std::memcmp(poll, poll_expected, sizeof(poll_expected)) != 0 ||
+         std::memcmp(fill, fill_expected, sizeof(fill_expected)) != 0 ||
+         std::memcmp(hit, hit_expected, sizeof(hit_expected)) != 0) {
+-        Log("bot: not where version 2.21 has it; left as it is");
++        Log("autoplay: not where version 2.21 has it; left as it is");
+         return;
+     }
+-    // The constructor's stub: the caller-saved registers kept (the constructor goes on with them),
+-    // BotDecide(this = r13) called with the stack aligned (16 at the call site, then 8 + 9 pushes).
+-    unsigned char* stub = GameNearMemory(64, uintptr_t(ctor));
++    unsigned char* stub = GameNearMemory(32, uintptr_t(poll));
+     if (!stub) {
+-        Log("bot: no memory near the game's code; left as it is");
++        Log("autoplay: no memory near the game's code; left as it is");
+         return;
+     }
+-    const u64 decide = reinterpret_cast<u64>(&BotDecide);
+-    size_t n = 0;
+-    const unsigned char save[] = {0x50, 0x51, 0x52, 0x56, 0x57, 0x41, 0x50, 0x41, 0x51, 0x41, 0x52, 0x41, 0x53,
+-                                  0x4C, 0x89, 0xEF,  // mov rdi, r13
+-                                  0x48, 0xB8};       // mov rax, imm64
+-    std::memcpy(stub + n, save, sizeof(save)), n += sizeof(save);
+-    std::memcpy(stub + n, &decide, 8), n += 8;
+-    const unsigned char restore[] = {0xFF, 0xD0,  // call rax
+-                                     0x41, 0x5B, 0x41, 0x5A, 0x41, 0x59, 0x41, 0x58, 0x5F, 0x5E, 0x5A, 0x59, 0x58,
+-                                     0xC3};
+-    std::memcpy(stub + n, restore, sizeof(restore)), n += sizeof(restore);
+-    // The autoplay hit's stub at +48: "mov rax, BotHit; jmp rax", its arguments as Poll passed them.
+-    const u64 bot_hit = reinterpret_cast<u64>(&BotHit);
+-    stub[48] = 0x48, stub[49] = 0xB8;
+-    std::memcpy(stub + 50, &bot_hit, 8);
+-    stub[58] = 0xFF, stub[59] = 0xE0;
+-    FlushInstructionCache(GetCurrentProcess(), stub, 64);
+-    const s32 rel = s32(s64(reinterpret_cast<u64>(stub)) - s64(reinterpret_cast<u64>(ctor) + 5));
+-    ctor[0] = 0xE8;  // call stub, then 3 nops
+-    std::memcpy(ctor + 1, &rel, 4);
+-    ctor[5] = ctor[6] = ctor[7] = 0x90;
+-    // The setter: "mov rax, BotSetAutoplay; jmp rax" (12 bytes), its arguments as the game passed them.
+-    const u64 set = reinterpret_cast<u64>(&BotSetAutoplay);
+-    setter[0] = 0x48, setter[1] = 0xB8;
+-    std::memcpy(setter + 2, &set, 8);
+-    setter[10] = 0xFF, setter[11] = 0xE0;
++    // The two calls' stubs: "mov rax, host; jmp rax", their arguments as Poll passed them.
++    const auto redirect = [](unsigned char* call, unsigned char* at, auto* host) {
++        const u64 to = reinterpret_cast<u64>(host);
++        at[0] = 0x48, at[1] = 0xB8;
++        std::memcpy(at + 2, &to, 8);
++        at[10] = 0xFF, at[11] = 0xE0;
++        const s32 rel = s32(s64(reinterpret_cast<u64>(at)) - s64(reinterpret_cast<u64>(call) + 5));
++        std::memcpy(call + 1, &rel, 4);
++    };
++    redirect(poll, stub, &BotPoll);
++    redirect(hit, stub + 16, &BotHit);
++    FlushInstructionCache(GetCurrentProcess(), stub, 32);
+     // The fill's swing: "mov rdi, r13; mov esi, r14d; mov rax, BotFillSwing; call rax" (18 bytes, the
+     // call where the game's was, so the stack is aligned as it was).
+     const u64 fill_swing = reinterpret_cast<u64>(&BotFillSwing);
+@@ -408,9 +377,6 @@ void PatchBot() {
+     std::memcpy(fill, fill_code, sizeof(fill_code));
+     std::memcpy(fill + 8, &fill_swing, 8);
+     fill[16] = 0xFF, fill[17] = 0xD0;
+-    const s32 hit_rel = s32(s64(reinterpret_cast<u64>(stub + 48)) - s64(reinterpret_cast<u64>(hit) + 5));
+-    std::memcpy(hit + 1, &hit_rel, 4);  // call the stub
+-    Log("bot: on for %s (the game's autoplay)", g_bot_types == ~0u ? "every part" : who.c_str());
+ }
+ 
+ // The launcher's Settings > General > Star sound, off. The screen of a song (ui/game/hud.scene) plays the
+@@ -629,7 +595,7 @@ void PrepareImage(const fs::path& game_folder) {
+             Log("rock shop: every track skin listed");
+         }
+     }
+-    if (Option("rb4_bot") == "true") PatchBot();
++    PatchBot();
+     if (Option("rb4_star_sound") == "false") PatchStarSound();
+     if (Option("rb4_skip_intro") == "true") PatchIntro();
+     PatchDrumNavigation();
+@@ -803,6 +769,18 @@ u64 GameImageBase() {
+     return g_image.base;
+ }
+ 
++// Autoplay, for the Start menu's page: the track types the game plays by itself (g_bot_types), and
++// whether it hit a note since `ForgetAutoplay`.
++void SetAutoplay(u32 types) {
++    g_bot_types = types;
++}
++bool WasAutoplayed() {
++    return g_bot_played;
++}
++void ForgetAutoplay() {
++    g_bot_played = false;
++}
++
+ } // namespace rb4
+ 
+ namespace Rb4Native {
+diff --git a/src/rb4native/host/start_menu.cpp b/src/rb4native/host/start_menu.cpp
+index c349f3a7..7afa2ed5 100644
+--- a/src/rb4native/host/start_menu.cpp
++++ b/src/rb4native/host/start_menu.cpp
+@@ -12,9 +12,9 @@
+ //           ({rb4pc_menu_row}), so an unchanged slot_states.dta has no row that does nothing.
+ //   a46969  Game::Restart's setting of the song's speed to 1.0: to the chosen speed. Practice sets its
+ //           own speed after it, and online every player has to play at the same one: 1.0 for both.
+-//   969b02, 969c54  the two ways into the game's check whether a player's score counts (969b10; not
+-//           with autoplay, for one), asked before a result goes to the save, the tour or the
+-//           leaderboards: a song slowed down does not count either.
++//   969b02, 969c54  the two ways into the game's check whether a player's score counts (969b10),
++//           asked before a result goes to the save, the tour or the leaderboards: not that of a song
++//           slowed down, nor of one with a note played by autoplay.
+ //
+ // The rows' tokens are the words themselves: the game shows a token it has no text for as it is.
+ 
+@@ -32,6 +32,9 @@ namespace rb4 {
+ 
+ u64 GameImageBase();                                      // runtime.cpp
+ u8* GameNearMemory(size_t size, uintptr_t near_address);  // song_sources.cpp
++void SetAutoplay(u32 types);                              // runtime.cpp, these three
++bool WasAutoplayed();
++void ForgetAutoplay();
+ 
+ namespace {
+ 
+@@ -90,9 +93,17 @@ SYSV Node* MenuRow(Node* result, Array*) {
+     return result;
+ }
+ 
++// The words of a row of the list that is the command's second argument. The row is changed where it is: a
++// list made again would have its first row selected.
++void SetRow(Array* command, u64 row, const Node& words) {
++    Node list{};
++    Game<SYSV Node*(Node*, Array*, u64)>(kEvaluate)(&list, command, 2);
++    void* rows = list.type == kObject && list.bits ? *reinterpret_cast<void**>(list.bits + 0x78) : nullptr;
++    if (rows) Game<SYSV void(void*, u64, u64, const Node*)>(kSetCell)(rows, row, 0, &words);
++}
++
+ // {rb4pc_song_speed}: the speed, as its row's words. {rb4pc_song_speed 5 list}: that much faster (less
+-// than 0: slower; 0: back to normal) first, and the list's first row says so. The row is changed where it
+-// is: a list made again would have its first row selected.
++// than 0: slower; 0: back to normal) first, and the list's first row says so.
+ SYSV Node* SongSpeed(Node* result, Array* command) {
+     const bool change = command->size > 2 && command->nodes[1].type == kInt;
+     if (change) {
+@@ -103,12 +114,31 @@ SYSV Node* SongSpeed(Node* result, Array* command) {
+     std::snprintf(text, sizeof(text), "Song Speed: %d%%%s", g_speed, g_speed < 100 ? " (no scores)" : "");
+     Node words{.bits = 0, .type = kSymbol};
+     words.symbol = MakeSymbol(text);
++    if (change) SetRow(command, 0, words);
++    *result = words;
++    return result;
++}
++
++// {rb4pc_autoplay}: who the game plays for, as its row's words. {rb4pc_autoplay 1 list}: the next one
++// first, and the list's row (kAutoplayRow, its place in the script's list) says so.
++SYSV Node* Autoplay(Node* result, Array* command) {
++    struct Part {
++        const char* words;  // the same in the launcher's script
++        u32 types;          // of the beatmatchers' tracks: 0 drums, 1 guitar, 2 bass
++    };
++    static constexpr Part kParts[] = {{"Autoplay: Off", 0},      {"Autoplay: Everyone", ~0u}, {"Autoplay: Guitar", 2},
++                                      {"Autoplay: Bass", 4},     {"Autoplay: Drums", 1}};
++    constexpr u64 kAutoplayRow = 4;
++    static size_t part = 0;  // off again each time the game starts
++    const bool change = command->size > 2;
+     if (change) {
+-        Node list{};
+-        Game<SYSV Node*(Node*, Array*, u64)>(kEvaluate)(&list, command, 2);
+-        void* rows = list.type == kObject && list.bits ? *reinterpret_cast<void**>(list.bits + 0x78) : nullptr;
+-        if (rows) Game<SYSV void(void*, u64, u64, const Node*)>(kSetCell)(rows, 0, 0, &words);
++        part = (part + 1) % std::size(kParts);
++        SetAutoplay(kParts[part].types);
++        Log("%s", kParts[part].words);
+     }
++    Node words{.bits = 0, .type = kSymbol};
++    words.symbol = MakeSymbol(kParts[part].words);
++    if (change) SetRow(command, kAutoplayRow, words);
+     *result = words;
+     return result;
+ }
+@@ -118,6 +148,7 @@ SYSV void RegisterFunctions(const char* name, void* function) {
+     reg(name, function);
+     reg(MakeSymbol("rb4pc_menu_row"), reinterpret_cast<void*>(static_cast<ScriptFunction*>(&MenuRow)));
+     reg(MakeSymbol("rb4pc_song_speed"), reinterpret_cast<void*>(static_cast<ScriptFunction*>(&SongSpeed)));
++    reg(MakeSymbol("rb4pc_autoplay"), reinterpret_cast<void*>(static_cast<ScriptFunction*>(&Autoplay)));
+ }
+ 
+ SYSV u64 AddRows(void* list) {
+@@ -141,12 +172,13 @@ SYSV void SetStartSpeed(void* time_manager, float speed) {
+         Log("song speed: %d%%", g_speed);
+     }
+     g_slowed = speed < 1.0f;
++    ForgetAutoplay();
+     Game<SYSV void(void*, float)>(kSetSpeed)(time_manager, speed);
+ }
+ 
+ SYSV bool ScoreCounts(void* game_data, void* player, void* song) {
+-    if (g_slowed) {
+-        Log("song speed: slower than normal, this score does not count");
++    if (g_slowed || WasAutoplayed()) {
++        Log("this score does not count: %s", g_slowed ? "slower than normal" : "autoplay");
+         return false;
+     }
+     return Game<SYSV bool(void*, void*, void*)>(kScoreCounts)(game_data, player, song);
+-- 
+2.43.0
+

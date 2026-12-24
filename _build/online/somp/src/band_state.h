@@ -75,7 +75,7 @@ struct Player {
     bool setting1e2 = false;
     bool setting1e3 = false;
     bool present = false; // without it the player is not counted
-    bool flag1e5 = false;
+    bool may_choose = false; // inferred: without it the menu of a failed song ignores them (40b50bd1)
     bool flag1e6 = true;
     Text name;
     Text account;

@@ -1878,13 +1878,18 @@ constexpr const char* kStartMenuPage = R"(
   (view {$this get_auto_list_view})
   (enter
     {$this setup_confirm_actions 'RB4PC Settings'
-      ({rb4pc_song_speed} Faster Slower 'Normal Speed' overshell_return)})
+      ({rb4pc_song_speed} Faster Slower 'Normal Speed' {rb4pc_autoplay} overshell_return)})
   (SELECT_MSG
     {local $list_data {($objId UIListCom) get_data_in_column token}}
     {switch $list_data
       (Faster {rb4pc_song_speed 5 {$this get_ui_list}})
       (Slower {rb4pc_song_speed -5 {$this get_ui_list}})
       ('Normal Speed' {rb4pc_song_speed 0 {$this get_ui_list}})
+      ('Autoplay: Off' {rb4pc_autoplay 1 {$this get_ui_list}})
+      ('Autoplay: Everyone' {rb4pc_autoplay 1 {$this get_ui_list}})
+      ('Autoplay: Guitar' {rb4pc_autoplay 1 {$this get_ui_list}})
+      ('Autoplay: Bass' {rb4pc_autoplay 1 {$this get_ui_list}})
+      ('Autoplay: Drums' {rb4pc_autoplay 1 {$this get_ui_list}})
       (overshell_return {$this show_state kState_Options})}
     {$this trigger_select_effects})
   (on_cancel {$this show_state kState_Options} {$this trigger_cancel_effects})
@@ -1917,8 +1922,234 @@ bool AddStartMenuPage(Bytes& file) {
   return true;
 }
 
-// The game's screens, fixed for a PC.
-std::vector<std::pair<std::string, Bytes>> ScreenFixes(const ArkIndex& index) {
+// The song's title and artist (shown when a song starts, faded out 3 seconds later) stay for the whole song: the two
+// texts' fade out, from 1 at its first frame to 0 at its 30th, ends at 1. Both or, should anything not be as expected,
+// nothing.
+bool KeepSongTitle(Bytes& entity) {
+  const std::string text(entity.begin(), entity.end());
+  const auto words = [](std::initializer_list<uint32_t> list) {
+    std::string s;
+    for (uint32_t v : list) for (int i = 0; i < 4; ++i) s.push_back(char(v >> (8 * i)));
+    return s;
+  };
+  constexpr uint32_t kOne = 0x3F800000, kFrame30 = 0x41F00000;
+  const std::string name = "animate_out.propanim";
+  const size_t anim = text.find("PropAnimResource" + words({uint32_t(name.size())}) + name);
+  const size_t end = anim == std::string::npos ? anim : text.find("StateGraphResource", anim);
+  if (end == std::string::npos) return false;
+  // Two keys, each its frame, value, two tangents and kind.
+  const std::string keys = words({2, 0, kOne, 0, 0, 1, kFrame30, 0, 0, 0, 1});
+  std::vector<size_t> found;
+  for (size_t at = text.find(keys, anim); at < end; at = text.find(keys, at + 1)) found.push_back(at);
+  if (found.size() != 2) return false;
+  const std::string one = words({kOne});
+  for (const size_t at : found) std::copy(one.begin(), one.end(), entity.begin() + ptrdiff_t(at + 7 * 4));
+  return true;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// The buttons' pictures. The game has the PS4's (ps_*) and the Xbox One's (xo_*), and RB4.exe tells it which to show
+// (lib_pad.cpp, ShowButtonsOf). Those without letters, a Steam Deck's and a Switch's are made here from the player's own
+// files.
+
+struct Picture {
+  Bytes raw;
+  size_t data = 0;  // where its one mip's pixels are
+  bool blocks = false;  // BC3, else 32 bits a pixel
+  Image img;
+};
+
+Picture ReadPicture(Bytes raw) {
+  Picture p;
+  Reader r(raw, false);
+  r.o = 8 + 0x7c;
+  if (r.U32() != 1) Fail("a button's picture is not one this reads");
+  const int w = r.I32(), h = r.I32();
+  r.Skip(12 + 4);
+  const size_t size = r.U32();
+  p.data = r.o;
+  r.Skip(size);
+  if (w <= 0 || h <= 0 || w > 1024 || h > 1024) Fail("a button's picture is not one this reads");
+  const size_t pixels = size_t(w) * h;
+  p.blocks = size == size_t((w + 3) / 4) * ((h + 3) / 4) * 16;
+  if (p.blocks) {
+    Bytes dds(128);
+    std::memcpy(dds.data(), "DDS ", 4);
+    SetU32(dds, 12, uint32_t(h));
+    SetU32(dds, 16, uint32_t(w));
+    SetU32(dds, 80, 4);
+    SetU32(dds, 84, 0x35545844);  // DXT5
+    dds.insert(dds.end(), raw.begin() + p.data, raw.begin() + p.data + size);
+    p.img = DecodeDds(dds.data(), dds.size());
+  } else if (size == pixels * 4) {
+    p.img.w = w;
+    p.img.h = h;
+    p.img.rgba.assign(raw.begin() + p.data, raw.begin() + p.data + size);
+  } else {
+    Fail("a button's picture is not one this reads");
+  }
+  p.raw = std::move(raw);
+  return p;
+}
+
+Bytes WritePicture(Picture p) {
+  const Bytes data = p.blocks ? EncodeBlocks(p.img, BlockFormat::kBc3) : Bytes(p.img.rgba.begin(), p.img.rgba.end());
+  std::copy(data.begin(), data.end(), p.raw.begin() + p.data);
+  return std::move(p.raw);
+}
+
+int Light(const uint8_t* c) { return c[0] + c[1] + c[2]; }
+
+// The dark inside of a button (its ring left out), centred in the picture; each is about 32 pixels wide.
+constexpr int kInside = 11;
+template <typename F>
+void Inside(const Image& img, F&& each) {
+  for (int y = img.h / 2 - kInside; y < img.h / 2 + kInside; ++y)
+    for (int x = img.w / 2 - kInside; x < img.w / 2 + kInside; ++x)
+      if (std::hypot(x + 0.5 - img.w / 2, y + 0.5 - img.h / 2) < kInside) each(size_t(y * img.w + x) * 4);
+}
+
+// The darkest and the lightest colour inside: the button's and its letter's.
+std::pair<const uint8_t*, const uint8_t*> Colours(const Image& img) {
+  const uint8_t *dark = nullptr, *light = nullptr;
+  Inside(img, [&](size_t at) {
+    const uint8_t* c = &img.rgba[at];
+    if (!dark || Light(c) < Light(dark)) dark = c;
+    if (!light || Light(c) > Light(light)) light = c;
+  });
+  return {dark, light};
+}
+
+// `button` with the letter of `letter` in its own colour.
+void SetLetter(Image& button, const Image& letter) {
+  if (button.w != letter.w || button.h != letter.h) Fail("the buttons' pictures are not of one size");
+  const auto [from_dark, from_light] = Colours(letter);
+  const auto [dark, light] = Colours(button);
+  const std::array<uint8_t, 3> d{dark[0], dark[1], dark[2]}, l{light[0], light[1], light[2]};
+  const double base = Light(from_dark), range = std::max(1, Light(from_light) - Light(from_dark));
+  Inside(button, [&](size_t at) {
+    const double t = (Light(&letter.rgba[at]) - base) / range;
+    for (int k = 0; k < 3; ++k) button.rgba[at + k] = uint8_t(d[k] + t * (l[k] - d[k]) + 0.5);
+  });
+}
+
+// RB's to an R: its first letter, in the middle.
+void KeepFirstLetter(Image& img) {
+  const Image was = img;
+  const auto [dark, light] = Colours(was);
+  const int cut = (Light(dark) + Light(light)) / 2, cx = img.w / 2, cy = img.h / 2;
+  int first = 0, last = 0, best = 1 << 30;
+  for (int x = cx - kInside; x < cx + kInside; ++x) {
+    int lit = 0, sum = 0;
+    for (int y = cy - 8; y < cy + 8; ++y) {
+      const int v = Light(&was.rgba[size_t(y * img.w + x) * 4]);
+      lit += v > cut;
+      sum += v;
+    }
+    if (lit && !first) first = x;
+    // The gap between the letters: the darkest column about the middle.
+    if (x >= cx - 3 && x < cx + 3 && sum < best) { best = sum; last = x; }
+  }
+  if (!first || last <= first) Fail("the RB button's picture is not as this knows it");
+  const int shift = cx - (first + last) / 2;
+  for (int y = cy - kInside; y < cy + kInside; ++y)
+    for (int x = cx - kInside - 1; x < cx + kInside + 1; ++x) {
+      const int from = x - shift;
+      const uint8_t* c = from >= first - 1 && from < last ? &was.rgba[size_t(y * img.w + from) * 4] : dark;
+      std::copy(c, c + 3, &img.rgba[size_t(y * img.w + x) * 4]);
+    }
+}
+
+// The Menu button's three lines to a plus.
+void LinesToPlus(Image& img) {
+  const Image was = img;
+  const uint8_t* plate = &was.rgba[size_t(was.h / 2 * was.w + was.w / 4) * 4];
+  int x0 = was.w, x1 = 0, y0 = was.h, y1 = 0;
+  const uint8_t* ink = plate;
+  for (int y = was.h / 5; y < was.h * 4 / 5; ++y)
+    for (int x = was.w / 4; x < was.w * 3 / 4; ++x) {
+      const uint8_t* c = &was.rgba[size_t(y * was.w + x) * 4];
+      if (Light(c) > Light(plate) / 2) continue;
+      x0 = std::min(x0, x); x1 = std::max(x1, x + 1); y0 = std::min(y0, y); y1 = std::max(y1, y + 1);
+      if (Light(c) < Light(ink)) ink = c;
+    }
+  if (x1 <= x0 || y1 <= y0) Fail("the Menu button's picture is not as this knows it");
+  const double cx = (x0 + x1) / 2.0, cy = (y0 + y1) / 2.0, arm = (y1 - y0) / 2.0 + 0.5, half = std::max(1.0, arm / 4);
+  for (int y = y0 - 1; y <= y1; ++y)
+    for (int x = x0 - 1; x <= x1; ++x) {
+      const double dx = std::abs(x + 0.5 - cx), dy = std::abs(y + 0.5 - cy);
+      const auto in = [](double d, double edge) { return std::clamp(edge - d + 0.5, 0.0, 1.0); };
+      const double t = std::max(in(dx, arm) * in(dy, half), in(dx, half) * in(dy, arm));
+      for (int k = 0; k < 3; ++k)
+        img.rgba[size_t(y * img.w + x) * 4 + k] = uint8_t(plate[k] + t * (ink[k] - plate[k]) + 0.5);
+    }
+}
+
+// A voting prompt's plate without its button: the middle filled with the plate's own column beside it.
+void RemoveButton(Image& img) {
+  constexpr int kHalf = 24;  // the button and the shadow around it
+  const int cx = img.w / 2;
+  if (cx <= kHalf + 2) Fail("a voting prompt's picture is not as this knows it");
+  for (int y = 0; y < img.h; ++y) {
+    const uint8_t* plate = &img.rgba[size_t(y * img.w + cx - kHalf - 1) * 4];
+    for (int x = cx - kHalf; x < cx + kHalf; ++x) std::copy(plate, plate + 4, &img.rgba[size_t(y * img.w + x) * 4]);
+  }
+}
+
+std::vector<std::pair<std::string, Bytes>> ButtonPictures(const ArkIndex& index, ButtonArt art) {
+  std::vector<std::pair<std::string, Bytes>> out;
+  if (art == ButtonArt::kGame) return out;
+  const std::string bar = "ui/textures/help_bar/", voting = "ui/textures/voting/", practice = "ui/practice/practice_";
+  const struct { std::string before, after; } kinds[] = {{bar, "_combo_prompt_new_ui.bmp_ps4"},
+                                                         {bar, "_vocals_prompt_new_ui.bmp_ps4"},
+                                                         {voting, "_prompt_ui.png_ps4"}};
+  if (art == ButtonArt::kColours) {
+    // The game has them, for its guitars; for a controller and in the votes too.
+    for (const std::string colour : {"green", "red", "yellow", "blue", "orange"}) {
+      const Bytes plain = index.Load(bar + colour + "_prompt_new_ui.bmp_ps4");
+      Picture vote = ReadPicture(index.Load(voting + "ps_" + colour + "_prompt_ui.png_ps4"));
+      RemoveButton(vote.img);
+      const Bytes plain_vote = WritePicture(std::move(vote));
+      for (const std::string maker : {"ps_", "xo_"}) {
+        for (const auto& kind : kinds)
+          out.emplace_back(kind.before + maker + colour + kind.after, kind.before == voting ? plain_vote : plain);
+      }
+    }
+    return out;
+  }
+  // The left shoulder buttons, in practice only: L1 and L2 for both.
+  out.emplace_back(practice + "left_bump_ui.bmp_ps4", index.Load(practice + "left_1_ui.bmp_ps4"));
+  out.emplace_back(practice + "left_trigger_ui.bmp_ps4", index.Load(practice + "left_2_ui.bmp_ps4"));
+  for (const auto& kind : kinds) {
+    const auto path = [&](const char* colour) { return kind.before + colour + kind.after; };
+    if (art == ButtonArt::kSteamDeck) {
+      out.emplace_back(path("xo_orange"), index.Load(path("ps_orange")));  // R1
+      continue;
+    }
+    // A Switch's letters by place: B at the bottom (green), A right, Y left, X at the top.
+    for (const auto& [to, from] : {std::pair{"xo_green", "xo_red"}, {"xo_red", "xo_green"}, {"xo_blue", "xo_yellow"},
+                                   {"xo_yellow", "xo_blue"}}) {
+      Picture button = ReadPicture(index.Load(path(to)));
+      SetLetter(button.img, ReadPicture(index.Load(path(from))).img);
+      out.emplace_back(path(to), WritePicture(std::move(button)));
+    }
+    Picture r = ReadPicture(index.Load(path("xo_orange")));
+    KeepFirstLetter(r.img);
+    out.emplace_back(path("xo_orange"), WritePicture(std::move(r)));
+  }
+  if (art == ButtonArt::kSwitch) {
+    for (const std::string& path : {bar + "hamburger_prompt_new_ui.bmp_ps4", practice + "hamburger_ui.bmp_ps4",
+                                    std::string("ui/game/textures/hamburger_prompt_new_small_ui.bmp_ps4")}) {
+      Picture menu = ReadPicture(index.Load(path));
+      LinesToPlus(menu.img);
+      out.emplace_back(path, WritePicture(std::move(menu)));
+    }
+  }
+  return out;
+}
+
+// The game's screens, fixed for a PC. `song_title`: KeepSongTitle too. `buttons`: ButtonPictures.
+std::vector<std::pair<std::string, Bytes>> ScreenFixes(const ArkIndex& index, bool song_title, ButtonArt buttons) {
   std::vector<std::pair<std::string, Bytes>> out;
   const std::string menu = "ui/main_menu/main_menu.scene_ps4";
   if (index.Has(menu)) {
@@ -1939,6 +2170,17 @@ std::vector<std::pair<std::string, Bytes>> ScreenFixes(const ArkIndex& index) {
     }
     if (added) out.emplace_back(start, std::move(script));
     else Log("start menu: not as this knows it, left without our page");
+  }
+  const std::string title = "ui/game/song_artist_overlay.entity_ps4";
+  if (song_title && index.Has(title)) {
+    Bytes entity = index.Load(title);
+    if (KeepSongTitle(entity)) out.emplace_back(title, std::move(entity));
+    else Log("song title: not as this knows it, it fades out as always");
+  }
+  try {
+    for (auto& file : ButtonPictures(index, buttons)) out.push_back(std::move(file));
+  } catch (const std::exception& e) {
+    Log("buttons: %s: the game's own stay", e.what());
   }
   return out;
 }
@@ -1978,7 +2220,11 @@ void ReadState(const fs::path& folder, Character& c) {
 
 // What the built files hold beyond the characters (ScreenFixes): a new one rebuilds them once.
 constexpr const char* kStampFile = "rb4_mods.txt";
-constexpr const char* kFilesVersion = "screen fixes 3";
+constexpr const char* kFilesVersion = "screen fixes 4";
+std::string FilesStamp(bool song_title, ButtonArt buttons) {
+  return std::string(kFilesVersion) + (song_title ? ", song title" : "") +
+         (buttons == ButtonArt::kColours ? ", buttons without letters" : buttons == ButtonArt::kSteamDeck ? ", Steam Deck buttons" : buttons == ButtonArt::kSwitch ? ", Switch buttons" : "");
+}
 
 Library ScanFolder(const fs::path& folder) {
   Library lib;
@@ -2134,15 +2380,21 @@ bool AssignCostumesIn(const fs::path& game_data, Library& library, std::string* 
   }
 }
 
-bool FilesCurrent(const fs::path& out_folder) {
+ButtonArt BuiltButtons(const fs::path& out_folder) {
+  for (const ButtonArt buttons : {ButtonArt::kColours, ButtonArt::kSteamDeck, ButtonArt::kSwitch})
+    if (FilesCurrent(out_folder, false, buttons) || FilesCurrent(out_folder, true, buttons)) return buttons;
+  return ButtonArt::kGame;
+}
+
+bool FilesCurrent(const fs::path& out_folder, bool song_title, ButtonArt buttons) {
   Bytes stamp;
-  return ReadFile(out_folder / kStampFile, stamp) && std::string(stamp.begin(), stamp.end()) == kFilesVersion;
+  return ReadFile(out_folder / kStampFile, stamp) && std::string(stamp.begin(), stamp.end()) == FilesStamp(song_title, buttons);
 }
 
 std::string BuildFiles(const fs::path& game_data, const fs::path& characters_folder,
                        const std::vector<Character>& characters, const fs::path& out_folder,
                        const std::function<void(size_t, const std::string&)>& progress,
-                       std::vector<std::pair<std::string, std::string>>& errors) {
+                       std::vector<std::pair<std::string, std::string>>& errors, bool song_title, ButtonArt buttons) {
   std::error_code ec;
   const fs::path hdr_out = out_folder / "main_ps4.hdr", ark_out = out_folder / "mods_ps4_0.ark";
   try {
@@ -2184,7 +2436,7 @@ std::string BuildFiles(const fs::path& game_data, const fs::path& characters_fol
       }
     }
     // The game's own screens, fixed for every player (characters or not).
-    for (auto& f : ScreenFixes(index)) { written.insert(f.first); files.push_back(std::move(f)); }
+    for (auto& f : ScreenFixes(index, song_title, buttons)) { written.insert(f.first); files.push_back(std::move(f)); }
     if (files.empty()) {
       fs::remove(hdr_out, ec);
       fs::remove(ark_out, ec);
@@ -2195,7 +2447,7 @@ std::string BuildFiles(const fs::path& game_data, const fs::path& characters_fol
     fs::create_directories(out_folder, ec);
     if (!WriteFileAtomically(ark_out, ark) || !WriteFileAtomically(hdr_out, hdr))
       Fail("cannot write " + Utf8(out_folder) + " (is the game running?)");
-    const std::string stamp = kFilesVersion;
+    const std::string stamp = FilesStamp(song_title, buttons);
     WriteFileAtomically(out_folder / kStampFile, Bytes(stamp.begin(), stamp.end()));
     return {};
   } catch (const std::exception& e) {
@@ -2218,7 +2470,7 @@ void Build::Run(fs::path exe_dir, Library library) {
                                          progress_.index = i;
                                          progress_.current = name;
                                        },
-                                       errors);
+                                       errors, library.song_title, library.buttons);
   std::lock_guard lock(mutex_);
   errors_ = errors;
   progress_.built = size_t(std::count_if(errors.begin(), errors.end(), [](const auto& e) { return e.second.empty(); }));
