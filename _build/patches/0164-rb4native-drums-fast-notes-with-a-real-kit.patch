@@ -1,0 +1,556 @@
+From 890cae7d5fa4a1846a1f7641814b015908a5c375 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Thu, 24 Dec 2026 22:31:26 +0100
+Subject: [PATCH 164/166] rb4native: drums: fast notes with a real kit keep the
+ combo
+
+The game gives a drum note up half way to the next one on the same drum, matches a hit with the nearest note of any drum, and times it when it gets to it. In a fast run a hit a little late then loses the combo. Now a note stays for the game's own 100 ms, a hit is matched with its own drum's notes and judged when it was played on the MIDI kit, and the player's constant delay is measured and taken off (user\drum_timing.txt). A second hit within 30 ms with no note for it is the kit's double trigger. rb4_drum_timing = false leaves all of it out. Guitar is not changed.
+---
+ CMakeLists.txt                     |   1 +
+ src/input/midi_drums.cpp           |  73 +++++-
+ src/input/midi_drums.h             |   8 +
+ src/rb4native/host/drum_timing.cpp | 356 +++++++++++++++++++++++++++++
+ src/rb4native/host/runtime.cpp     |   2 +
+ 5 files changed, 433 insertions(+), 7 deletions(-)
+ create mode 100644 src/rb4native/host/drum_timing.cpp
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 374ea2e..0f3dddf 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -1197,6 +1197,7 @@ set(RB4NATIVE_SOURCES
+     src/rb4native/loader/linker.cpp
+     src/rb4native/loader/linker.h
+     src/rb4native/host/discord_presence.cpp
++    src/rb4native/host/drum_timing.cpp
+     src/rb4native/host/song_sources.cpp
+     src/rb4native/host/start_menu.cpp
+     src/rb4native/host/errors.h
+diff --git a/src/input/midi_drums.cpp b/src/input/midi_drums.cpp
+index 0a2d3a1..89dc10b 100644
+--- a/src/input/midi_drums.cpp
++++ b/src/input/midi_drums.cpp
+@@ -153,7 +153,8 @@ void SetMenuCheck(bool (*in_menus)()) {
+ 
+ // The game only registers a hit when it reads the lane pressed after reading it released, so every
+ // hit is held for at least one read and the pulse width, then released for at least one read.
+-// Hits arriving in the meantime wait their turn instead of being merged or lost when reads stall.
++// Hits arriving in the meantime wait their turn instead of being merged or lost when reads stall;
++// a hit that others wait for is released after its one read, for a fast roll not to fall behind.
+ struct LaneState {
+     static constexpr size_t MaxQueuedHits = 8;
+     // Hits not read by then (a loading screen) are dropped rather than played late.
+@@ -181,14 +182,19 @@ struct LaneState {
+         }
+     }
+ 
+-    // Returns the velocity to report for this read, zero when released.
+-    u8 Read(Clock::time_point now, std::chrono::milliseconds pulse_width) {
+-        if (velocity != 0 && now >= release_time) {
++    // Returns the velocity to report for this read, zero when released. `pressed` gets when the hit
++    // was played, if this is its first read.
++    u8 Read(Clock::time_point now, std::chrono::milliseconds pulse_width,
++            std::optional<Clock::time_point>* pressed = nullptr) {
++        DropOld(now);
++        if (velocity != 0 && (now >= release_time || !queued_hits.empty())) {
+             velocity = 0;
+         }
+-        DropOld(now);
+         if (velocity == 0 && release_reported && !queued_hits.empty()) {
+             velocity = queued_hits.front().velocity;
++            if (pressed) {
++                *pressed = queued_hits.front().time;
++            }
+             queued_hits.pop_front();
+             release_time = now + pulse_width;
+             release_reported = false;
+@@ -217,6 +223,48 @@ static std::array<Lane, 128> note_map;
+ static std::chrono::milliseconds pulse_width;
+ static u8 min_velocity;
+ 
++// The hits the game has read and not judged yet, for TakeHitAge.
++struct ReadHit {
++    int slot; // the game's: kick, red, yellow, blue, green
++    Clock::time_point played;
++    Clock::time_point read;
++};
++constexpr std::array<int, NumLanes> LaneSlots = {1, 3, 2, 4, 2, 3, 4, 0};
++static std::mutex read_hits_mutex;
++static std::deque<ReadHit> read_hits;
++static std::atomic<u32> soft_hits{0};
++
++static void AddReadHit(size_t lane, Clock::time_point played, Clock::time_point now) {
++    std::scoped_lock lock{read_hits_mutex};
++    if (read_hits.size() >= 32) {
++        read_hits.pop_front();
++    }
++    read_hits.push_back({LaneSlots[lane], played, now});
++}
++
++float TakeHitAge(int slot) {
++    const auto now = Clock::now();
++    std::scoped_lock lock{read_hits_mutex};
++    // What nothing judged (a pause, a menu) is not a later hit's.
++    while (!read_hits.empty() && now - read_hits.front().read > std::chrono::milliseconds{100}) {
++        read_hits.pop_front();
++    }
++    auto it = std::ranges::find(read_hits, slot, &ReadHit::slot);
++    if (it == read_hits.end()) {
++        it = read_hits.begin(); // lefty flip: the game's lane is another
++    }
++    if (it == read_hits.end()) {
++        return -1.0f;
++    }
++    const float age = std::chrono::duration<float, std::milli>(now - it->played).count();
++    read_hits.erase(it);
++    return std::min(age, 150.0f);
++}
++
++u32 SoftHits() {
++    return soft_hits.load(std::memory_order_relaxed);
++}
++
+ static std::mutex kits_mutex;
+ static std::unordered_map<std::string, std::unique_ptr<Kit>> kits;
+ 
+@@ -251,6 +299,9 @@ static void OnMessage(double, std::vector<unsigned char>* message, void* user_da
+                  : plays ? std::string_view{LaneNames[static_cast<size_t>(lane)]}
+                          : "softer than the lightest hit");
+     }
++    if (!hard_enough && lane != Lane::None) {
++        soft_hits.fetch_add(1, std::memory_order_relaxed);
++    }
+     if (!hard_enough || (!plays && !navigates)) {
+         return;
+     }
+@@ -363,11 +414,19 @@ void Apply(const std::string& device, Libraries::Pad::OrbisPadData& data) {
+     const auto now = Clock::now();
+     InstrumentReport::DrumState state;
+     std::scoped_lock lock{kit->lanes_mutex};
++    const auto read_lane = [&](size_t lane) {
++        std::optional<Clock::time_point> pressed;
++        const u8 velocity = kit->lanes[lane].Read(now, pulse_width, &pressed);
++        if (pressed) {
++            AddReadHit(lane, *pressed, now);
++        }
++        return velocity;
++    };
+     for (size_t lane = 0; lane < state.velocities.size(); lane++) {
+-        const u8 velocity = kit->lanes[lane].Read(now, pulse_width);
++        const u8 velocity = read_lane(lane);
+         state.velocities[lane] = static_cast<u8>((velocity << 1) | (velocity >> 6));
+     }
+-    state.kick1 = kit->lanes[static_cast<size_t>(Lane::Kick)].Read(now, pulse_width) != 0;
++    state.kick1 = read_lane(static_cast<size_t>(Lane::Kick)) != 0;
+     InstrumentReport::EncodeDrums(state, data);
+     // A button without a hit's velocity: what a kit's own buttons report, the menus take nothing else.
+     for (size_t i = 0; i < MenuButtons.size(); i++) {
+diff --git a/src/input/midi_drums.h b/src/input/midi_drums.h
+index be6b9d9..34b1d35 100644
+--- a/src/input/midi_drums.h
++++ b/src/input/midi_drums.h
+@@ -5,6 +5,8 @@
+ 
+ #include <string>
+ 
++#include "common/types.h"
++
+ namespace Libraries::Pad {
+ struct OrbisPadData;
+ }
+@@ -23,4 +25,10 @@ void Apply(const std::string& device, Libraries::Pad::OrbisPadData& data);
+ void SetMenuNotes(const std::string& notes);
+ void SetMenuCheck(bool (*in_menus)());
+ 
++// How long ago (ms) the drum hit that the game judges now was played; negative if it is not a MIDI
++// kit's. `slot` is the game's lane: kick, red, yellow, blue, green. Each hit is given once.
++float TakeHitAge(int slot);
++// The hits left out for being softer than the lightest hit set.
++u32 SoftHits();
++
+ } // namespace Input::MidiDrums
+diff --git a/src/rb4native/host/drum_timing.cpp b/src/rb4native/host/drum_timing.cpp
+new file mode 100644
+index 0000000..41c0534
+--- /dev/null
++++ b/src/rb4native/host/drum_timing.cpp
+@@ -0,0 +1,356 @@
++// Fast drum notes. The game gives a drum hit the note nearest to it, on any drum, with the time at
++// which it gets to the hit, not the one at which it was played: up to 15 ms later, as it reads the
++// pads every 11 ms. A hit that is late by more than half the time between two notes is then the next
++// note's, or is on the wrong drum, and the combo is lost: 100 ms are allowed for a slow note, but 25
++// to 40 in a fast roll, less with other drums in between. Here:
++//  - a MIDI kit's hit is judged at the time it was played (Input::MidiDrums::TakeHitAge);
++//  - a hit is a note of its own drum when there is one within the game's 100 ms: the one before while
++//    it is not played yet and the next one is not clearly nearer (three times);
++//  - the player's own delay (sound, screen and kit, 40 to 50 ms for some) is measured on the notes with
++//    no other near them, and taken off every hit: with it, the first note of a roll was easily missed;
++//  - a note is given up when no hit can be for it any more. The game gave it up half way to the next
++//    of its drum: 40 ms after a note of a fast roll, and the combo was lost before the hit came;
++//  - a second hit of the same drum within 30 ms is the kit's double trigger, not a hit, unless there
++//    is a note for it.
++// rb4_drum_timing = false in rb4_options.toml leaves the game as it is.
++
++#include <algorithm>
++#include <chrono>
++#include <cmath>
++#include <cstddef>
++#include <cstring>
++#include <filesystem>
++#include <fstream>
++#include <initializer_list>
++
++#include "input/midi_drums.h"
++#include "rb4/hooks.h"
++#include "rb4native/host/log.h"
++#include "rb4native/host/options.h"
++#include "rb4native/host/sysv.h"
++
++namespace rb4 {
++
++u8* GameNearMemory(size_t size, uintptr_t near_address); // song_sources.cpp
++
++namespace {
++
++u64 g_base = 0;
++
++template <class T>
++T At(u64 address) {
++    return reinterpret_cast<T>(g_base + address);
++}
++
++struct Gem {
++    float ms;
++    s32 tick;
++    u16 length_ms;
++    u16 length_ticks;
++    u32 unknown;
++    u32 slots; // a bit for each lane
++    u16 flags; // 1: hit, or missed for good
++};
++struct GemNode {
++    u8 unknown[0x18];
++    Gem* gem;
++};
++static_assert(offsetof(Gem, slots) == 0x10 && offsetof(Gem, flags) == 0x14);
++static_assert(offsetof(GemNode, gem) == 0x18);
++
++struct Watcher;
++struct Sink {
++    struct Table {
++        void* unknown[2];
++        SYSV float (*song_ms)(Sink*);
++    }* table;
++};
++
++// The game's TrackWatcherImpl for drums (vtable 0x19A76A8).
++struct Watcher {
++    u8 unknown0[0x28];
++    void* gems; // the track's list
++    Sink* sink;
++    float slop; // 0x38: how early or late a hit may be, in ms
++    u8 unknown3c[0x34];
++    float offset; // 0x70: added to the song's time for a hit
++};
++static_assert(offsetof(Watcher, gems) == 0x28 && offsetof(Watcher, sink) == 0x30);
++static_assert(offsetof(Watcher, slop) == 0x38 && offsetof(Watcher, offset) == 0x70);
++
++SYSV void (*g_give_up)(Watcher*, float ms) = nullptr;
++SYSV void (*g_missed)(Watcher*, float ms, GemNode*) = nullptr;
++SYSV GemNode* (*g_next_of_drum)(Watcher*, GemNode*, bool) = nullptr;
++SYSV bool (*g_swing)(Watcher*, s32 slot, s32, s32 again, s32 flags) = nullptr;
++SYSV GemNode* (*g_nearest)(Watcher*) = nullptr;
++SYSV GemNode* (*g_of_group)(Watcher*, GemNode* first, GemNode* last, s32 slot) = nullptr;
++
++// How late the player's hits are, in ms. Kept in user\drum_timing.txt for the next start.
++float g_delay = 0;
++float g_saved_delay = 0;
++
++std::filesystem::path DelayFile() {
++    return UserFolder() / "drum_timing.txt";
++}
++
++void ReadDelay() {
++    float ms = 0;
++    if (std::ifstream(DelayFile()) >> ms && ms >= -60 && ms <= 90) g_delay = g_saved_delay = ms;
++}
++
++void SaveDelay() {
++    if (std::fabs(g_delay - g_saved_delay) < 3) return;
++    std::ofstream(DelayFile(), std::ios::trunc) << std::lround(g_delay) << "\n";
++    g_saved_delay = g_delay;
++}
++
++// The hit being judged (the game's main thread).
++struct Judged {
++    Watcher* watcher = nullptr;
++    s32 slot = 0;
++    float ms = 0;
++    GemNode* mine = nullptr; // the note chosen here; null leaves it to the game
++    GemNode* node = nullptr; // the note it was judged against
++    bool was_open = false;
++    bool passed_over = false; // a note before it was left unplayed for it
++};
++Judged g_judged;
++
++// The note of this drum that a hit at `ms` is for, or null.
++GemNode* Choose(Watcher* watcher, s32 slot, float ms) {
++    const auto previous = At<SYSV GemNode* (*)(void*, GemNode*)>(0x121A1B0);
++    const auto next = At<SYSV GemNode* (*)(void*, GemNode*)>(0x121A160);
++    const auto open = [&](GemNode* node) {
++        return (node->gem->slots >> slot & 1) &&
++               At<SYSV bool (*)(Watcher*, GemNode*)>(0x12338F0)(watcher, node) && // not hit yet
++               At<SYSV bool (*)(Watcher*, GemNode*)>(0x1230E20)(watcher, node);
++    };
++    GemNode* const near_by = At<SYSV GemNode* (*)(void*, float)>(0x121A9B0)(watcher->gems, ms);
++    if (!near_by || !near_by->gem) return nullptr;
++    GemNode* before = nullptr;
++    GemNode* after = nullptr;
++    for (GemNode* it = near_by; it && it->gem; it = previous(watcher->gems, it)) {
++        if (ms - it->gem->ms > watcher->slop) break;
++        if (it->gem->ms <= ms && open(it)) {
++            before = it;
++            break;
++        }
++    }
++    for (GemNode* it = near_by; it && it->gem; it = next(watcher->gems, it)) {
++        if (it->gem->ms - ms > watcher->slop) break;
++        if (it->gem->ms > ms && open(it)) {
++            after = it;
++            break;
++        }
++    }
++    if (before && after) {
++        g_judged.passed_over = ms - before->gem->ms > 3 * (after->gem->ms - ms);
++        return g_judged.passed_over ? after : before;
++    }
++    return before ? before : after;
++}
++
++// No other note of this drum near enough for the hit to be for that one.
++bool Alone(Watcher* watcher, GemNode* node, s32 slot) {
++    for (const u64 step : {0x121A1B0, 0x121A160}) { // the one before, the one after
++        const auto next = At<SYSV GemNode* (*)(void*, GemNode*)>(step);
++        for (GemNode* it = next(watcher->gems, node); it && it->gem; it = next(watcher->gems, it)) {
++            if (std::fabs(it->gem->ms - node->gem->ms) > 220) break;
++            if (it->gem->slots >> slot & 1) return false;
++        }
++    }
++    return true;
++}
++
++SYSV GemNode* Nearest(Watcher* watcher) {
++    return g_judged.watcher == watcher && g_judged.mine ? g_judged.mine : g_nearest(watcher);
++}
++
++// Of the notes played together (within 20 ms) the drum's own.
++SYSV GemNode* OfGroup(Watcher* watcher, GemNode* first, GemNode* last, s32 slot) {
++    const bool judging = g_judged.watcher == watcher;
++    GemNode* node = judging && g_judged.mine ? g_judged.mine : g_of_group(watcher, first, last, slot);
++    if (judging) {
++        g_judged.node = node;
++        g_judged.was_open = node && node->gem && !(node->gem->flags & 1);
++    }
++    return node;
++}
++
++// What happened to the hits, for a player's log.
++struct Tally {
++    int hits = 0, missed = 0, again = 0, timed = 0, passed_over = 0, given_up = 0;
++    float late = 0, late_squares = 0, age = 0, oldest = 0, fastest = 1e9f;
++} g_tally;
++int g_logged_misses = 0;
++int g_logged_passes = 0;
++int g_logged_given_up = 0;
++u32 g_soft = 0;
++float g_last[32]{};
++
++const char* DrumName(s32 slot) {
++    static constexpr const char* kNames[] = {"kick", "red", "yellow", "blue", "green"};
++    return slot >= 0 && slot < 5 ? kNames[slot] : "other";
++}
++
++void LogTally() {
++    const Tally& t = g_tally;
++    const float n = float(std::max(t.hits, 1)), mean = t.late / n;
++    const u32 soft = Input::MidiDrums::SoftHits();
++    Log("drums: %d hits, %d notes missed, %d on no note, %d double triggers left out, %d notes passed over; "
++        "%.0f ms late on average (+-%.0f) after %.0f ms of delay taken off, "
++        "fastest repeat %.0f ms; read %.0f ms after played (at most %.0f); %u too soft",
++        t.hits, t.given_up, t.missed, t.again, t.passed_over, mean,
++        std::sqrt(std::max(t.late_squares / n - mean * mean, 0.0f)), g_delay,
++        t.fastest > 1e8f ? 0.0f : t.fastest, t.timed ? t.age / float(t.timed) : 0.0f, t.oldest,
++        soft - g_soft);
++    g_soft = soft;
++    g_tally = {};
++    SaveDelay();
++}
++
++// The game reads the pads up to 15 ms after a hit is played (TakeHitAge).
++constexpr float kReading = 16;
++Watcher* g_giving_up = nullptr;
++
++// For a note's end: half way to this one, if there is one.
++SYSV GemNode* NextOfDrum(Watcher* watcher, GemNode* node, bool after_chord) {
++    if (g_giving_up == watcher && !after_chord) return nullptr;
++    return g_next_of_drum(watcher, node, after_chord);
++}
++
++// Gives up the notes that are past, each frame.
++SYSV void GiveUp(Watcher* watcher, float ms) {
++    if (*reinterpret_cast<u64*>(watcher) != g_base + 0x19A76A8) return g_give_up(watcher, ms); // a guitar's
++    const float offset = watcher->offset;
++    watcher->offset = offset - g_delay - kReading; // as late as a hit for it is taken
++    g_giving_up = watcher;
++    g_give_up(watcher, ms);
++    g_giving_up = nullptr;
++    watcher->offset = offset;
++}
++
++// A note the player missed (not one under a drum fill, which the game lets go).
++SYSV void Missed(Watcher* watcher, float ms, GemNode* node) {
++    if (*reinterpret_cast<u64*>(watcher) == g_base + 0x19A76A8 && node && node->gem) {
++        ++g_tally.given_up;
++        if (++g_logged_given_up <= 500) {
++            s32 slot = 0;
++            while (slot < 31 && !(node->gem->slots >> slot & 1)) ++slot;
++            Log("drums: the %s note at %.0f ms was missed (its last hit: %.0f)", DrumName(slot),
++                node->gem->ms, g_last[slot]);
++        }
++    }
++    g_missed(watcher, ms, node);
++}
++
++SYSV bool Swing(Watcher* watcher, s32 slot, s32 a, s32 again, s32 flags) {
++    const float age = Input::MidiDrums::TakeHitAge(slot);
++    if (slot < 0 || slot >= 32) return g_swing(watcher, slot, a, again, flags);
++    const float offset = watcher->offset;
++    watcher->offset = offset - std::max(age, 0.0f) - g_delay;
++    const float ms = watcher->sink->table->song_ms(watcher->sink) + watcher->offset;
++    static bool first = true;
++    if (first) {
++        first = false;
++        Log("drums: the first hit judged (%s, played %.0f ms before)", DrumName(slot), age);
++    }
++
++    Tally& t = g_tally;
++    g_judged = {watcher, slot, ms};
++    g_judged.mine = Choose(watcher, slot, ms);
++    const float gap = ms - g_last[slot];
++    const float early = g_judged.mine ? g_judged.mine->gem->ms - ms : 1e9f; // late: a note waits for it
++    if (gap >= 0 && gap < 30 && early > 30) {
++        ++t.again;
++        watcher->offset = offset;
++        g_judged = {};
++        return false;
++    }
++    g_last[slot] = ms;
++
++    const bool result = g_swing(watcher, slot, a, again, flags);
++    watcher->offset = offset;
++    const Gem* gem = g_judged.node ? g_judged.node->gem : nullptr;
++    const bool hit = gem && g_judged.was_open && (gem->flags & 1);
++    const float late = gem ? ms - gem->ms : 0;
++    const bool passed_over = g_judged.passed_over;
++    if (hit && Alone(watcher, g_judged.node, slot)) {
++        g_delay = std::clamp(g_delay + std::clamp(late, -40.0f, 40.0f) * 0.04f, -60.0f, 90.0f);
++    }
++    g_judged = {};
++
++    if (age >= 0) {
++        ++t.timed;
++        t.age += age;
++        t.oldest = std::max(t.oldest, age);
++    }
++    if (hit) {
++        ++t.hits;
++        t.late += late;
++        t.late_squares += late * late;
++        if (gap > 0) t.fastest = std::min(t.fastest, gap);
++        if (passed_over) {
++            ++t.passed_over;
++            if (++g_logged_passes <= 300) {
++                Log("drums: %s at %.0f ms is the next note's (%.0f ms early), the one before is missed; "
++                    "%.0f ms after its last",
++                    DrumName(slot), ms, -late, gap);
++            }
++        }
++    } else {
++        ++t.missed;
++        if (gem && std::fabs(late) < 1000 && g_logged_misses < 1000) {
++            ++g_logged_misses;
++            Log("drums: %s at %.0f ms is no hit: %.0f ms after its last; the note (lanes %#x, flags %#x) "
++                "is %.0f ms %s; played %.0f ms before, flags %#x%s",
++                DrumName(slot), ms, gap, gem->slots, unsigned(gem->flags), std::fabs(late),
++                late < 0 ? "later" : "earlier", age, unsigned(flags),
++                again ? ", not counted" : "");
++        }
++    }
++    if (t.hits + t.missed >= 100) LogTally();
++    return result;
++}
++
++} // namespace
++
++// Called while the game's code is mapped and still writable (runtime.cpp, PrepareImage).
++void InstallDrumTiming(u64 base) {
++    if (Option("rb4_drum_timing") == "false") {
++        Log("drums: the game's own timing (rb4_drum_timing)");
++        return;
++    }
++    g_base = base;
++    // Update 2.21's functions, or nothing is changed.
++    constexpr u8 kPush[] = {0x55, 0x48, 0x89, 0xE5, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x53};
++    constexpr u8 kPrevious[] = {0x48, 0x8B, 0x46, 0x10, 0x48, 0x8B, 0x08, 0x31, 0xC0};
++    constexpr u8 kNext[] = {0x48, 0x8B, 0x46, 0x08, 0x48, 0x8B, 0x08, 0x31, 0xC0};
++    constexpr u8 kReal[] = {0x48, 0x8B, 0x46, 0x18, 0x48, 0x8B, 0x77, 0x20};
++    constexpr u8 kOpen[] = {0x55, 0x48, 0x89, 0xE5, 0x41, 0x56, 0x53, 0x31, 0xD2};
++    const auto is = [](u64 address, const auto& code) {
++        return std::memcmp(At<u8*>(address), code, sizeof(code)) == 0;
++    };
++    if (!is(0x1233160, kPush) || !is(0x1233630, kPush) || !is(0x1232FB0, kPush) ||
++        !is(0x121A9B0, kPush) || !is(0x121A1B0, kPrevious) || !is(0x121A160, kNext) ||
++        !is(0x1230E20, kReal) || !is(0x12338F0, kOpen) || !is(0x122F600, kPush) ||
++        !is(0x1233940, kPush) || !is(0x1232580, kPush)) {
++        Log("drums: the game's hits are not where update 2.21 has them: its own timing");
++        return;
++    }
++    const auto hook = [](u64 address, auto* function, auto** original) {
++        const auto result = Rb4::Hooks::Install(At<u8*>(address), reinterpret_cast<void*>(function),
++                                                reinterpret_cast<void**>(original), GameNearMemory);
++        if (!result.ok) Log("drums: the game's own timing: %s", result.error.c_str());
++        return result.ok;
++    };
++    ReadDelay();
++    // The first ones do nothing without the last two.
++    if (hook(0x1232580, &Missed, &g_missed) && hook(0x1233940, &NextOfDrum, &g_next_of_drum) &&
++        hook(0x1233630, &Nearest, &g_nearest) && hook(0x1232FB0, &OfGroup, &g_of_group) &&
++        hook(0x1233160, &Swing, &g_swing) && hook(0x122F600, &GiveUp, &g_give_up)) {
++        Log("drums: hits judged when played, each with its own drum's notes, %.0f ms of delay taken off", g_delay);
++    }
++}
++
++} // namespace rb4
+diff --git a/src/rb4native/host/runtime.cpp b/src/rb4native/host/runtime.cpp
+index b049870..d134264 100644
+--- a/src/rb4native/host/runtime.cpp
++++ b/src/rb4native/host/runtime.cpp
+@@ -78,6 +78,7 @@ std::vector<LoadedModule>& Modules() {
+ void PatchSongSources();  // song_sources.cpp
+ void PatchStartMenu();    // start_menu.cpp
+ void PatchLyrics();       // lyrics.cpp
++void InstallDrumTiming(u64 base);  // drum_timing.cpp
+ u8* GameNearMemory(size_t size, uintptr_t near_address);  // song_sources.cpp: executable, a rel32 from the game
+ 
+ const LoadedModule* ModuleAt(u64 address) {
+@@ -624,6 +625,7 @@ void PrepareImage(const fs::path& game_folder) {
+     PatchTrackSpeed();
+     PatchStartMenu();
+     PatchLyrics();
++    InstallDrumTiming(g_image.base);
+     g_prepared = true;
+ }
+ 
+-- 
+2.43.0
+
