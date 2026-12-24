@@ -288,6 +288,27 @@ int UsualPad(int note) {
   return -1;
 }
 
+int NoPad() { return int(Pads().size()) - 1; }  // "Plays nothing"
+
+// Whether a pad still has a note only because the usual kits send it.
+bool HasUsualNotes(const std::map<int, int>& notes) {
+  for (const Pad& pad : Pads()) {
+    for (int note : pad.notes) {
+      if (!notes.count(note)) return true;
+    }
+  }
+  return false;
+}
+
+// Takes every note from a pad: a usual one plays nothing then, instead of coming back.
+void TakeNotes(std::map<int, int>& notes, int pad) {
+  for (int note : Pads()[size_t(pad)].notes) notes.try_emplace(note, pad);
+  std::erase_if(notes, [pad](const auto& entry) { return entry.second == pad && UsualPad(entry.first) < 0; });
+  for (auto& [note, its_pad] : notes) {
+    if (its_pad == pad) its_pad = NoPad();
+  }
+}
+
 int PadOf(const std::map<int, int>& notes, int note) {
   const auto given = notes.find(note);
   return given != notes.end() ? given->second : UsualPad(note);
@@ -406,11 +427,7 @@ void App::MidiControlRows(std::vector<ControlRow>& rows) {
     StopListening();
     Changed();
   } else if (midi_listen_ >= 0 && hit.count != midi_listen_seen_) {
-    if (UsualPad(hit.note) == midi_listen_) {
-      notes.erase(hit.note);
-    } else {
-      notes[hit.note] = midi_listen_;
-    }
+    notes[hit.note] = midi_listen_;
     o.midi_notes = NotesText(notes);
     StopListening();
     Changed();
@@ -566,6 +583,35 @@ void App::MidiControlRows(std::vector<ControlRow>& rows) {
     rows.push_back(std::move(row));
   }
 
+  {
+    ControlRow row;
+    row.kind = ControlRow::Kind::kChoice;
+    row.id = "midi_usual_notes";
+    row.section = t_.section_song;
+    row.group = "Pads and cymbals";
+    row.group_note = "already set for most kits";
+    row.label = "Preset notes";
+    row.desc = "The notes most kits send are given to the pads already. None takes them all away, so that only the notes you "
+               "assign below play; those you have assigned stay. To empty a single pad, clear it.";
+    row.values = {"Most kits", "None"};
+    row.index = HasUsualNotes(notes) ? 0 : 1;
+    row.default_index = 0;
+    row.apply = [this](int index) {
+      std::map<int, int> kept = NotesOf(settings_.o.midi_notes);
+      if (index == 0) {
+        std::erase_if(kept, [](const auto& entry) { return entry.second == NoPad() && UsualPad(entry.first) >= 0; });
+      } else {
+        for (const Pad& pad : Pads()) {
+          for (int note : pad.notes) kept.try_emplace(note, NoPad());
+        }
+      }
+      settings_.o.midi_notes = NotesText(kept);
+      StopListening();
+      Changed();
+    };
+    rows.push_back(std::move(row));
+  }
+
   const auto& pads = Pads();
   for (int p = 0; p < int(pads.size()); ++p) {
     // The notes it has: those given to it first, then the usual ones not given to another.
@@ -573,20 +619,16 @@ void App::MidiControlRows(std::vector<ControlRow>& rows) {
     for (const auto& [note, pad] : notes) {
       if (pad == p) own.push_back(note);
     }
-    const bool given = !own.empty();
     for (int note : pads[size_t(p)].notes) {
       if (!notes.count(note)) own.push_back(note);
     }
     ControlRow row;
     row.kind = ControlRow::Kind::kBind;
     row.id = std::string("midi_") + pads[size_t(p)].piece;
-    if (p == 0) {
-      row.section = t_.section_song;
-      row.group = "Pads and cymbals";
-      row.group_note = "already set for most kits";
-    }
     row.label = pads[size_t(p)].label;
-    row.desc = std::string(pads[size_t(p)].desc) + " To change what plays it, assign it and hit that pad on the kit.";
+    row.desc = std::string(pads[size_t(p)].desc) +
+               (p == NoPad() ? " Clear gives the usual notes back to their pads."
+                             : " Assign it and hit a pad on the kit to add that pad's note. Clear takes all its notes away.");
     row.dot = pads[size_t(p)].dot;
     row.slot_name = "Notes";
     ControlSlot slot;
@@ -603,15 +645,16 @@ void App::MidiControlRows(std::vector<ControlRow>& rows) {
       midi_listen_seen_ = midi_kit::LastHit().count;
       listen_started_ = std::chrono::steady_clock::now();
     };
-    // Back to the usual notes; nothing to do while it has only those.
-    if (given) {
-      row.clear = [this, p](int) {
-        std::map<int, int> kept = NotesOf(settings_.o.midi_notes);
+    row.clear = [this, p](int) {
+      std::map<int, int> kept = NotesOf(settings_.o.midi_notes);
+      if (p == NoPad()) {
         std::erase_if(kept, [p](const auto& entry) { return entry.second == p; });
-        settings_.o.midi_notes = NotesText(kept);
-        Changed();
-      };
-    }
+      } else {
+        TakeNotes(kept, p);
+      }
+      settings_.o.midi_notes = NotesText(kept);
+      Changed();
+    };
     rows.push_back(std::move(row));
   }
 
