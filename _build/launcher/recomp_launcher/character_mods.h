@@ -104,9 +104,10 @@ Library ScanFolder(const std::filesystem::path& characters_folder);
 AddResult AddFrom(const std::filesystem::path& characters_folder, Library& library, const std::filesystem::path& source);
 bool AssignCostumesIn(const std::filesystem::path& game_data, Library& library, std::string* error);
 
-// Whether mods\ holds files built with this launcher's fixes and this setting (else they are built once).
+// Whether mods\ holds files built with this launcher's fixes, this setting and the player's logo.png and logo_title.png as
+// they are now (else they are built once).
 bool FilesCurrent(const std::filesystem::path& out_folder, bool song_title, ButtonArt buttons);
-// The buttons that the files there were built with.
+// The buttons that the files there were built with, whatever their logo.
 ButtonArt BuiltButtons(const std::filesystem::path& out_folder);
 
 // The whole build, on the calling thread (Build's work; the test tool's). `progress` told each character's name.

@@ -641,6 +641,13 @@ class App {
   std::vector<uint8_t> game_icon_png_;  // for the profiles' store
   bool game_icon_asked_ = false;
 
+  // The player's own logo, logo.png beside the launcher, in place of the game's name on Play and in the first run's
+  // bar: drawn whole in `area`, at its left and bottom. Where it is; an empty rectangle without one.
+  ImRect PlayerLogo(const ImRect& area);
+  ImTextureID player_logo_ = ImTextureID_Invalid;
+  int player_logo_width_ = 0, player_logo_height_ = 0;  // the texture's: made again for another size
+  float player_logo_aspect_ = -1.0f;                    // the file's; -1: not looked for yet, 0: none
+
   // Updates (updater.h): checked on a thread when the launcher opens (if allowed) and on request.
   void CheckForUpdatesNow();
   void PollUpdates();

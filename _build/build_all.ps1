@@ -248,6 +248,8 @@ foreach ($old in @('RB4Game.dll', 'RB4Recomp.exe')) {
 }
 Copy-Item -LiteralPath $launcher -Destination $Out -Force
 Copy-Item -LiteralPath $gxnova -Destination $Out -Force
+# The logo that the launcher shows and puts in the game, and the title screen's own (character_mods.cpp).
+foreach ($logo in 'logo.png', 'logo_title.png') { Copy-Item -LiteralPath (Join-Path $LauncherDir "res\$logo") -Destination $Out -Force }
 Copy-Item -LiteralPath (Join-Path $Src 'LICENSE') -Destination (Join-Path $Out 'LICENSE.txt') -Force
 CopyFiles (Join-Path $Src 'LICENSES') '*' (Join-Path $Out 'licenses')
 Copy-Item -LiteralPath (Join-Path $LauncherDir 'recomp_launcher\LICENSE') -Destination (Join-Path $Out 'licenses\RecompLauncher-MIT.txt') -Force

@@ -118,7 +118,8 @@ void App::HomePage(ImVec2 size) {
   Background(size, 0.0f);
   PrepareBlurredBackdrop(window);  // what the next screen is over
 
-  // The name, from the top: the series in the accent, the title on two lines at most.
+  // The name, from the top: the series in the accent, the title on two lines at most. The player's logo in its place,
+  // ending where the name does (one line), so that nothing under it moves.
   float y = window.Min.y + Px(232.0f);
   {
     constexpr Type kKicker{Font::kUiBold, 22, 0.42f};
@@ -130,7 +131,10 @@ void App::HomePage(ImVec2 size) {
                                      Px(title.size * 0.98f * 2.5f)) {
       title.size -= 6.0f;
     }
-    y += DrawParagraph(title, ImVec2(left, y), width, 0.98f, col::kText, game::kArtTitle) + Px(30.0f);
+    const float title_height = DrawParagraph(title, ImVec2(0, 0), width, 0.98f, 0, game::kArtTitle, false);
+    const ImRect logo(ImVec2(left, window.Min.y + Px(136.0f)), ImVec2(left + Px(800.0f), y + title_height));
+    if (PlayerLogo(logo).GetWidth() <= 0.0f) DrawParagraph(title, ImVec2(left, y), width, 0.98f, col::kText, game::kArtTitle);
+    y += title_height + Px(30.0f);
   }
 
   // The versions: the game's, and what draws it.

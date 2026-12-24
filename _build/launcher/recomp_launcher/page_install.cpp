@@ -135,9 +135,11 @@ void App::PollInstall() {
 
 void App::InstallBar(const ImRect& window) {
   const float cy = window.Min.y + Px(76.0f);
-  // The game's name as the launcher's.
+  // The game's name as the launcher's, or the player's logo.
   const float left = window.Min.x + Px(72.0f);
-  {
+  const ImRect logo = PlayerLogo(ImRect(ImVec2(left, cy - Px(32.0f)), ImVec2(left + Px(240.0f), cy + Px(32.0f))));
+  const bool has_logo = logo.GetWidth() > 0.0f;
+  if (!has_logo) {
     const ImVec2 mark(left + Px(24.0f), cy);
     ImGui::GetWindowDrawList()->AddCircleFilled(mark, Px(24.0f), col::kAccent, 48);
     DrawIcon(Icon::kFire, ImVec2(mark.x - Px(12.0f), cy - Px(12.0f)), 24.0f, col::kOnAccent, 2.0f);
@@ -164,7 +166,7 @@ void App::InstallBar(const ImRect& window) {
     width += Px(40.0f + 12.0f) + MeasureText(i == current ? kOn : kOff, names[i]).x;
     if (i < 3) width += Px(16.0f + 48.0f + 16.0f);
   }
-  const float name_right = left + Px(60.0f) + MeasureText(Type{Font::kTitle, 15}, game::kArtTitle).x;
+  const float name_right = has_logo ? logo.Max.x : left + Px(60.0f) + MeasureText(Type{Font::kTitle, 15}, game::kArtTitle).x;
   float x = std::max(name_right + Px(40.0f), (name_right + support_left - width) * 0.5f);
   ImDrawList* draw = ImGui::GetWindowDrawList();
   for (int i = 0; i < 4; ++i) {

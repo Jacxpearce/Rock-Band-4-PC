@@ -513,6 +513,8 @@ void App::ReleaseTextures() {
   ui::SetGlyphPictures(nullptr);
   ui::gfx::DestroyTexture(game_icon_);
   game_icon_ = ImTextureID_Invalid;
+  ui::gfx::DestroyTexture(player_logo_);
+  player_logo_ = ImTextureID_Invalid;
   module_->ReleaseTextures();
   for (ProfileGame& game : profile_games_) {
     ui::gfx::DestroyTexture(game.picture);
@@ -541,6 +543,46 @@ void App::GameLogo(const ImRect& rect, float mark_size) {
   FillRect(rect, col::kAccent, rounding);
   DrawIcon(Icon::kBrand, ImVec2(rect.GetCenter().x - Px(mark_size) * 0.5f, rect.GetCenter().y - Px(mark_size) * 0.5f),
            mark_size, col::kOnAccent, 2.0f);
+}
+
+ImRect App::PlayerLogo(const ImRect& area) {
+  const std::filesystem::path path = exe_dir_ / "logo.png";
+  if (player_logo_aspect_ < 0.0f) {
+    player_logo_aspect_ = 0.0f;
+    std::error_code ec;
+    if (std::filesystem::is_regular_file(path, ec)) {
+      int width = 0, height = 0;
+      if (LoadStretchedPicture(path, 1, 1, &width, &height) && width > 0 && height > 0) {
+        player_logo_aspect_ = float(width) / float(height);
+        Log("logo: logo.png, %d x %d", width, height);
+      } else {
+        Log("logo: logo.png cannot be read: the game's name stays");
+      }
+    }
+  }
+  const ImRect none(area.Min, area.Min);
+  if (player_logo_aspect_ <= 0.0f) return none;
+  // Scaled once to the pixels it covers, so that a large file stays sharp.
+  const float fitted = std::min(area.GetWidth(), area.GetHeight() * player_logo_aspect_);
+  const int width = std::max(1, int(fitted + 0.5f));
+  const int height = std::max(1, int(fitted / player_logo_aspect_ + 0.5f));
+  if (player_logo_ == ImTextureID_Invalid || width != player_logo_width_ || height != player_logo_height_) {
+    ui::gfx::DestroyTexture(player_logo_);
+    player_logo_ = ImTextureID_Invalid;
+    if (std::optional<Rgba> picture = LoadStretchedPicture(path, width, height, nullptr, nullptr)) {
+      player_logo_ = ui::gfx::CreateTexture(picture->pixels.data(), width, height);
+    }
+    if (player_logo_ == ImTextureID_Invalid) {
+      player_logo_aspect_ = 0.0f;  // not tried again every frame
+      return none;
+    }
+    player_logo_width_ = width;
+    player_logo_height_ = height;
+  }
+  const ImVec2 min(Snap(area.Min.x), Snap(area.Max.y - float(height)));
+  const ImRect rect(min, ImVec2(min.x + float(width), min.y + float(height)));
+  DrawRoundedTexture(player_logo_, rect, 0.0f);
+  return rect;
 }
 
 void App::Changed() {

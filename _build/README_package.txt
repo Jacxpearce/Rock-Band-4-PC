@@ -12,6 +12,8 @@ Rock Band 4 (PlayStation 4, USA, CUSA02084, update 2.21) on Windows, from your o
   addcont\                   its add-ons, such as the Rivals Expansion Pack (written by the first run)
   user\                      settings, saves and shader cache
   rb4_options.toml           the launcher's options
+  logo.png                   the logo in the launcher and the game: replace it with your own PNG, or delete it for the game's
+  logo_title.png             the same for the title screen only (without it, logo.png is there too)
   online\                    play with friends: the server and what the launcher's Online tab starts (README.md there)
 
 First run
