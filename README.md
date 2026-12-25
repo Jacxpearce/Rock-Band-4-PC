@@ -72,6 +72,8 @@ game, add-ons, saves and settings. Turn on beta versions there to get pre-releas
 - **MIDI drum kits:** electronic kits play Drums and Pro Drums. Turn yours on under Controls > MIDI drums; most kits
   need no setup, and any pad can be assigned by hitting it. Pads can also be menu buttons, apart from what they play.
 - **Microphone:** choose which mic vocals use, with a level meter.
+- **Low latency audio** (Settings → General): the sound past Windows' mixer (WASAPI exclusive mode) and with shorter
+  buffers in the game. Calibrate the audio again after changing it. **Output device** picks where it plays.
 
 **Play online with friends, thanks to [shreddingvegeta](https://github.com/shreddingvegeta)**
 

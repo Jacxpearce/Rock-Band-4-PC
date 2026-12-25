@@ -125,6 +125,11 @@ void ResetGame(Options& o) {
   o.launcher_language = defaults.launcher_language;
   o.language = SystemGameLanguage();
   ResetToggles(o, {game::ToggleGroup::kStart, game::ToggleGroup::kGame});
+#ifdef GAME_PS4_TITLE_ID
+  // Its audio rows are under General.
+  o.audio_device = defaults.audio_device;
+  o.audio_exclusive = defaults.audio_exclusive;
+#endif
 }
 
 void ResetModsHighway(Options& o) {
