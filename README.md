@@ -71,6 +71,8 @@ game, add-ons, saves and settings. Turn on beta versions there to get pre-releas
 - **Auto strum** for guitar and controller players: pressing a fret plays the note by itself.
 - **Casual guitar timing** (Settings → General): notes judged like Clone Hero, with an infinite front end, no
   anti-ghosting and a window that doesn't shrink on fast notes. Guitar and bass, also online.
+- **Guitar effects switch** (Settings → General): one effect, or none, for guitars without the switch that change the
+  effect when tilted, such as the Guitar Hero X-plorer. Tilting for Overdrive still works.
 - **MIDI drum kits:** electronic kits play Drums and Pro Drums. Turn yours on under Controls > MIDI drums; most kits
   need no setup, and any pad can be assigned by hitting it. Pads can also be menu buttons, apart from what they play.
 - **Microphone:** choose which mic vocals use, with a level meter.

@@ -181,7 +181,10 @@ inline constexpr std::array<const char*, 6> kHdrPeakValues{"400", "600", "800", 
 // Settings > General > Guitar timing (RB4.exe's guitar_timing.cpp): how guitar and bass notes are judged, the game's
 // way or Clone Hero's.
 inline constexpr std::array<const char*, 2> kGuitarTimingValues{"game", "casual"};
-inline constexpr std::array<Choice, 27> kChoices{{
+// Settings > General > Guitar effects switch (RB4.exe's launcher_mode.cpp): the switch of a Rock Band guitar, or one
+// position for every guitar.
+inline constexpr std::array<const char*, 6> kGuitarEffectsValues{"switch", "none", "wah", "echo", "vibe", "chorus"};
+inline constexpr std::array<Choice, 28> kChoices{{
     {.cvar = "rb4_player1_instrument", .values = kInstrumentValues, .default_value = "controller", .group = ToggleGroup::kControlsGlyphs, .quoted = true},
     {.cvar = "rb4_player2_instrument", .values = kInstrumentValues, .default_value = "controller", .group = ToggleGroup::kControlsGlyphs, .quoted = true},
     {.cvar = "rb4_player3_instrument", .values = kInstrumentValues, .default_value = "controller", .group = ToggleGroup::kControlsGlyphs, .quoted = true},
@@ -209,6 +212,7 @@ inline constexpr std::array<Choice, 27> kChoices{{
     {.cvar = "rb4_hdr_peak", .values = kHdrPeakValues, .default_value = "1000", .group = ToggleGroup::kQuality, .shown_row = "rb4_hdr", .shown_values = "on"},
     {.cvar = "rb4_game_glyphs", .values = kGameGlyphValues, .default_value = "colors", .group = ToggleGroup::kLauncher, .quoted = true},
     {.cvar = "rb4_guitar_timing", .values = kGuitarTimingValues, .default_value = "game", .group = ToggleGroup::kGame, .quoted = true},
+    {.cvar = "rb4_guitar_effects", .values = kGuitarEffectsValues, .default_value = "switch", .group = ToggleGroup::kGame, .quoted = true},
 }};
 inline constexpr bool kHighwayPreview = false;
 inline constexpr HighwayGallery kHighwayGallery{};
