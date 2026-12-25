@@ -1,0 +1,58 @@
+From c426d898a3fb0a6b97c5f275ae24064db0e7bda4 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 23 Dec 2026 22:48:50 -0500
+Subject: [PATCH] rb4native: online the game's autoplay is left alone, which
+ plays the other players' notes
+
+---
+ src/rb4native/host/runtime.cpp | 18 ++++++++++++------
+ 1 file changed, 12 insertions(+), 6 deletions(-)
+
+diff --git a/src/rb4native/host/runtime.cpp b/src/rb4native/host/runtime.cpp
+index b0498708..2fc759cd 100644
+--- a/src/rb4native/host/runtime.cpp
++++ b/src/rb4native/host/runtime.cpp
+@@ -271,11 +271,16 @@ s32 BotTrackType(const u8* self) {
+     return *reinterpret_cast<const s32*>(tracks[0] + size_t(track) * 0x38 + 0x2C);
+ }
+ 
+-// Poll's first call (0x122F2D5: 0x1231340, its tick). Never online: the others play for real.
++bool InOnlineSession() {
++    return *reinterpret_cast<const u8*>(g_image.base + 0x1B156A0 + 0x8990) != 0;  // as start_menu.cpp
++}
++
++// Poll's first call (0x122F2D5: 0x1231340, its tick). Online the flag is not ours: it plays the other
++// players' notes as they played them (rb4/replacements/online_song.cpp, PlayNotes), so all of this
++// leaves the game's autoplay as it is there.
+ SYSV void BotPoll(u8* self, s32 tick) {
+     const s32 type = BotTrackType(self);
+-    const bool online = *reinterpret_cast<const u8*>(g_image.base + 0x1B156A0 + 0x8990) != 0;  // as start_menu.cpp
+-    self[0xE4] = !online && type >= 0 && type < 32 && ((g_bot_types >> type) & 1) != 0;
++    if (!InOnlineSession()) self[0xE4] = type >= 0 && type < 32 && ((g_bot_types >> type) & 1) != 0;
+     reinterpret_cast<SYSV void (*)(u8*, s32)>(g_image.base + 0x1231340)(self, tick);
+ }
+ 
+@@ -287,7 +292,7 @@ SYSV void BotFillSwing(u8* self, s32 tick) {
+     using Swing = SYSV void (*)(u8*, s32, s32);
+     const u64 vtable = *reinterpret_cast<const u64*>(self);
+     const Swing swing = *reinterpret_cast<const Swing*>(vtable + 0x108);
+-    const s32 slots = vtable == g_image.base + 0x19A7698 + 0x10 ? 5 : 1;
++    const s32 slots = vtable == g_image.base + 0x19A7698 + 0x10 && !InOnlineSession() ? 5 : 1;
+     for (s32 slot = 0; slot < slots; ++slot) swing(self, tick, slot);
+     static std::atomic<int> logged{0};
+     if (slots > 1 && logged.fetch_add(1) < 5) {
+@@ -305,8 +310,9 @@ SYSV void BotFillSwing(u8* self, s32 tick) {
+ SYSV void BotHit(u8* self, u8* node, u32 lanes, u32 flags, float ms) {
+     using Hit = SYSV void (*)(u8*, u8*, u32, u32, float);
+     const u64 vtable = *reinterpret_cast<const u64*>(self);
+-    if (self[0xE4]) g_bot_played = true;  // else a hit Poll makes for the player
+-    if (self[0xE4] && vtable == g_image.base + 0x19A7698 + 0x10 && (lanes & 0x10)) {
++    const bool ours = self[0xE4] && !InOnlineSession();
++    if (ours) g_bot_played = true;  // else a hit Poll makes for the player
++    if (ours && vtable == g_image.base + 0x19A7698 + 0x10 && (lanes & 0x10)) {
+         using FillEnd = SYSV bool (*)(u8*, s32, s32*, float);
+         using InFill = SYSV bool (*)(u8*, s32, s32);
+         using Swing = SYSV void (*)(u8*, s32, s32, u8*, s32);
+-- 
+2.43.0
+

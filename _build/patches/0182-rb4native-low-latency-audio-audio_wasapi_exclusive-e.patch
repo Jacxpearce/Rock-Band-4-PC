@@ -1,0 +1,920 @@
+From f2a3cc976c86b44f48fc0fca9d54d084108be6c1 Mon Sep 17 00:00:00 2001
+From: Xyberlix <Xyberlix@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 01:19:33 +0100
+Subject: [PATCH 182/184] rb4native: low latency audio
+ (audio_wasapi_exclusive): exclusive mode, the mixer's blocks shorter; the
+ output device chosen
+
+---
+ CMakeLists.txt                         |   3 +
+ src/rb4native/host/audio_exclusive.cpp | 383 +++++++++++++++++++++++++
+ src/rb4native/host/audio_exclusive.h   |  22 ++
+ src/rb4native/host/audio_queue.h       | 220 ++++++++++++++
+ src/rb4native/host/lib_audio.cpp       |  82 +++++-
+ src/rb4native/host/lib_pthread.cpp     |   5 +
+ src/rb4native/host/runtime.cpp         |   6 +
+ 7 files changed, 707 insertions(+), 14 deletions(-)
+ create mode 100644 src/rb4native/host/audio_exclusive.cpp
+ create mode 100644 src/rb4native/host/audio_exclusive.h
+ create mode 100644 src/rb4native/host/audio_queue.h
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 1a185e0d..29ddb17e 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -1218,6 +1218,9 @@ set(RB4NATIVE_SOURCES
+     src/rb4native/host/lib_audio.cpp
+     src/rb4native/host/lib_audioin.cpp
+     src/rb4native/host/lib_devices.cpp
++    src/rb4native/host/audio_exclusive.cpp
++    src/rb4native/host/audio_exclusive.h
++    src/rb4native/host/audio_queue.h
+     src/rb4native/host/lib_files.cpp
+     src/rb4native/host/lib_kernel.cpp
+     src/rb4native/host/lib_network.cpp
+diff --git a/src/rb4native/host/audio_exclusive.cpp b/src/rb4native/host/audio_exclusive.cpp
+new file mode 100644
+index 00000000..032c2b43
+--- /dev/null
++++ b/src/rb4native/host/audio_exclusive.cpp
+@@ -0,0 +1,383 @@
++// See audio_exclusive.h.
++//
++// What the sound waits for on its way out, as the game does it on a PC with Windows' mixer: 32 ms in the game's
++// mixer (it means to have three blocks of 512 frames, but never tells FMOD, whose own four apply), 21 ms
++// in the port's queue (lib_audio.cpp), then SDL's two periods and Windows' mixer, 10 ms each. Here: three
++// blocks of 256 frames, a queue of one period, and the two periods that the device itself plays from.
++
++#include "audio_exclusive.h"
++
++#include <windows.h>
++#include <mmsystem.h>
++#include <mmreg.h>
++#include <objbase.h>
++#include <propidl.h>
++#include <propsys.h>
++// These need the ones above.
++#include <mmdeviceapi.h>
++#include <audioclient.h>
++#include <avrt.h>
++
++#include <atomic>
++#include <cstdlib>
++#include <cstring>
++#include <thread>
++
++#include "log.h"
++#include "options.h"
++#include "sysv.h"
++
++#pragma comment(lib, "avrt.lib")
++#pragma comment(lib, "ole32.lib")
++
++namespace rb4 {
++namespace {
++
++constexpr u32 kRate = 48000;
++constexpr DWORD kFrontLeftAndRight = 0x3;  // ksmedia.h's SPEAKER_FRONT_LEFT and _RIGHT
++
++constexpr GUID kDeviceEnumeratorClass = {0xBCDE0395, 0xE52F, 0x467C, {0x8E, 0x3D, 0xC4, 0x57, 0x92, 0x91, 0x69, 0x2E}};
++constexpr GUID kDeviceEnumerator = {0xA95664D2, 0x9614, 0x4F35, {0xA7, 0x46, 0xDE, 0x8D, 0xB6, 0x36, 0x17, 0xE6}};
++constexpr GUID kAudioClient = {0x1CB9AD4C, 0xDBFA, 0x4C32, {0xB1, 0x78, 0xC2, 0xF5, 0x68, 0xA7, 0x03, 0xB2}};
++constexpr GUID kRenderClient = {0xF294ACFC, 0x3146, 0x4483, {0xA7, 0xBF, 0xAD, 0xDC, 0xA7, 0xC2, 0x60, 0xE2}};
++constexpr GUID kPcm = {0x00000001, 0x0000, 0x0010, {0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71}};
++constexpr GUID kIeeeFloat = {0x00000003, 0x0000, 0x0010, {0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71}};
++constexpr PROPERTYKEY kFriendlyName = {{0xA45C254E, 0xDF1C, 0x4EFD, {0x80, 0x20, 0x67, 0xD1, 0x46, 0xA8, 0x50, 0xE0}}, 14};
++
++template <class T>
++void Release(T*& object) {
++    if (object) object->Release();
++    object = nullptr;
++}
++
++u32 NumberOption(const char* key, u32 fallback, u32 low, u32 high) {
++    const std::string text = Option(key);
++    if (text.empty()) return fallback;
++    return std::clamp(u32(std::max(0, std::atoi(text.c_str()))), low, high);
++}
++
++std::string NameOf(IMMDevice* device) {
++    IPropertyStore* properties = nullptr;
++    std::string name;
++    if (SUCCEEDED(device->OpenPropertyStore(STGM_READ, &properties))) {
++        PROPVARIANT value;
++        PropVariantInit(&value);
++        if (SUCCEEDED(properties->GetValue(kFriendlyName, &value)) && value.vt == VT_LPWSTR && value.pwszVal) {
++            char text[512] = {};
++            WideCharToMultiByte(CP_UTF8, 0, value.pwszVal, -1, text, int(sizeof(text)) - 1, nullptr, nullptr);
++            name = text;
++        }
++        PropVariantClear(&value);
++        properties->Release();
++    }
++    return name;
++}
++
++struct Device {
++    IMMDevice* device = nullptr;
++    IAudioClient* client = nullptr;
++    IAudioRenderClient* render = nullptr;
++    HANDLE event = nullptr;
++    std::string name;
++    UINT32 frames = 0;  // a period
++    DeviceSample sample = DeviceSample::kS16;
++    u32 channels = 2;
++    u32 rate = kRate;
++    HRESULT refusal = S_OK;
++
++    void Close() {
++        if (client) client->Stop();
++        Release(render);
++        Release(client);
++        Release(device);
++        if (event) CloseHandle(event);
++        event = nullptr;
++    }
++};
++
++IMMDevice* Find(const std::string& wanted) {
++    IMMDeviceEnumerator* all = nullptr;
++    if (FAILED(CoCreateInstance(kDeviceEnumeratorClass, nullptr, CLSCTX_ALL, kDeviceEnumerator,
++                                reinterpret_cast<void**>(&all)))) {
++        return nullptr;
++    }
++    IMMDevice* found = nullptr;
++    if (!wanted.empty()) {
++        IMMDeviceCollection* list = nullptr;
++        UINT count = 0;
++        if (SUCCEEDED(all->EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE, &list))) {
++            list->GetCount(&count);
++            for (UINT i = 0; i < count && !found; ++i) {
++                IMMDevice* device = nullptr;
++                if (FAILED(list->Item(i, &device))) continue;
++                if (NameOf(device) == wanted) found = device;
++                else device->Release();
++            }
++            list->Release();
++        }
++        if (!found) Log("low latency audio: \"%s\" is not there; the default device", wanted.c_str());
++    }
++    if (!found) all->GetDefaultAudioEndpoint(eRender, eConsole, &found);
++    all->Release();
++    return found;
++}
++
++struct Kind {
++    DeviceSample sample;
++    WORD bits, valid;
++};
++constexpr Kind kKinds[] = {{DeviceSample::kS32, 32, 32},
++                           {DeviceSample::kS32, 32, 24},
++                           {DeviceSample::kS24, 24, 24},
++                           {DeviceSample::kFloat, 32, 32},
++                           {DeviceSample::kS16, 16, 16}};
++
++// How Windows drives the device (Sound settings' "Default format"): a form its driver takes. Many take no other
++// rate than this one, the one set in their own control panel.
++bool OwnFormat(IMMDevice* device, WAVEFORMATEXTENSIBLE& format) {
++    constexpr PROPERTYKEY kDeviceFormat = {
++        {0xF19F064D, 0x082C, 0x4E27, {0xBC, 0x73, 0x68, 0x82, 0xA1, 0xBB, 0x8E, 0x4C}}, 0};
++    IPropertyStore* properties = nullptr;
++    if (FAILED(device->OpenPropertyStore(STGM_READ, &properties))) return false;
++    PROPVARIANT value;
++    PropVariantInit(&value);
++    format = {};
++    bool found = false;
++    if (SUCCEEDED(properties->GetValue(kDeviceFormat, &value)) && value.vt == VT_BLOB && value.blob.pBlobData &&
++        value.blob.cbSize >= 16) {
++        std::memcpy(&format, value.blob.pBlobData, std::min<size_t>(value.blob.cbSize, sizeof(format)));
++        found = format.Format.nChannels > 0 && format.Format.nSamplesPerSec > 0;
++    }
++    PropVariantClear(&value);
++    properties->Release();
++    return found;
++}
++
++// The first format the device takes: at 48 kHz, else at its own rate, else at another; stereo, else with as many
++// channels as Windows has it at.
++bool ChooseFormat(Device& d, WAVEFORMATEXTENSIBLE& format) {
++    WAVEFORMATEXTENSIBLE own{};
++    const bool has_own = OwnFormat(d.device, own);
++    const bool extended = own.Format.wFormatTag == WAVE_FORMAT_EXTENSIBLE;
++    const u32 rates[] = {kRate, has_own ? u32(own.Format.nSamplesPerSec) : kRate, 44100, 96000, 88200, 192000};
++    for (const u32 rate : rates) {
++        for (int turn = 0; turn < (has_own ? 2 : 1); ++turn) {
++            const WORD channels = turn == 0 ? WORD(2) : own.Format.nChannels;
++            const DWORD mask = turn == 0 ? kFrontLeftAndRight : extended ? own.dwChannelMask : 0;
++            for (const Kind& kind : kKinds) {
++                format = {};
++                format.Format.wFormatTag = WAVE_FORMAT_EXTENSIBLE;
++                format.Format.nChannels = channels;
++                format.Format.nSamplesPerSec = rate;
++                format.Format.wBitsPerSample = kind.bits;
++                format.Format.nBlockAlign = WORD(channels * kind.bits / 8);
++                format.Format.nAvgBytesPerSec = rate * format.Format.nBlockAlign;
++                format.Format.cbSize = 22;
++                format.Samples.wValidBitsPerSample = kind.valid;
++                format.dwChannelMask = mask;
++                format.SubFormat = kind.sample == DeviceSample::kFloat ? kIeeeFloat : kPcm;
++                HRESULT result = d.client->IsFormatSupported(AUDCLNT_SHAREMODE_EXCLUSIVE, &format.Format, nullptr);
++                if (result != S_OK && kind.bits == kind.valid) {
++                    // Some drivers only know the older form.
++                    format.Format.wFormatTag = kind.sample == DeviceSample::kFloat ? WORD(3) : WORD(1);
++                    format.Format.cbSize = 0;
++                    result = d.client->IsFormatSupported(AUDCLNT_SHAREMODE_EXCLUSIVE, &format.Format, nullptr);
++                }
++                if (result == S_OK) {
++                    d.sample = kind.sample;
++                    d.channels = channels;
++                    d.rate = rate;
++                    return true;
++                }
++                d.refusal = result;
++            }
++        }
++    }
++    if (has_own) {
++        Log("low latency audio: Windows has the device at %lu Hz, %u channels, %u bits",
++            (unsigned long)own.Format.nSamplesPerSec, u32(own.Format.nChannels), u32(own.Format.wBitsPerSample));
++    }
++    return false;
++}
++
++HRESULT Activate(Device& d) {
++    Release(d.client);
++    return d.device->Activate(kAudioClient, CLSCTX_ALL, nullptr, reinterpret_cast<void**>(&d.client));
++}
++
++bool Open(Device& d, const std::string& wanted, bool log) {
++    const auto failed = [&](const char* what, HRESULT result) {
++        if (log) {
++            Log("low latency audio: \"%s\": %s (%#lx)%s", d.name.c_str(), what, (unsigned long)result,
++                result == AUDCLNT_E_DEVICE_IN_USE               ? ": another program has the device to itself"
++                : result == AUDCLNT_E_EXCLUSIVE_MODE_NOT_ALLOWED ? ": its settings in Windows do not allow exclusive mode"
++                                                                 : "");
++        }
++        d.Close();
++        return false;
++    };
++    d.device = Find(wanted);
++    if (!d.device) return failed("no output device", E_FAIL);
++    d.name = NameOf(d.device);
++    HRESULT result = Activate(d);
++    if (FAILED(result)) return failed("it cannot be used", result);
++    WAVEFORMATEXTENSIBLE format{};
++    if (!ChooseFormat(d, format)) return failed("it takes no format in exclusive mode", d.refusal);
++    REFERENCE_TIME usual = 0, shortest = 0;  // in 100 ns
++    result = d.client->GetDevicePeriod(&usual, &shortest);
++    if (FAILED(result)) return failed("it does not say its periods", result);
++    const auto time_of = [&d](UINT32 frames) { return REFERENCE_TIME(10000.0 * 1000 / d.rate * frames + 0.5); };
++    // rb4_audio_device_frames: the period asked for; no less than the device's shortest. Refused, a longer one.
++    REFERENCE_TIME period = std::max(shortest, time_of(NumberOption("rb4_audio_device_frames", 128, 32, 2048)));
++    for (int turn = 0;; ++turn) {
++        const DWORD flags = AUDCLNT_STREAMFLAGS_EVENTCALLBACK;
++        result = d.client->Initialize(AUDCLNT_SHAREMODE_EXCLUSIVE, flags, period, period, &format.Format, nullptr);
++        if (result == AUDCLNT_E_BUFFER_SIZE_NOT_ALIGNED) {
++            // The buffer the device would take: asked for again, on a client made anew.
++            UINT32 aligned = 0;
++            d.client->GetBufferSize(&aligned);
++            period = time_of(aligned);
++            if (SUCCEEDED(Activate(d))) {
++                result = d.client->Initialize(AUDCLNT_SHAREMODE_EXCLUSIVE, flags, period, period, &format.Format, nullptr);
++            }
++        }
++        if (SUCCEEDED(result)) break;
++        if (result == AUDCLNT_E_DEVICE_IN_USE || result == AUDCLNT_E_EXCLUSIVE_MODE_NOT_ALLOWED || turn == 3 ||
++            FAILED(Activate(d))) {
++            return failed("it cannot be opened in exclusive mode", result);
++        }
++        period *= 2;
++    }
++    d.event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
++    result = d.event ? d.client->SetEventHandle(d.event) : E_FAIL;
++    if (SUCCEEDED(result)) result = d.client->GetBufferSize(&d.frames);
++    if (SUCCEEDED(result)) result = d.client->GetService(kRenderClient, reinterpret_cast<void**>(&d.render));
++    if (SUCCEEDED(result)) {
++        // The first period is silence.
++        BYTE* data = nullptr;
++        result = d.render->GetBuffer(d.frames, &data);
++        if (SUCCEEDED(result)) result = d.render->ReleaseBuffer(d.frames, AUDCLNT_BUFFERFLAGS_SILENT);
++    }
++    if (SUCCEEDED(result)) result = d.client->Start();
++    if (FAILED(result)) return failed("it cannot be started", result);
++    REFERENCE_TIME latency = 0;
++    d.client->GetStreamLatency(&latency);
++    Log("low latency audio: \"%s\" in exclusive mode, %u Hz, %u channels, %u bits (%u used)%s; %u frames a period "
++        "(%.1f ms; its shortest is %.1f ms), %.1f ms by its own account",
++        d.name.c_str(), d.rate, d.channels, u32(format.Format.wBitsPerSample), u32(format.Samples.wValidBitsPerSample),
++        d.sample == DeviceSample::kFloat ? " float" : "", d.frames, d.frames * 1000.0 / d.rate, double(shortest) / 10000,
++        double(latency) / 10000);
++    return true;
++}
++
++void Play(std::string wanted, AudioQueue* queue, HANDLE opened, std::atomic<int>* state) {
++    CoInitializeEx(nullptr, COINIT_MULTITHREADED);
++    SetThreadDescription(GetCurrentThread(), L"Low latency audio");
++    DWORD task = 0;
++    AvSetMmThreadCharacteristicsW(L"Pro Audio", &task);
++    Device d;
++    const bool ready = Open(d, wanted, true);
++    // Kept ready: a period, in the game's 48 kHz.
++    const auto reserve_of = [&d] {
++        return std::max<UINT32>(UINT32(u64(d.frames) * kRate / d.rate) + 1, 128) + NumberOption("rb4_audio_queue_ms", 0, 0, 200) * 48;
++    };
++    if (ready) {
++        queue->SetReserve(reserve_of());
++        Log("low latency audio: %u frames kept ready (rb4_audio_queue_ms adds to them)", reserve_of());
++    }
++    *state = ready ? 1 : -1;
++    SetEvent(opened);  // `opened` and `state` are not used any more
++    if (!ready) {
++        CoUninitialize();
++        return;
++    }
++    std::vector<float> mix, out;
++    Resampler resampler(d.rate);
++    u64 gaps = 0;
++    u64 next_report = GetTickCount64() + 5000;
++    for (;;) {
++        if (!d.client) {
++            // The device went away, or its settings changed: the sound goes on in silence, at its pace, and
++            // the device (or the default one) is tried again twice a second.
++            mix.resize(size_t(kRate / 100) * 2);
++            queue->SetReserve(kRate / 100);
++            const u64 until = GetTickCount64() + 500;
++            const u64 start = GetTickCount64();
++            for (u64 done = 0; GetTickCount64() < until; Sleep(2)) {
++                for (; done < (GetTickCount64() - start) / 10; ++done) queue->Mix(mix.data(), kRate / 100);
++            }
++            if (Open(d, wanted, false)) {
++                queue->SetReserve(reserve_of());
++                resampler = Resampler(d.rate);
++            }
++            continue;
++        }
++        BYTE* data = nullptr;
++        HRESULT result = WaitForSingleObject(d.event, 500) == WAIT_OBJECT_0 ? S_OK : AUDCLNT_E_DEVICE_INVALIDATED;
++        if (SUCCEEDED(result)) result = d.render->GetBuffer(d.frames, &data);
++        if (SUCCEEDED(result)) {
++            const size_t needed = resampler.Needed(d.frames);
++            mix.resize(needed * 2 + 2);
++            out.resize(size_t(d.frames) * 2);
++            queue->Mix(mix.data(), needed);
++            resampler.Take(mix.data(), needed, out.data(), d.frames);
++            ToDevice(out.data(), d.frames, d.sample, d.channels, data);
++            result = d.render->ReleaseBuffer(d.frames, 0);
++        }
++        if (FAILED(result)) {
++            Log("low latency audio: \"%s\" stopped (%#lx); it is tried again", d.name.c_str(), (unsigned long)result);
++            d.Close();
++            continue;
++        }
++        // Gaps in the sound, at most a line every five seconds.
++        if (GetTickCount64() >= next_report) {
++            next_report = GetTickCount64() + 5000;
++            const u64 now = queue->Gaps();
++            if (now > gaps) {
++                Log("low latency audio: %llu gaps in the last seconds, the game's sound was not ready in time "
++                    "(rb4_audio_queue_ms = 3 or more helps)", (unsigned long long)(now - gaps));
++            }
++            gaps = now;
++        }
++    }
++}
++
++}  // namespace
++
++bool LowLatencyAudio() {
++    static const bool on = Option("audio_wasapi_exclusive") == "true";
++    return on;
++}
++
++void PatchMixerBlocks(unsigned char* base) {
++    if (!LowLatencyAudio()) return;
++    // FMOD's own lengths, which the game keeps: SystemI's constructor, "mov dword [rbx+0x6a8], 512; mov dword
++    // [rbx+0x6ac], 2048", a block and all of them. FMOD's AudioOut takes blocks of 512 or 256, and the game
++    // asks for the length after it (0x2776CB).
++    unsigned char* code = base + 0xF6540;
++    const unsigned char expected[] = {0xC7, 0x83, 0xA8, 0x06, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00,
++                                      0xC7, 0x83, 0xAC, 0x06, 0x00, 0x00, 0x00, 0x08, 0x00, 0x00};
++    if (std::memcmp(code, expected, sizeof(expected)) != 0) {
++        Log("low latency audio: the game's mixer is not version 2.21's; its blocks stay as they are");
++        return;
++    }
++    // Three, not two: the next block is taken as soon as one is queued, so there has to be one ready.
++    const u32 frames = NumberOption("rb4_audio_mixer_frames", 256, 256, 512) == 512 ? 512 : 256;
++    const u32 total = frames * NumberOption("rb4_audio_mixer_blocks", 3, 3, 8);
++    std::memcpy(code + 6, &frames, 4);
++    std::memcpy(code + 16, &total, 4);
++    Log("low latency audio: the game's mixer in %u blocks of %u frames (4 of 512)", total / frames, frames);
++}
++
++bool StartExclusiveAudio(const std::string& device, AudioQueue& queue) {
++    const HANDLE opened = CreateEventW(nullptr, TRUE, FALSE, nullptr);
++    if (!opened) return false;
++    std::atomic<int> state{0};
++    // Until the game ends: Windows gives the device back then.
++    std::thread(Play, device, &queue, opened, &state).detach();
++    WaitForSingleObject(opened, INFINITE);
++    CloseHandle(opened);
++    return state == 1;
++}
++
++}  // namespace rb4
+diff --git a/src/rb4native/host/audio_exclusive.h b/src/rb4native/host/audio_exclusive.h
+new file mode 100644
+index 00000000..1c6aa73e
+--- /dev/null
++++ b/src/rb4native/host/audio_exclusive.h
+@@ -0,0 +1,22 @@
++// The game's sound straight to the output device, past Windows' mixer (the launcher's Settings > Audio > Low
++// latency audio: audio_wasapi_exclusive): WASAPI in exclusive mode, in the device's shortest periods.
++
++#pragma once
++
++#include <string>
++
++#include "audio_queue.h"
++
++namespace rb4 {
++
++/// Low latency audio is asked for.
++bool LowLatencyAudio();
++
++/// The game's own mixer (libfmod, loaded at `base`) in short blocks, when it is asked for.
++void PatchMixerBlocks(unsigned char* base);
++
++/// Opens the device named (as Windows names it; "" the default one) and keeps playing what is in `queue`.
++/// False when it cannot be opened so: another program has it, or it takes no format.
++bool StartExclusiveAudio(const std::string& device, AudioQueue& queue);
++
++}  // namespace rb4
+diff --git a/src/rb4native/host/audio_queue.h b/src/rb4native/host/audio_queue.h
+new file mode 100644
+index 00000000..4e884e27
+--- /dev/null
++++ b/src/rb4native/host/audio_queue.h
+@@ -0,0 +1,220 @@
++// The sound of the game's audio ports on its way to a device that takes it a period at a time: each port's
++// samples wait in a queue of its own (Put, by the game's audio thread, which then waits in WaitForRoom until
++// little enough is left), and the device's thread takes one period of all of them mixed (Mix).
++// Nothing of Windows here.
++
++#pragma once
++
++#include <algorithm>
++#include <chrono>
++#include <cmath>
++#include <condition_variable>
++#include <cstddef>
++#include <cstdint>
++#include <list>
++#include <mutex>
++#include <vector>
++
++namespace rb4 {
++
++class AudioQueue {
++public:
++    struct Source {
++        std::vector<float> samples;  // interleaved stereo
++        size_t read = 0;             // samples taken from the front
++        float gain = 1.0f;
++        uint64_t mixed = 0;     // frames the device took since the last Put
++        uint32_t dry = 0;       // frames it asked for and did not get since then
++        uint64_t gaps = 0;      // times the queue ran dry between two Puts of a sound that went on
++        uint64_t gap_frames = 0;
++        bool fed = false;
++        bool closed = false;
++
++        size_t Frames() const { return (samples.size() - read) / 2; }
++    };
++
++    /// `reserve`: the frames left in a queue when the game's thread goes on to its next buffer.
++    void SetReserve(size_t reserve) {
++        std::lock_guard lock(m_mutex);
++        m_reserve = reserve;
++    }
++
++    Source* Add() {
++        std::lock_guard lock(m_mutex);
++        m_sources.emplace_back();
++        return &m_sources.back();
++    }
++
++    /// The thread that waits in WaitForRoom, if any, must have left it (Close).
++    void Remove(Source* source) {
++        std::lock_guard lock(m_mutex);
++        m_sources.remove_if([source](const Source& s) { return &s == source; });
++    }
++
++    void Close(Source* source) {
++        {
++            std::lock_guard lock(m_mutex);
++            source->closed = true;
++        }
++        m_room.notify_all();
++    }
++
++    void SetGain(Source* source, float gain) {
++        std::lock_guard lock(m_mutex);
++        source->gain = gain;
++    }
++
++    void Put(Source* source, const float* stereo, size_t frames) {
++        std::lock_guard lock(m_mutex);
++        // A pause of the sound (a tenth of a second and more) is not a gap in it.
++        if (source->fed && source->dry && source->mixed < 4800) {
++            ++source->gaps;
++            source->gap_frames += source->dry;
++        }
++        source->mixed = 0;
++        source->dry = 0;
++        source->fed = true;
++        source->samples.erase(source->samples.begin(), source->samples.begin() + ptrdiff_t(source->read));
++        source->read = 0;
++        source->samples.insert(source->samples.end(), stereo, stereo + frames * 2);
++    }
++
++    /// Returns when no more than the reserve is left, or the source is closed (false).
++    bool WaitForRoom(Source* source) {
++        std::unique_lock lock(m_mutex);
++        while (!source->closed && source->Frames() > m_reserve) {
++            m_room.wait_for(lock, std::chrono::milliseconds(20));
++        }
++        return !source->closed;
++    }
++
++    /// The next `frames` of every source, added up, at most full scale.
++    void Mix(float* stereo, size_t frames) {
++        std::fill(stereo, stereo + frames * 2, 0.0f);
++        {
++            std::lock_guard lock(m_mutex);
++            for (Source& s : m_sources) {
++                const size_t take = std::min(frames, s.Frames());
++                const float* from = s.samples.data() + s.read;
++                for (size_t i = 0; i < take * 2; ++i) stereo[i] += from[i] * s.gain;
++                s.read += take * 2;
++                s.mixed += frames;
++                s.dry += uint32_t(std::min<size_t>(frames - take, 4800));
++            }
++        }
++        m_room.notify_all();
++        for (size_t i = 0; i < frames * 2; ++i) stereo[i] = std::clamp(stereo[i], -1.0f, 1.0f);
++    }
++
++    /// The gaps of all sources so far.
++    uint64_t Gaps() {
++        std::lock_guard lock(m_mutex);
++        uint64_t gaps = 0;
++        for (const Source& s : m_sources) gaps += s.gaps;
++        return gaps;
++    }
++
++private:
++    std::mutex m_mutex;
++    std::condition_variable m_room;
++    std::list<Source> m_sources;  // a source keeps its address
++    size_t m_reserve = 256;
++};
++
++/// The game's 48 kHz at the device's rate, a period at a time: a windowed sinc of 48 taps, half a millisecond late.
++class Resampler {
++public:
++    explicit Resampler(double to) : m_step(48000.0 / to) {
++        if (m_step == 1.0) return;
++        const double cutoff = m_step > 1.0 ? 0.96 / m_step : 0.96;
++        constexpr double kPi = 3.14159265358979323846;
++        m_table.resize((kPhases + 1) * kTaps);
++        for (size_t p = 0; p <= kPhases; ++p) {
++            float* row = &m_table[p * kTaps];
++            double sum = 0;
++            for (size_t t = 0; t < kTaps; ++t) {
++                const double x = double(t) - double(kTaps / 2 - 1) - double(p) / kPhases;
++                const double w = x / (kTaps / 2);
++                const double window = std::abs(w) >= 1 ? 0 : 0.42 + 0.5 * std::cos(kPi * w) + 0.08 * std::cos(2 * kPi * w);
++                const double sinc = x == 0 ? cutoff : std::sin(kPi * cutoff * x) / (kPi * x);
++                row[t] = float(sinc * window);
++                sum += sinc * window;
++            }
++            for (size_t t = 0; t < kTaps; ++t) row[t] = float(row[t] / sum);
++        }
++        m_in.assign(kTaps * 2, 0.0f);
++    }
++
++    /// The frames of the game's that the next `frames` of the device's need.
++    size_t Needed(size_t frames) const {
++        if (m_step == 1.0) return frames;
++        const size_t last = size_t(m_at + m_step * double(frames - 1)) + kTaps;
++        const size_t have = m_in.size() / 2;
++        return last > have ? last - have : 0;
++    }
++
++    /// `in` is Needed(frames) long.
++    void Take(const float* in, size_t in_frames, float* out, size_t frames) {
++        if (m_step == 1.0) {
++            std::copy(in, in + frames * 2, out);
++            return;
++        }
++        m_in.insert(m_in.end(), in, in + in_frames * 2);
++        for (size_t f = 0; f < frames; ++f) {
++            const double at = m_at + m_step * double(f);
++            const size_t first = size_t(at);
++            const double phase = (at - double(first)) * kPhases;
++            const size_t p = size_t(phase);
++            const float between = float(phase - double(p));
++            const float* a = &m_table[p * kTaps];
++            const float* b = a + kTaps;
++            const float* from = &m_in[first * 2];
++            float left = 0, right = 0;
++            for (size_t t = 0; t < kTaps; ++t) {
++                const float k = a[t] + (b[t] - a[t]) * between;
++                left += from[2 * t] * k;
++                right += from[2 * t + 1] * k;
++            }
++            out[2 * f] = std::clamp(left, -1.0f, 1.0f);
++            out[2 * f + 1] = std::clamp(right, -1.0f, 1.0f);
++        }
++        const double end = m_at + m_step * double(frames);
++        const size_t used = std::min(size_t(end), m_in.size() / 2);
++        m_in.erase(m_in.begin(), m_in.begin() + ptrdiff_t(used * 2));
++        m_at = end - double(used);
++    }
++
++private:
++    static constexpr size_t kTaps = 48, kPhases = 256;
++    double m_step;
++    double m_at = 0;             // the next frame's first tap in m_in
++    std::vector<float> m_in;     // interleaved stereo
++    std::vector<float> m_table;  // a row of taps for each phase
++};
++
++/// Stereo floats as a device's samples: 16 or 24 bits, 32 (24 of them or all), or floats. The channels past the
++/// second stay silent; one channel gets both.
++enum class DeviceSample { kS16, kS24, kS32, kFloat };
++
++inline size_t BytesOf(DeviceSample sample) {
++    return sample == DeviceSample::kS16 ? 2 : sample == DeviceSample::kS24 ? 3 : 4;
++}
++
++inline void ToDevice(const float* stereo, size_t frames, DeviceSample sample, size_t channels, unsigned char* out) {
++    const size_t bytes = BytesOf(sample);
++    for (size_t f = 0; f < frames; ++f) {
++        for (size_t c = 0; c < channels; ++c, out += bytes) {
++            const float v = channels == 1 ? 0.5f * (stereo[2 * f] + stereo[2 * f + 1]) : c < 2 ? stereo[2 * f + c] : 0.0f;
++            if (sample == DeviceSample::kFloat) {
++                const auto* from = reinterpret_cast<const unsigned char*>(&v);
++                std::copy(from, from + 4, out);
++                continue;
++            }
++            const double scale = sample == DeviceSample::kS16 ? 32767.0 : sample == DeviceSample::kS24 ? 8388607.0 : 2147483647.0;
++            const auto whole = int32_t(double(v) * scale + (v < 0 ? -0.5 : 0.5) * (sample == DeviceSample::kS32 ? 0.0 : 1.0));
++            for (size_t b = 0; b < bytes; ++b) out[b] = static_cast<unsigned char>(uint32_t(whole) >> (8 * b));
++        }
++    }
++}
++
++}  // namespace rb4
+diff --git a/src/rb4native/host/lib_audio.cpp b/src/rb4native/host/lib_audio.cpp
+index 39221e72..bae7b6ce 100644
+--- a/src/rb4native/host/lib_audio.cpp
++++ b/src/rb4native/host/lib_audio.cpp
+@@ -5,7 +5,9 @@
+ // device period are left, which is how the PS4 paces the game's audio. Rock Band plays the
+ // drums' hits through it, so the queue is kept that short; rb4_audio_queue_ms (default 0) in
+ // rb4_options.toml adds to it, rb4_audio_device_frames (default 256) asks the device for its
+-// period (Windows' shared mode may keep its own, 480 frames).
++// period (Windows' shared mode may keep its own, 480 frames). The device is the launcher's
++// Output device (audio_output_device), by its name. With its Low latency audio, the ports go into an
++// AudioQueue instead, which audio_exclusive.cpp plays; where that cannot open the device, through SDL.
+ 
+ #include <algorithm>
+ #include <array>
+@@ -28,6 +30,7 @@
+ #ifdef RB4NATIVE_WITH_SHADPS4
+ #include "core/emulator_settings.h"
+ #endif
++#include "audio_exclusive.h"
+ #include "imports.h"
+ #include "log.h"
+ #include "options.h"
+@@ -65,6 +68,7 @@ struct Port {
+     u32 frames = 0;  // per buffer
+     u32 device_frames = 480;  // what the device takes at a time
+     SDL_AudioStream* stream = nullptr;
++    AudioQueue::Source* source = nullptr;  // in place of the stream, with low latency audio
+     std::vector<float> stereo;
+     std::array<s32, 8> volume{};
+     std::atomic<bool> closing{false};
+@@ -103,6 +107,12 @@ std::array<std::shared_ptr<Port>, 25> g_ports;
+ // while the game runs crashed now and then in SDL, a moment after the game closed its intro
+ // video's port: a mutex of a freed object locked by a thread of SDL's. At most one a port.
+ std::vector<SDL_AudioStream*> g_spare_streams;
++bool g_exclusive = false;  // low latency audio plays: the ports' sound goes to ExclusiveQueue
++
++AudioQueue& ExclusiveQueue() {
++    static auto* queue = new AudioQueue;  // never freed: the device's thread runs until the game ends
++    return *queue;
++}
+ 
+ std::shared_ptr<Port> PortOf(s32 handle, s32& error) {
+     const int id = handle & 0xFF;
+@@ -166,16 +176,25 @@ u64 NowMicroseconds() {
+                    .count());
+ }
+ 
+-// Queues one buffer and waits until no more than one buffer and one device period are left.
+-s32 Output(Port& port, const void* data) {
++// One buffer into the port's queue, without waiting. The ports of one call are all queued before the first is waited
++// for: the queues are too short for one to wait for another.
++void Queue(Port& port, const void* data) {
+     std::lock_guard lock(port.output_mutex);
+-    if (port.closing) return kNotOpened;
+-    if (data) {
+-        ToStereo(port, data, port.stereo.data());
+-        SDL_PutAudioStreamData(port.stream, port.stereo.data(),
+-                               int(port.stereo.size() * sizeof(float)));
+-        port.last_output_time = NowMicroseconds();
++    if (port.closing || !data) return;
++    ToStereo(port, data, port.stereo.data());
++    if (port.source) {
++        ExclusiveQueue().Put(port.source, port.stereo.data(), port.frames);
++        return;
+     }
++    SDL_PutAudioStreamData(port.stream, port.stereo.data(), int(port.stereo.size() * sizeof(float)));
++    port.last_output_time = NowMicroseconds();
++}
++
++// Waits until no more than one buffer and one device period are left.
++s32 WaitForRoom(Port& port) {
++    std::lock_guard lock(port.output_mutex);
++    if (port.closing) return kNotOpened;
++    if (port.source) return ExclusiveQueue().WaitForRoom(port.source) ? 0 : kNotOpened;
+     // Enough left for the device's next period and the game's next buffer: the device takes a
+     // whole period at a time (480 frames, 10 ms, in Windows' shared mode), and anything less
+     // than that queued when it asks is a gap in the sound.
+@@ -190,8 +209,12 @@ s32 Output(Port& port, const void* data) {
+ SYSV s32 sceAudioOutInit() {
+     std::lock_guard lock(g_mutex);
+     if (g_initialized) return kAlreadyInit;
++    g_exclusive = LowLatencyAudio() && StartExclusiveAudio(Option("audio_output_device"), ExclusiveQueue());
+     const std::string queue_ms = Option("rb4_audio_queue_ms");
+     g_queue_frames = queue_ms.empty() ? 0 : u32(std::max(0, std::atoi(queue_ms.c_str()))) * 48;
++    // Asked for and not to be had: the game's mixer has its shorter blocks all the same, and a device's
++    // period takes two of them at once.
++    if (LowLatencyAudio() && !g_exclusive) g_queue_frames += 256;
+     std::string device_frames = Option("rb4_audio_device_frames");
+     if (device_frames.empty()) device_frames = "256";
+     // The device's own buffer, for devices opened from now on (SDL reads it when it opens one).
+@@ -204,6 +227,24 @@ SYSV s32 sceAudioOutInit() {
+     return 0;
+ }
+ 
++// The launcher's Output device, else Windows' default one.
++SDL_AudioDeviceID ChosenDevice() {
++    const std::string wanted = Option("audio_output_device");
++    if (wanted.empty()) return SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK;
++    SDL_AudioDeviceID chosen = SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK;
++    int count = 0;
++    SDL_AudioDeviceID* ids = SDL_GetAudioPlaybackDevices(&count);
++    for (int i = 0; ids && i < count; ++i) {
++        const char* name = SDL_GetAudioDeviceName(ids[i]);
++        if (name && wanted == name) chosen = ids[i];
++    }
++    SDL_free(ids);
++    if (chosen == SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK) {
++        Log("audio: \"%s\" is not there; the default device", wanted.c_str());
++    }
++    return chosen;
++}
++
+ SYSV s32 sceAudioOutOpen(s32 user, s32 type, s32 index, u32 length, u32 rate, u32 param) {
+     (void)user, (void)index;
+     std::lock_guard lock(g_mutex);
+@@ -229,14 +270,22 @@ SYSV s32 sceAudioOutOpen(s32 user, s32 type, s32 index, u32 length, u32 rate, u3
+     port->frames = length;
+     port->stereo.resize(size_t(length) * 2);
+     port->volume.fill(kVolume0dB);
++    const s32 handle = (type << 16) | id | 0x20000000;
++    if (g_exclusive) {
++        port->source = ExclusiveQueue().Add();
++        ExclusiveQueue().SetGain(port->source, Gain(*port));
++        g_ports[size_t(id)] = port;
++        Log("audio: port %d open (type %d, %u frames, %u channels %s); low latency", id, type, length,
++            port->format.channels, port->format.is_float ? "float" : "16-bit");
++        return handle;
++    }
+     const SDL_AudioSpec spec{SDL_AUDIO_F32, 2, 48000};
+     if (!g_spare_streams.empty()) {
+         port->stream = g_spare_streams.back();
+         g_spare_streams.pop_back();
+         SDL_ClearAudioStream(port->stream);
+     } else {
+-        port->stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, nullptr,
+-                                                 nullptr);
++        port->stream = SDL_OpenAudioDeviceStream(ChosenDevice(), &spec, nullptr, nullptr);
+     }
+     if (!port->stream) {
+         Log("audio: no output device (%s)", SDL_GetError());
+@@ -249,7 +298,6 @@ SYSV s32 sceAudioOutOpen(s32 user, s32 type, s32 index, u32 length, u32 rate, u3
+     SDL_GetAudioDeviceFormat(SDL_GetAudioStreamDevice(port->stream), &device_spec, &device_frames);
+     if (device_frames > 0) port->device_frames = u32(device_frames);
+     g_ports[size_t(id)] = port;
+-    const s32 handle = (type << 16) | id | 0x20000000;
+     Log("audio: port %d open (type %d, %u frames, %u channels %s); device %d Hz, %d frames a "
+         "period, queue %u frames",
+         id, type, length, port->format.channels, port->format.is_float ? "float" : "16-bit",
+@@ -263,11 +311,14 @@ SYSV s32 sceAudioOutClose(s32 handle) {
+     auto port = PortOf(handle, error);
+     if (!port) return error;
+     port->closing = true;
++    if (port->source) ExclusiveQueue().Close(port->source);
+     SDL_AudioStream* stream = nullptr;
+     {
+         std::lock_guard output(port->output_mutex);  // a waiting Output has returned
+         stream = port->stream;
+         port->stream = nullptr;
++        if (port->source) ExclusiveQueue().Remove(port->source);
++        port->source = nullptr;
+         if (stream) {
+             // Kept for the next port (g_spare_streams): silent and empty until then.
+             SDL_PauseAudioStreamDevice(stream);
+@@ -284,7 +335,8 @@ SYSV s32 sceAudioOutOutput(s32 handle, const void* data) {
+     s32 error = 0;
+     auto port = PortOf(handle, error);
+     if (!port) return error;
+-    const s32 result = Output(*port, data);
++    Queue(*port, data);
++    const s32 result = WaitForRoom(*port);
+     if (result < 0) return result;
+     return data ? s32(port->frames * port->format.channels) : 0;
+ }
+@@ -305,8 +357,9 @@ SYSV s32 sceAudioOutOutputs(const OutputParam* params, u32 count) {
+         if (i && port->frames != ports[0]->frames) return kInvalidSize;
+         ports.push_back(std::move(port));
+     }
++    for (u32 i = 0; i < count; ++i) Queue(*ports[i], params[i].data);
+     for (u32 i = 0; i < count; ++i) {
+-        const s32 result = Output(*ports[i], params[i].data);
++        const s32 result = WaitForRoom(*ports[i]);
+         if (result < 0) return result;
+     }
+     return s32(ports[0]->frames);
+@@ -322,6 +375,7 @@ SYSV s32 sceAudioOutSetVolume(s32 handle, s32 flags, const s32* volume) {
+         if (flags & (1 << i)) port->volume[size_t(i)] = *volume;
+     }
+     std::lock_guard output(port->output_mutex);
++    if (port->source) ExclusiveQueue().SetGain(port->source, Gain(*port));
+     if (port->stream) SDL_SetAudioStreamGain(port->stream, Gain(*port));
+     return 0;
+ }
+diff --git a/src/rb4native/host/lib_pthread.cpp b/src/rb4native/host/lib_pthread.cpp
+index 727ff8ba..236f25a7 100644
+--- a/src/rb4native/host/lib_pthread.cpp
++++ b/src/rb4native/host/lib_pthread.cpp
+@@ -14,6 +14,7 @@
+ 
+ #include <windows.h>
+ 
++#include "audio_exclusive.h"
+ #include "errors.h"
+ #include "imports.h"
+ #include "log.h"
+@@ -175,6 +176,10 @@ SYSV s32 scePthreadCreate(Thread** out, ThreadAttr** attr, ThreadEntry entry, vo
+         std::wstring wide(thread->name.begin(), thread->name.end());
+         SetThreadDescription(thread->handle, wide.c_str());
+     }
++    // Low latency audio: the game's mixer has 5 ms for each block, so its two threads go before others.
++    if (LowLatencyAudio() && (thread->name == "FMOD mixer thread" || thread->name == "FMOD AudioOut thread")) {
++        SetThreadPriority(thread->handle, THREAD_PRIORITY_TIME_CRITICAL);
++    }
+     *out = thread;
+     Log("thread \"%s\" created (%llu KiB stack)", thread->name.c_str(),
+         (unsigned long long)(stack / 1024));
+diff --git a/src/rb4native/host/runtime.cpp b/src/rb4native/host/runtime.cpp
+index d937ce8d..1b4bf1e1 100644
+--- a/src/rb4native/host/runtime.cpp
++++ b/src/rb4native/host/runtime.cpp
+@@ -25,6 +25,7 @@
+ #include "rb4/hooks.h"
+ #include "rb4/launcher_mode.h"
+ #include "rb4/native_hooks.h"
++#include "rb4native/host/audio_exclusive.h"
+ #include "rb4native/host/game.h"
+ #include "rb4native/host/imports.h"
+ #include "rb4native/host/log.h"
+@@ -704,6 +705,11 @@ void PrepareImage(const fs::path& game_folder) {
+             Log("rock shop: every track skin listed");
+         }
+     }
++    for (const PlacedModule& p : g_image.modules) {
++        if (fs::path(p.module.path).filename() == "libfmod.prx") {
++            PatchMixerBlocks(reinterpret_cast<unsigned char*>(p.base));
++        }
++    }
+     PatchBot();
+     if (Option("rb4_star_sound") == "false") PatchStarSound();
+     if (Option("rb4_skip_intro") == "true") PatchIntro();
+-- 
+2.43.0
+

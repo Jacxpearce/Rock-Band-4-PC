@@ -2622,6 +2622,8 @@ void App::ResetControlDevice(const ControlDevice& device) {
     o.midi_device = defaults.midi_device;
     o.midi_min_velocity = defaults.midi_min_velocity;
     o.midi_notes = defaults.midi_notes;
+    o.midi_pad_velocity = defaults.midi_pad_velocity;
+    o.midi_crosstalk = defaults.midi_crosstalk;
     o.midi_menu_notes = defaults.midi_menu_notes;
   } else {
     return;

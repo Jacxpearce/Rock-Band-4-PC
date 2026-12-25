@@ -33,6 +33,12 @@ IDR_ART_BACKGROUND RCDATA "art/background.svg"
 // No IDR_ART_PICTURE: the board shows the art alone (ui/backdrop.cpp).
 // The project's icon (res/icon.svg, rendered to res/icon.png) as the logo at the top left.
 IDR_GAME_ICON RCDATA "icon.png"
+// Rock Band 4 PC's logos: the Home page's, and RB4.exe's.
+IDR_LOGO_COLOR RCDATA "logo_color.png"
+IDR_LOGO_COLOR_OUTLINED RCDATA "logo_color_outlined.png"
+IDR_LOGO_BLACK_OUTLINED RCDATA "logo_black_outlined.png"
+IDR_LOGO_BLACK_WHITE_TEXT RCDATA "logo_black_white_text.png"
+IDR_LOGO_BLACK RCDATA "logo_black.png"
 // The other controllers' buttons (App::UpdateGlyphPictures), from Xelu's free prompts (glyphs/, CC0): IDR_GLYPHS and on, in
 // kSets' order.
 300 RCDATA "../glyphs/Xbox Series/XboxSeriesX_A.png"

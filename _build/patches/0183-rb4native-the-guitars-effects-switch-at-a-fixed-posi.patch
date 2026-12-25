@@ -1,0 +1,104 @@
+From 03b275a39d881696dcbcc023805b002a0fc58f7e Mon Sep 17 00:00:00 2001
+From: Xyberlix <Xyberlix@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 02:44:44 +0100
+Subject: [PATCH 183/184] rb4native: the guitars' effects switch at a fixed
+ position (rb4_guitar_effects), from the launcher
+
+---
+ src/input/instrument_report.cpp | 10 +++++++++-
+ src/input/instrument_report.h   |  6 ++++++
+ src/rb4/launcher_mode.cpp       | 12 ++++++++++++
+ 3 files changed, 27 insertions(+), 1 deletion(-)
+
+diff --git a/src/input/instrument_report.cpp b/src/input/instrument_report.cpp
+index 33f85da0..902d713e 100644
+--- a/src/input/instrument_report.cpp
++++ b/src/input/instrument_report.cpp
+@@ -2,6 +2,7 @@
+ // SPDX-License-Identifier: GPL-2.0-or-later
+ 
+ #include <algorithm>
++#include <atomic>
+ 
+ #include "core/libraries/pad/pad.h"
+ #include "input/instrument_report.h"
+@@ -112,6 +113,12 @@ void EncodeDrums(const DrumState& state, OrbisPadData& data) {
+     data.deviceUniqueDataLen = sizeof(data.deviceUniqueData);
+ }
+ 
++static std::atomic<int> g_fixed_pickup{-1};
++
++void SetFixedPickup(std::optional<u8> pickup) {
++    g_fixed_pickup = pickup ? static_cast<int>(*pickup) : -1;
++}
++
+ void EncodeGuitar(const GuitarState& state, OrbisPadData& data) {
+     for (size_t fret = 0; fret < FretButtons.size(); fret++) {
+         if ((state.frets | state.solo_frets) & (1 << fret)) {
+@@ -121,7 +128,8 @@ void EncodeGuitar(const GuitarState& state, OrbisPadData& data) {
+     if (state.solo_frets != 0) {
+         data.buttons |= OrbisPadButtonDataOffset::L3;
+     }
+-    data.deviceUniqueData[Pickup] = state.pickup;
++    const int fixed_pickup = g_fixed_pickup;
++    data.deviceUniqueData[Pickup] = fixed_pickup >= 0 ? static_cast<u8>(fixed_pickup) : state.pickup;
+     data.deviceUniqueData[Whammy] = state.whammy;
+     data.deviceUniqueData[Tilt] = state.tilt;
+     data.deviceUniqueData[Frets] = state.frets;
+diff --git a/src/input/instrument_report.h b/src/input/instrument_report.h
+index 85cc90b3..7e440539 100644
+--- a/src/input/instrument_report.h
++++ b/src/input/instrument_report.h
+@@ -4,6 +4,7 @@
+ #pragma once
+ 
+ #include <array>
++#include <optional>
+ 
+ #include "common/types.h"
+ 
+@@ -43,6 +44,11 @@ struct GuitarState {
+     u8 tilt{};
+ };
+ 
++// The position (0 to 4) that every guitar's effects switch is reported in, whatever the guitar says;
++// none: the guitar's own. For guitars without the switch that send something else in its place, as the
++// Xbox 360 Guitar Hero ones do with their tilt sensor.
++void SetFixedPickup(std::optional<u8> pickup);
++
+ // The menu controls of an instrument.
+ struct Navigation {
+     // Hat switch direction, 0 for up going clockwise to 7, anything else for centered.
+diff --git a/src/rb4/launcher_mode.cpp b/src/rb4/launcher_mode.cpp
+index 9953a951..996b3871 100644
+--- a/src/rb4/launcher_mode.cpp
++++ b/src/rb4/launcher_mode.cpp
+@@ -17,6 +17,7 @@
+ 
+ #include "common/logging/log.h"
+ #include "core/emulator_settings.h"
++#include "input/instrument_report.h"
+ #include "input/instruments.h"
+ #include "input/midi_drums.h"
+ #include "core/user_settings.h"
+@@ -463,6 +464,17 @@ void ApplyLauncherOptions() {
+                                text("gamepad_whammy_calibration"),
+                                text("gamepad_tilt_calibration"), text("gamepad_drum_song_binds"));
+     }
++    // Settings > General > Guitar effects switch: the five positions of a Rock Band guitar's switch, in the
++    // game's order (its fx_switch: 4 is no effect), or the guitar's own.
++    if (const auto* effect = get("rb4_guitar_effects")) {
++        constexpr const char* kPositions[] = {"wah", "echo", "vibe", "chorus", "none"};
++        for (u8 position = 0; position < 5; ++position) {
++            if (*effect == kPositions[position]) {
++                Input::InstrumentReport::SetFixedPickup(position);
++                LOG_INFO(Loader, "rb4: the guitars' effects switch stays at {} ({})", position, *effect);
++            }
++        }
++    }
+     if (const auto* monitor = get("monitor")) {
+         g_launcher_monitor = std::max(0, std::atoi(monitor->c_str()));
+     }
+-- 
+2.43.0
+

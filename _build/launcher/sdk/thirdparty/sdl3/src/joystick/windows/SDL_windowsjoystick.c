@@ -367,6 +367,10 @@ static bool WINDOWS_JoystickInit(void)
     SetWindowsDeviceChanged(); // force a scan of the system for joysticks this first time
 
     WINDOWS_JoystickDetect();
+    // The DirectInput controllers too, when they are found quickly; else they come as if connected later.
+    if (SDL_DINPUT_JoystickWaitScan(500)) {
+        WINDOWS_JoystickDetect();
+    }
 
     return true;
 }
@@ -389,8 +393,11 @@ void WINDOWS_JoystickDetect(void)
 {
     JoyStick_DeviceData *pCurList = NULL;
 
-    // only enum the devices if the joystick thread told us something changed
-    if (!WindowsDeviceChanged()) {
+    const bool changed = WindowsDeviceChanged();
+    const bool scanned = SDL_DINPUT_JoystickTakeScan();
+
+    // only enum the devices if the joystick thread told us something changed, or DirectInput's scan is done
+    if (!changed && !scanned) {
         return; // thread hasn't signaled, nothing to do right now.
     }
 
@@ -398,12 +405,16 @@ void WINDOWS_JoystickDetect(void)
         SDL_LockMutex(s_mutexJoyStickEnum);
     }
 
-    s_lastDeviceChange = WIN_GetLastDeviceNotification();
+    if (changed) {
+        s_lastDeviceChange = WIN_GetLastDeviceNotification();
+        // On a thread of its own (SDL_dinputjoystick.c): this function runs again when it is done.
+        SDL_DINPUT_JoystickStartScan();
+    }
 
     pCurList = SYS_Joystick;
     SYS_Joystick = NULL;
 
-    // Look for DirectInput joysticks, wheels, head trackers, gamepads, etc..
+    // Look for DirectInput joysticks, wheels, head trackers, gamepads, etc.., as the last scan found them
     SDL_DINPUT_JoystickDetect(&pCurList);
 
     // Look for XInput devices. Do this last, so they're first in the final list.

@@ -1,0 +1,144 @@
+From 9aded7f0fb1338d38fb25ffe8ee3a1c447e5fde1 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 23 Dec 2026 23:30:11 -0500
+Subject: [PATCH] rb4native: online one player a PC, player 1, with the first
+ controller, the keyboard and the MIDI kit
+
+---
+ src/core/user_manager.cpp      |  7 +++++++
+ src/rb4/launcher_mode.cpp      | 20 ++++++++++++++++++++
+ src/rb4native/host/lib_pad.cpp | 20 +++++++++++++++++---
+ 3 files changed, 44 insertions(+), 3 deletions(-)
+
+diff --git a/src/core/user_manager.cpp b/src/core/user_manager.cpp
+index 1007dd95..05556baa 100644
+--- a/src/core/user_manager.cpp
++++ b/src/core/user_manager.cpp
+@@ -319,6 +319,10 @@ void UserManager::LoginUser(User* u, s32 player_index) {
+     if (!u || player_index < 1 || player_index > static_cast<s32>(logged_in_users.size())) {
+         return;
+     }
++    // Online only player 1 plays here: the account is theirs, and the server has one player a PC.
++    if (player_index > 1 && EmulatorSettings.IsShadNetEnabledSetting()) {
++        return;
++    }
+ 
+     // if a controller triggers a login event for an already logged in user for the same index (e.g.
+     // the primary user is logged on at boot, with no controllers being connected at that time, then
+@@ -341,6 +345,9 @@ void UserManager::LogoutUser(User* u) {
+     if (!u) {
+         return;
+     }
++    if (!u->logged_in && EmulatorSettings.IsShadNetEnabledSetting()) {
++        return; // never logged in (LoginUser)
++    }
+     u->logged_in = false;
+     AddUserServiceEvent({OrbisUserServiceEventType::Logout, u->user_id});
+     if (u->player_index >= 1 && u->player_index <= static_cast<s32>(logged_in_users.size())) {
+diff --git a/src/rb4/launcher_mode.cpp b/src/rb4/launcher_mode.cpp
+index 5668562d..609927a6 100644
+--- a/src/rb4/launcher_mode.cpp
++++ b/src/rb4/launcher_mode.cpp
+@@ -388,6 +388,26 @@ void ApplyLauncherOptions() {
+                 Input::MidiDrums::SetMenuNotes(*notes);
+             }
+         }
++        // Online only player 1 plays here (UserManager::LoginUser): a controller given to another player is
++        // free for them, and so is the MIDI kit, unless player 1 plays an instrument already. All of it is
++        // set again from the options at each start, so offline nothing changes.
++        if (EmulatorSettings.IsShadNetEnabledSetting()) {
++            for (size_t i = 1; i < players.size() && i < 4; ++i) {
++                auto& other = players[i];
++                if (other.instrument_device.starts_with("midi:") && players[0].instrument == 0) {
++                    players[0].instrument = other.instrument;
++                    players[0].instrument_device = other.instrument_device;
++                    if (players[0].controller.empty()) {
++                        players[0].controller = other.controller;
++                    }
++                    changed = true;
++                }
++                if (!other.controller.empty()) {
++                    other.controller.clear();
++                    changed = true;
++                }
++            }
++        }
+         if (changed) {
+             EmulatorSettings.SetPlayers(players);
+         }
+diff --git a/src/rb4native/host/lib_pad.cpp b/src/rb4native/host/lib_pad.cpp
+index 93dba197..5e59353a 100644
+--- a/src/rb4native/host/lib_pad.cpp
++++ b/src/rb4native/host/lib_pad.cpp
+@@ -102,6 +102,13 @@ std::map<std::pair<s32, s32>, s32> g_logged_ports;
+ s32 g_next_handle = 1;
+ std::chrono::steady_clock::time_point g_last_scan{};
+ 
++// The players here: online player 1 alone (core/user_manager.cpp, LoginUser), whose are then the first
++// controller, the keyboard and the MIDI kit (rb4/launcher_mode.cpp).
++int Players() {
++    static const int players = EmulatorSettings.IsShadNetEnabledSetting() ? 1 : 4;
++    return players;
++}
++
+ // ---- Controllers to players
+ 
+ std::string AssignedController(int player) {
+@@ -146,6 +153,7 @@ void ScanControllers() {
+         }
+     }
+     for (SDL_JoystickID id : connected) {
++        if (Players() == 1 && g_players[0].gamepad) break;
+         if (std::any_of(g_players.begin(), g_players.end(),
+                         [id](const Player& p) { return p.gamepad && p.id == id; })) {
+             continue;
+@@ -164,7 +172,7 @@ void ScanControllers() {
+             key = guid;
+         }
+         int slot = -1;
+-        for (int i = 1; i <= 4; ++i) {
++        for (int i = 1; i <= Players(); ++i) {
+             const std::string assigned = AssignedController(i);
+             if (assigned.empty() || g_players[size_t(i - 1)].gamepad) continue;
+             if (assigned == path || Rb4::Remap::IsController(pad, assigned)) {
+@@ -174,7 +182,7 @@ void ScanControllers() {
+         }
+         if (slot < 0 && !g_players[0].gamepad && Rb4::Remap::IsLoneController(id, count)) slot = 1;
+         if (slot < 0) {
+-            for (int i = 1; i <= 4; ++i) {
++            for (int i = 1; i <= Players(); ++i) {
+                 if (!g_players[size_t(i - 1)].gamepad && AssignedController(i).empty()) {
+                     slot = i;
+                     break;
+@@ -623,6 +631,7 @@ bool IsKeyboardPlayer(int player) {
+             if (c >= '1' && c <= '4') on[size_t(c - '1')] = true;
+         }
+         if (value.empty()) on[0] = true;
++        if (Players() == 1) on = {std::any_of(on.begin(), on.end(), [](bool b) { return b; }), false, false, false};
+         for (int p = 1; p <= 4; ++p) {
+             if (on[size_t(p - 1)]) {
+                 Log("input: the keyboard is player %d's%s", p, KeyboardShared() ? " (shared, with keys of their own)" : "");
+@@ -649,7 +658,11 @@ void LoginPlayer(int player, const char* device) {
+ }
+ 
+ void LoginDevicePlayers() {
+-    for (int player = 1; player <= 4; ++player) {
++    if (Players() == 1) {
++        Log("input: online, one player: player 1");
++        LoginPlayer(1, "online game");
++    }
++    for (int player = 1; player <= Players(); ++player) {
+         if (IsKeyboardPlayer(player)) LoginPlayer(player, "keyboard");
+         if (Input::Instruments::HasInstrumentDevice(player)) LoginPlayer(player, "drum kit");
+     }
+@@ -773,6 +786,7 @@ void ReadController(int player, OrbisPadData& data) {
+ }
+ 
+ bool Connected(int player) {
++    if (player > Players()) return false;
+     return IsKeyboardPlayer(player) || g_players[size_t(player - 1)].gamepad ||
+            Input::Instruments::HasInstrumentDevice(player);
+ }
+-- 
+2.43.0
+

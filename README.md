@@ -10,7 +10,7 @@
   <a href="https://discord.gg/GzQ2yq6QhM"><img src="https://img.shields.io/badge/Discord-Join%20the%20server-5865F2?logo=discord&logoColor=white" alt="Discord: join the server" title="Join the Discord server"></a>
 </p>
 
-**Latest version: 1.0.6**
+**Latest version: 1.0.9**
 
 > [!IMPORTANT]
 > **The game is not included.** This project and its releases contain no game code, data, art or keys. You need your
@@ -69,9 +69,19 @@ game, add-ons, saves and settings. Turn on beta versions there to get pre-releas
   switch to turn the keyboard off. Vocals, guitar and drums each keep their own keys.
 - **Share the keyboard:** up to four players on one keyboard, each with their own keys (Controls → Keyboard).
 - **Auto strum** for guitar and controller players: pressing a fret plays the note by itself.
+- **Casual guitar timing** (Settings → General): notes judged like Clone Hero, with an infinite front end, no
+  anti-ghosting and a window that doesn't shrink on fast notes. Guitar and bass, also online. By [Xyberlix](https://github.com/Xyberlix).
+- **Guitar effects switch** (Settings → General): one effect, or none, for guitars without the switch that change the
+  effect when tilted, such as the Guitar Hero X-plorer. Tilting for Overdrive still works. By [Xyberlix](https://github.com/Xyberlix).
+- **Expert+ drums:** converted Clone Hero songs with notes for a second kick pedal get an Expert+ row under Expert in the
+  drummer's difficulty list. By [Xyberlix](https://github.com/Xyberlix).
 - **MIDI drum kits:** electronic kits play Drums and Pro Drums. Turn yours on under Controls > MIDI drums; most kits
   need no setup, and any pad can be assigned by hitting it. Pads can also be menu buttons, apart from what they play.
+  Fast notes keep the combo, each pad can have its own lightest hit, and hits that one pad sets off on another can be
+  ignored, by [Xyberlix](https://github.com/Xyberlix).
 - **Microphone:** choose which mic vocals use, with a level meter.
+- **Low latency audio** (Settings → General): the sound past Windows' mixer (WASAPI exclusive mode) and with shorter
+  buffers in the game. Calibrate the audio again after changing it. **Output device** picks where it plays. By [Xyberlix](https://github.com/Xyberlix).
 
 **Play online with friends, thanks to [shreddingvegeta](https://github.com/shreddingvegeta)**
 
@@ -167,6 +177,12 @@ from that session. They're all in `logs\` next to the game: `RB4Native.log` (the
 - [carlallen](https://github.com/carlallen): hid **Get More Songs** ([#8](https://github.com/Jacxpearce/Rock-Band-4-PC/pull/8)) and
   fixed the black screen ([#9](https://github.com/Jacxpearce/Rock-Band-4-PC/pull/9))
 - [shreddingvegeta](https://github.com/shreddingvegeta) online play (RB4PC Online), ultrawide support and the quad permute fix
+- [Xyberlix](https://github.com/Xyberlix): casual guitar timing, Expert+ drums and drum notes that keep the combo with a real kit
+  ([#12](https://github.com/Jacxpearce/Rock-Band-4-PC/pull/12)), each MIDI pad's lightest hit and
+  crosstalk ([#14](https://github.com/Jacxpearce/Rock-Band-4-PC/pull/14)), no launcher freeze when a controller
+  connects ([#15](https://github.com/Jacxpearce/Rock-Band-4-PC/pull/15)), low latency audio and the output device
+  ([#17](https://github.com/Jacxpearce/Rock-Band-4-PC/pull/17)), and the guitar effects switch
+  ([#18](https://github.com/Jacxpearce/Rock-Band-4-PC/pull/18))
 - The players who sent builds and logs
 - [GXNova Launcher](https://github.com/ElGuslml/GXNovaLauncher)) by Gustavo Garcia (MIT)
 - [My LibForge Fork](https://github.com/Jacxpearce/LibForge) (LGPL 2.1): for song conversion

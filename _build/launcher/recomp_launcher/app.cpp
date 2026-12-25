@@ -521,6 +521,9 @@ void App::ReleaseTextures() {
   ui::SetGlyphPictures(nullptr);
   ui::gfx::DestroyTexture(game_icon_);
   game_icon_ = ImTextureID_Invalid;
+  if (home_logo_ != ImTextureID_Invalid) ui::gfx::DestroyTexture(home_logo_);
+  home_logo_ = ImTextureID_Invalid;
+  home_logo_shown_ = -1;
   module_->ReleaseTextures();
   for (ProfileGame& game : profile_games_) {
     ui::gfx::DestroyTexture(game.picture);

@@ -1,0 +1,86 @@
+From b826a7fe63b2bf64e073127a44997f4be588e914 Mon Sep 17 00:00:00 2001
+From: x <x@x>
+Date: Thu, 24 Dec 2026 22:13:23 -0500
+Subject: [PATCH 180/184] rb4native: casual guitar timing and measured drum
+ timing stay out of Precision Mode and Drunk Mode
+
+---
+ src/rb4native/host/drum_timing.cpp   | 3 ++-
+ src/rb4native/host/guitar_timing.cpp | 3 ++-
+ src/rb4native/host/play_options.cpp  | 4 ++++
+ src/rb4native/host/play_options.h    | 2 ++
+ 4 files changed, 10 insertions(+), 2 deletions(-)
+
+diff --git a/src/rb4native/host/drum_timing.cpp b/src/rb4native/host/drum_timing.cpp
+index 41c0534d..685d1862 100644
+--- a/src/rb4native/host/drum_timing.cpp
++++ b/src/rb4native/host/drum_timing.cpp
+@@ -27,6 +27,7 @@
+ #include "rb4/hooks.h"
+ #include "rb4native/host/log.h"
+ #include "rb4native/host/options.h"
++#include "rb4native/host/play_options.h"
+ #include "rb4native/host/sysv.h"
+ 
+ namespace rb4 {
+@@ -275,7 +276,7 @@ SYSV bool Swing(Watcher* watcher, s32 slot, s32 a, s32 again, s32 flags) {
+     const bool hit = gem && g_judged.was_open && (gem->flags & 1);
+     const float late = gem ? ms - gem->ms : 0;
+     const bool passed_over = g_judged.passed_over;
+-    if (hit && Alone(watcher, g_judged.node, slot)) {
++    if (hit && !OwnWindow() && Alone(watcher, g_judged.node, slot)) {
+         g_delay = std::clamp(g_delay + std::clamp(late, -40.0f, 40.0f) * 0.04f, -60.0f, 90.0f);
+     }
+     g_judged = {};
+diff --git a/src/rb4native/host/guitar_timing.cpp b/src/rb4native/host/guitar_timing.cpp
+index 4ddbff1f..f403d6f7 100644
+--- a/src/rb4native/host/guitar_timing.cpp
++++ b/src/rb4native/host/guitar_timing.cpp
+@@ -29,6 +29,7 @@
+ 
+ #include "rb4native/host/log.h"
+ #include "rb4native/host/options.h"
++#include "rb4native/host/play_options.h"
+ #include "rb4native/host/sysv.h"
+ 
+ namespace rb4 {
+@@ -108,7 +109,7 @@ SYSV bool (*g_no_wrong_fret)(Watcher*, GemNode*) = nullptr;
+ SYSV bool (*g_fret_in_note)(Watcher*, s32 slot, Gem*) = nullptr;
+ 
+ bool Casual(const Watcher* watcher) {
+-    return !watcher->autoplay;
++    return !watcher->autoplay && !OwnWindow();
+ }
+ 
+ GemNode* Next(Watcher* watcher, GemNode* node) {
+diff --git a/src/rb4native/host/play_options.cpp b/src/rb4native/host/play_options.cpp
+index 2d65222a..da7e07d5 100644
+--- a/src/rb4native/host/play_options.cpp
++++ b/src/rb4native/host/play_options.cpp
+@@ -195,6 +195,10 @@ void ApplyToBeatmatcher(u8* self) {
+     bend = part.bend_now = IsOn(PlayOption::WhammyBend) ? part.bend : 0;
+ }
+ 
++bool OwnWindow() {
++    return !Online() && (IsOn(PlayOption::PrecisionMode) || IsOn(PlayOption::DrunkMode));
++}
++
+ bool WasDrunk() {
+     return g_drunk;
+ }
+diff --git a/src/rb4native/host/play_options.h b/src/rb4native/host/play_options.h
+index 1aaeb970..0727a83d 100644
+--- a/src/rb4native/host/play_options.h
++++ b/src/rb4native/host/play_options.h
+@@ -36,6 +36,8 @@ void PatchPlayOptions();
+ void ApplyPlayOptions();                  // a song starts
+ void ApplyToBeatmatcher(u8* beatmatcher);  // each poll of a part being played
+ 
++bool OwnWindow();  // Precision Mode or Drunk Mode says how early or late a note may be hit
++
+ bool WasDrunk();  // a part was played in Drunk Mode since ForgetDrunk: no score of it counts
+ void ForgetDrunk();
+ 
+-- 
+2.43.0
+

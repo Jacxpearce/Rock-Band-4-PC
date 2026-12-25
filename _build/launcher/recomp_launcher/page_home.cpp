@@ -5,15 +5,20 @@
 #include <cstdio>
 #include <functional>
 #include <iterator>
+#include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "app.h"
 #include "game.h"
 #include "launcher_log.h"
 #include "pages.h"
+#include "picture.h"
+#include "resources.h"
 #include "ui/backdrop.h"
 #include "ui/board.h"
+#include "ui/gfx.h"
 
 namespace launcher {
 
@@ -118,9 +123,28 @@ void App::HomePage(ImVec2 size) {
   Background(size, 0.0f);
   PrepareBlurredBackdrop(window);  // what the next screen is over
 
-  // The name, from the top: the series in the accent, the title on two lines at most.
+  // The logo chosen in Settings (rb4_launcher_logo), or, should it not be read, the name, from the top: the series in
+  // the accent, the title on two lines at most.
   float y = window.Min.y + Px(232.0f);
-  {
+  int chosen = 0;
+  for (size_t i = 0; i < game::kChoices.size(); ++i) {
+    if (std::string_view(game::kChoices[i].cvar) == "rb4_launcher_logo") chosen = o.choices[i];
+  }
+  if (chosen != home_logo_shown_) {
+    home_logo_shown_ = chosen;
+    if (home_logo_ != ImTextureID_Invalid) gfx::DestroyTexture(home_logo_);
+    home_logo_ = ImTextureID_Invalid;
+    const std::string_view file = Resource(IDR_LOGO_COLOR + chosen);
+    if (const std::optional<Rgba> logo = DecodePicture(std::vector<uint8_t>(file.begin(), file.end()))) {
+      home_logo_ = gfx::CreateTexture(logo->pixels.data(), logo->width, logo->height);
+      home_logo_aspect_ = float(logo->height) / float(logo->width);
+    }
+  }
+  if (home_logo_ != ImTextureID_Invalid) {
+    const float width = Px(1000.0f), height = width * home_logo_aspect_;
+    ImGui::GetWindowDrawList()->AddImage(home_logo_, ImVec2(left, y), ImVec2(left + width, y + height));
+    y += height + Px(48.0f);
+  } else {
     constexpr Type kKicker{Font::kUiBold, 22, 0.42f};
     DrawLabel(kKicker, ImVec2(left, y), col::kAccent, Upper(game::kArtKicker));
     y += LineHeight(kKicker) + Px(18.0f);

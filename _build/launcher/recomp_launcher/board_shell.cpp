@@ -153,7 +153,7 @@ void App::OnlineBoard(const ImRect& window) {
   const std::array<ImGuiID, 2> nav[] = {{id, id}};
   ColumnNav(nav);
   DrawParagraph(kText, ImVec2(left, y + Px(8.0f)), right - left, 1.4f, ink::kWarmQuiet,
-                "Online play uses your normal save. Only your Steam friends can reach this PC, and only while this is on. "
+                "One player on each PC: player 1. Online play uses your normal save. Only your Steam friends can reach this PC, and only while this is on. "
                 "Closing the launcher turns it off until you open it again.");
 }
 

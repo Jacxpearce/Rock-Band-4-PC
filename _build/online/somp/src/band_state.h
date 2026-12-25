@@ -52,6 +52,13 @@ struct OvershellStateUpdate {
     Profile profile;
 };
 
+// The skin of a player's track, from their own game: on readying up, and when they change it.
+struct TrackTextureUpdate {
+    Guid user{};
+    std::string texture; // empty: the plain track
+    uint64_t color = ~uint64_t{0};
+};
+
 // Someone who has readied up, at the index of their slot.
 struct Player {
     uint64_t peer = kNoPeer; // of the game, on the network
@@ -80,8 +87,8 @@ struct Player {
     Text name;
     Text account;
     std::array<bool, 6> flags1e7{false, false, false, true, false, false};
-    Text text1f0;
-    uint64_t id1f8 = ~uint64_t{0};
+    Text track_texture;
+    uint64_t track_color = ~uint64_t{0};
 };
 
 // Everyone in the session, ready or not.

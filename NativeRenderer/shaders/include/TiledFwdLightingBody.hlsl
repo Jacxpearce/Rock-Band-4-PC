@@ -95,6 +95,19 @@ float3 RB4_FWD_NAME(TiledFwdLightingParams p, MaterialParams m)
 #if RB4_FWD_OPAQUE
    float2 shadowUV = p.screenUV;
 #endif
+#if RB4_FWD_OPAQUE && RAY_TRACING
+   // The rays of the stage's own pixels: a material of another scene over it (the highway's gems) finds none of its own.
+   bool traced = LoadRays(uint2(floor(p.targetDimensions * p.screenUV)), pos.y / gCameraNearFarParams.y, normalize(n),
+                          smoothness);
+   if (traced)
+   {
+#if defined(RB4_HAIR)
+      radiance = radiance * sRayOpen + (environMask != 0u ? 0.5f : 0.0f) * m.color * sRayBounce;
+#else
+      radiance = radiance * sRayOpen + (environMask != 0u ? 1.0f : 0.0f) * diffuseColor * sRayBounce;
+#endif
+   }
+#endif
 
    // Point lights.
    for (uint i = 0; i < range.numLights[0]; ++i)
@@ -121,6 +134,9 @@ float3 RB4_FWD_NAME(TiledFwdLightingParams p, MaterialParams m)
       float3 toPoint;
       float3 ld = Rb4SphereLightDir(s, l.posCamSpace, l.bulbRadius, energy, toPoint, bulb);
       float falloff = Rb4FunctionTable(l.falloffParams.z, l.falloffParams.x * sqrt(dot(pl, pl)) + l.falloffParams.y);
+#if RB4_FWD_OPAQUE && RAY_TRACING
+      shadow *= RaySeen(Rb4LightId(id + i), false);
+#endif
       float atten = falloff * shadow * Rb4ClipPlane(l.clipPlaneCamSpace, pos);
 #if defined(RB4_SKIN)
       radiance += Rb4SkinLight(s, ld, l.lightWrapParams, energy, l.illumType) * (color * atten);
@@ -147,6 +163,9 @@ float3 RB4_FWD_NAME(TiledFwdLightingParams p, MaterialParams m)
       {
          shadow = gShadowMaps.SampleLevel(gSeparateSampler_Clamp_Bilinear, float3(shadowUV, round(float(l.shadowMapIndex))), 0.0f).x;
       }
+#endif
+#if RB4_FWD_OPAQUE && RAY_TRACING
+      shadow *= RaySeen(Rb4LightId(id + i), true);
 #endif
       float3 pl = mul(l.camToLightXfm, float4(pos, 1.0f));
       float plLen2 = dot(pl, pl);
@@ -209,6 +228,9 @@ float3 RB4_FWD_NAME(TiledFwdLightingParams p, MaterialParams m)
 
 #if RB4_FWD_OPAQUE
    float2 aoUV = p.screenUV + 0.5f / p.targetDimensions;
+#if RAY_TRACING
+   if (!traced)
+#endif
    radiance = gAmbientOcclusion.SampleLevel(gSeparateSampler_Clamp_Bilinear, aoUV, 0.0f).x * radiance;
 #endif
    radiance += m.emissive;

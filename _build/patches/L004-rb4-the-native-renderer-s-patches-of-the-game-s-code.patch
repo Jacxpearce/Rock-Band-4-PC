@@ -1,4 +1,4 @@
-From 9f5b2bf986254e071cc6d8d81c420b5e033cd120 Mon Sep 17 00:00:00 2001
+From f293490fd0a21eb071e7e4e6ec9485a1e506717b Mon Sep 17 00:00:00 2001
 From: RB4Recomp <rb4@local>
 Date: Tue, 22 Dec 2026 22:14:23 +0000
 Subject: [PATCH 4/4] rb4: the native renderer's patches of the game's code on
@@ -11,10 +11,10 @@ quality patches make it writable around the writes, as VirtualProtect does on Wi
  1 file changed, 21 insertions(+)
 
 diff --git a/src/rb4/renderer/backend.cpp b/src/rb4/renderer/backend.cpp
-index 90ab0be6..f62bf504 100644
+index 23cd28ae..221619fc 100644
 --- a/src/rb4/renderer/backend.cpp
 +++ b/src/rb4/renderer/backend.cpp
-@@ -26,6 +26,7 @@
+@@ -31,6 +31,7 @@
  #include <windows.h>
  #else
  #include <sys/mman.h>
@@ -22,8 +22,8 @@ index 90ab0be6..f62bf504 100644
  #endif
  #ifndef RB4_RENDERER_TEST
  #include "core/memory.h"
-@@ -793,6 +794,18 @@ void SetQuality() {
-     }
+@@ -894,6 +895,18 @@ void SetQuality() {
+     config[154] = picture.shadows ? own_shadows : 0;
  }
  
 +#ifndef _WIN32
@@ -38,17 +38,17 @@ index 90ab0be6..f62bf504 100644
 +}
 +#endif
 +
- // Those that are not: code in the game that returns at once, before it runs.
+ // Those that are not: code in the game that returns at once, before it runs; its own bytes again when they are on.
  void PatchQuality() {
-     const auto patch = [](u64 address, std::initializer_list<u8> bytes) {
-@@ -800,11 +813,15 @@ void PatchQuality() {
+     const auto patch = [](u64 address, bool ours, std::initializer_list<u8> bytes) {
+@@ -907,11 +920,15 @@ void PatchQuality() {
  #ifdef _WIN32
          DWORD protection = 0;
          VirtualProtect(at, bytes.size(), PAGE_EXECUTE_READWRITE, &protection);
 +#else
 +        GameCodeWritable(at, bytes.size(), true);
  #endif
-         std::copy(bytes.begin(), bytes.end(), at);
+         std::copy(wanted.begin(), wanted.end(), at);
  #ifdef _WIN32
          VirtualProtect(at, bytes.size(), protection, &protection);
          FlushInstructionCache(GetCurrentProcess(), at, bytes.size());
@@ -57,7 +57,7 @@ index 90ab0be6..f62bf504 100644
  #endif
      };
      const auto& picture = LauncherPicture();
-@@ -1100,6 +1117,8 @@ void Install(uintptr_t eboot_base) {
+@@ -1202,6 +1219,8 @@ void Install(uintptr_t eboot_base) {
      DWORD protection = 0;
      VirtualProtect(reinterpret_cast<void*>(eboot_base + kFirst), kLast - kFirst,
                     PAGE_EXECUTE_READWRITE, &protection);
@@ -66,7 +66,7 @@ index 90ab0be6..f62bf504 100644
  #endif
      std::unordered_set<u64> seen;
      size_t installed = 0;
-@@ -1136,6 +1155,8 @@ void Install(uintptr_t eboot_base) {
+@@ -1238,6 +1257,8 @@ void Install(uintptr_t eboot_base) {
                     &protection);
      FlushInstructionCache(GetCurrentProcess(), reinterpret_cast<void*>(eboot_base + kFirst),
                            kLast - kFirst);

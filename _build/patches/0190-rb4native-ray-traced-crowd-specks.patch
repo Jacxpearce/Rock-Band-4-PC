@@ -1,0 +1,76 @@
+From cf513f81f0cea9299a4da0e956a566bdefd983fa Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 25 Dec 2026 00:18:08 -0500
+Subject: [PATCH] rb4native: ray tracing: the bounced light on what moves is
+ averaged with its neighbours, no specks on the crowd
+
+---
+ .../host_shaders/rb4_rt_resolve.comp          | 34 ++++++++++++++++++-
+ 1 file changed, 33 insertions(+), 1 deletion(-)
+
+diff --git a/src/video_core/host_shaders/rb4_rt_resolve.comp b/src/video_core/host_shaders/rb4_rt_resolve.comp
+index 28330ea6..2714a076 100644
+--- a/src/video_core/host_shaders/rb4_rt_resolve.comp
++++ b/src/video_core/host_shaders/rb4_rt_resolve.comp
+@@ -28,6 +28,33 @@ layout(push_constant) uniform Push {
+     float old_far;            // 0: no last frame
+ };
+ 
++// The light from around, of the 5x5 rays there whose surface is as far; the ones turned otherwise count for less. A
++// lone ray that met the bright spot by a lamp would be a speck on what moves, which has few frames before it.
++vec3 Around(ivec2 q, ivec2 size, uvec4 ray, float depth) {
++    const vec2 normal = unpackUnorm4x8(ray.z).xy;
++    vec3 sum = vec3(0.0);
++    float weights = 0.0;
++    for (int y = -2; y <= 2; ++y) {
++        for (int x = -2; x <= 2; ++x) {
++            const ivec2 at = q + ivec2(x, y);
++            if (any(lessThan(at, ivec2(0))) || any(greaterThanEqual(at, size))) {
++                continue;
++            }
++            const uvec4 other = texelFetch(rays, at, 0);
++            if (other.w == 0 || abs(uintBitsToFloat(other.w) - depth) > 0.03 * depth) {
++                continue;
++            }
++            const vec3 light = texelFetch(bounce, at, 0).rgb;
++            const vec2 turned = abs(unpackUnorm4x8(other.z).xy - normal);
++            const float weight = max(0.05, 1.0 - 5.0 * max(turned.x, turned.y)) /
++                                 (1.0 + 0.5 * max(light.r, max(light.g, light.b)));
++            sum += weight * light;
++            weights += weight;
++        }
++    }
++    return sum / weights; // its own ray is one of them
++}
++
+ void main() {
+     const ivec2 q = ivec2(gl_GlobalInvocationID.xy), size = textureSize(rays, 0);
+     if (any(greaterThanEqual(q, size))) {
+@@ -38,6 +65,7 @@ void main() {
+     vec3 light = texelFetch(bounce, q, 0).rgb;
+     vec4 mirrored = texelFetch(reflection, q, 0);
+     float frames = 1.0;
++    vec3 kept_light = vec3(0.0);
+     if (depth > 0.0 && old_far > 0.0) {
+         const vec2 uv = (vec2(q) + 0.75) / vec2(size); // of the pixel 2q + 1
+         const vec4 e = mix(mix(extents[0], extents[1], uv.x), mix(extents[2], extents[3], uv.x), uv.y);
+@@ -53,11 +81,15 @@ void main() {
+                 max(turned.x, turned.y) < 0.12) {
+                 const vec4 kept = texelFetch(old_bounce, old, 0);
+                 frames = min(kept.w + 1.0, 24.0);
+-                light = mix(kept.rgb, light, 1.0 / frames);
++                kept_light = kept.rgb;
+                 mirrored = mix(texelFetch(old_reflection, old, 0), mirrored, 1.0 / min(frames, 16.0));
+             }
+         }
+     }
++    if (depth > 0.0 && frames < 8.0) {
++        light = Around(q, size, ray, depth);
++    }
++    light = mix(kept_light, light, 1.0 / frames);
+     imageStore(new_bounce, q, vec4(light, frames));
+     imageStore(new_reflection, q, mirrored);
+ }
+-- 
+2.43.0
+

@@ -3,6 +3,9 @@
 // for tiledlightsinterpolation.hlsl; the light model is TiledFwdLightingImpl.hlsl's, diffuse and specular apart.
 #include "Engine.hlsl"
 #include "../TiledLights.hlsl"
+#if RAY_TRACING
+#include "../RayTraced.hlsl"
+#endif
 Texture2DArray gCookies2D : register(t0);
 Texture2DArray gCookies2DRendered : register(t1);
 Texture2DArray gCookiesCube : register(t2);
@@ -99,6 +102,12 @@ bool Flat(uint2 p)
    return flat;
 }
 
+
+#if RAY_TRACING
+#define RAY_SEEN(id, spot) RaySeen(id, spot)
+#else
+#define RAY_SEEN(id, spot) 1.0f
+#endif
 struct Surface
 {
    float3 position; // camera space
@@ -176,14 +185,14 @@ void Multiply(float amount, float3 color, inout Light light)
    light.diffuse *= by;
    light.specular *= by;
 }
-void PointLight(Surface s, uint id, bool multiply, inout Light light)
+void PointLight(Surface s, uint id, bool multiply, float seen, inout Light light)
 {
    CSLightPoint l = gPointLights[id];
    if ((l.environBits & s.environ) == 0)
       return;
    float3 local = mul(l.camToLightXfm, float4(s.position, 1.0f));
    float falloff = FunctionTable(l.falloffParams.z, l.falloffParams.x * length(local) + l.falloffParams.y) *
-                   Shadow(s, l.shadowMapIndex) * InFront(l.clipPlaneCamSpace, s.position);
+                   seen * Shadow(s, l.shadowMapIndex) * InFront(l.clipPlaneCamSpace, s.position);
    if (falloff <= 0.0f)
       return;
    float energy;
@@ -199,7 +208,7 @@ void PointLight(Surface s, uint id, bool multiply, inout Light light)
    else
       Shade(s, direction, wrapped, energy, l.illumType, color * (falloff * wrapped), light);
 }
-void SpotLight(Surface s, uint id, bool multiply, inout Light light)
+void SpotLight(Surface s, uint id, bool multiply, float seen, inout Light light)
 {
    CSLightSpot l = gSpotLights[id];
    if ((l.environBits & s.environ) == 0)
@@ -210,7 +219,7 @@ void SpotLight(Surface s, uint id, bool multiply, inout Light light)
                                  max(distance - l.distanceFalloffParams.w, 0.0f) + l.distanceFalloffParams.y) *
                    FunctionTable(l.angleFalloffParams.z,
                                  l.angleFalloffParams.x * -local.z / distance + l.angleFalloffParams.y) *
-                   Shadow(s, (l.shadowCastContext & 2) != 0 ? l.shadowMapIndex : -1) *
+                   seen * Shadow(s, (l.shadowCastContext & 2) != 0 ? l.shadowMapIndex : -1) *
                    (local.z <= -l.distanceFalloffParams.w ? 1.0f : 0.0f) * InFront(l.clipPlaneCamSpace, s.position);
    if (falloff <= 0.0f)
       return;
@@ -322,6 +331,19 @@ void LightPixel(uint entry, CSLightIdRange range)
    Light light = (Light)0;
    if (s.environ != 0)
       light = Probes(s, range.startIndex, range.numProbes);
+#if RAY_TRACING
+   // The light from around, by the space around and what comes off the things there; each light by its own rays.
+   LoadRays(interpolated ? p + 1 : p, depth, s.normal, s.smoothness);
+   if (s.environ != 0)
+   {
+      // A reflection takes the place of the probes', with their share of it (Probes).
+      float nv = dot(s.normal, s.toEye);
+      float grazing = 1.0f - lerp(0.251f * nv + 0.25f, nv, s.smoothness), grazing2 = grazing * grazing;
+      float3 mirrored = (abs(grazing) * grazing2 * grazing2 * s.inverseF0 + 1.0f) * (s.smoothness * (nv - 0.25f) + 0.25f);
+      light.diffuse = light.diffuse * sRayOpen + sRayBounce;
+      light.specular = light.specular * (sRayOpen * (1.0f - sRayReflection.w)) + mirrored * sRayReflection.rgb;
+   }
+#endif
 
    float smoothness = saturate(s.smoothness), roughness = 1.0f - 0.94f * smoothness;
    s.alpha = roughness * roughness;
@@ -329,22 +351,24 @@ void LightPixel(uint entry, CSLightIdRange range)
    s.visibleEye = saturate(dot(s.normal, s.toEye)) * (1.0f - s.k) + s.k;
    uint first = range.startIndex + range.numProbes, i;
    for (i = 0; i < range.numLights[0]; ++i)
-      PointLight(s, LightId(first + i), false, light);
+      PointLight(s, LightId(first + i), false, RAY_SEEN(LightId(first + i), false), light);
    first += range.numLights[0];
    for (i = 0; i < range.numLights[2]; ++i)
-      SpotLight(s, LightId(first + i), false, light);
+      SpotLight(s, LightId(first + i), false, RAY_SEEN(LightId(first + i), true), light);
    first += range.numLights[2];
    for (i = 0; i < uint(gNumDirectionalLights.x); ++i)
       DirectionalLight(s, i, light);
 
+#if !RAY_TRACING
    float open = gAmbientOcclusion.SampleLevel(gAmbientOcclusionSampler, gDimensions.zw * float2(p + 1), 0.0f).x;
    light.diffuse *= open;
    light.specular *= open;
+#endif
    for (i = 0; i < range.numLights[1]; ++i)
-      PointLight(s, LightId(first + i), true, light);
+      PointLight(s, LightId(first + i), true, 1.0f, light);
    first += range.numLights[1];
    for (i = 0; i < range.numLights[3]; ++i)
-      SpotLight(s, LightId(first + i), true, light);
+      SpotLight(s, LightId(first + i), true, 1.0f, light);
 
    if (all((p & 1) == 0))
    {

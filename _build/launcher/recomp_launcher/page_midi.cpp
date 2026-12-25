@@ -62,12 +62,27 @@ State& S() {
 bool g_shown = false;            // the rows drew this frame (the UI's thread)
 std::atomic<uint64_t> g_hit{0};  // count << 16 | note << 8 | velocity
 
+std::mutex g_together_mutex;
+std::vector<Hit> g_together;
+Clock::time_point g_together_since{};
+
+void AddTogether(int note, int velocity) {
+  std::scoped_lock lock{g_together_mutex};
+  const auto now = Clock::now();
+  if (now - g_together_since > std::chrono::milliseconds(30) || g_together.size() >= 8) {
+    g_together.clear();
+    g_together_since = now;
+  }
+  g_together.push_back({0, note, velocity});
+}
+
 #ifdef _WIN32
 void CALLBACK OnMidi(HMIDIIN, UINT message, DWORD_PTR, DWORD_PTR data, DWORD_PTR) {
   if (message != MIM_DATA || (data & 0xF0) != 0x90) return;
   const uint64_t note = (data >> 8) & 0x7F;
   const uint64_t velocity = (data >> 16) & 0x7F;
   if (velocity == 0) return;  // a note off
+  AddTogether(int(note), int(velocity));
   uint64_t was = g_hit.load();
   while (!g_hit.compare_exchange_weak(was, (((was >> 16) + 1) << 16) | (note << 8) | velocity)) {
   }
@@ -209,6 +224,7 @@ std::vector<Source> ReadSources(Alsa& alsa, snd_seq_t* seq) {
 
 void OnNote(int note, int velocity) {
   if (velocity == 0) return;  // a note off
+  AddTogether(note & 0x7F, velocity & 0x7F);
   uint64_t was = g_hit.load();
   while (!g_hit.compare_exchange_weak(was, (((was >> 16) + 1) << 16) | (uint64_t(note & 0x7F) << 8) |
                                                 uint64_t(velocity & 0x7F))) {
@@ -357,6 +373,11 @@ Hit LastHit() {
   return {unsigned(hit >> 16), int(hit >> 8) & 0x7F, int(hit) & 0x7F};
 }
 
+std::vector<Hit> Together() {
+  std::scoped_lock lock{g_together_mutex};
+  return g_together;
+}
+
 void EndFrame(bool game_running) {
   if (!g_shown || game_running) {
     State& s = S();
@@ -440,9 +461,56 @@ int UsualPad(int note) {
   return -1;
 }
 
+int NoPad() { return int(Pads().size()) - 1; }  // "Plays nothing"
+
+// Whether a pad still has a note only because the usual kits send it.
+bool HasUsualNotes(const std::map<int, int>& notes) {
+  for (const Pad& pad : Pads()) {
+    for (int note : pad.notes) {
+      if (!notes.count(note)) return true;
+    }
+  }
+  return false;
+}
+
+// Takes every note from a pad: a usual one plays nothing then, instead of coming back.
+void TakeNotes(std::map<int, int>& notes, int pad) {
+  for (int note : Pads()[size_t(pad)].notes) notes.try_emplace(note, pad);
+  std::erase_if(notes, [pad](const auto& entry) { return entry.second == pad && UsualPad(entry.first) < 0; });
+  for (auto& [note, its_pad] : notes) {
+    if (its_pad == pad) its_pad = NoPad();
+  }
+}
+
 int PadOf(const std::map<int, int>& notes, int note) {
   const auto given = notes.find(note);
   return given != notes.end() ? given->second : UsualPad(note);
+}
+
+// midi_drums_pad_velocity ("Ride=45,Hihat=30"): pad (Pads' index) to its lightest hit.
+std::map<int, int> VelocitiesOf(const std::string& text) {
+  std::map<int, int> velocities;
+  for (size_t at = 0; at < text.size();) {
+    const size_t end = std::min(text.find(',', at), text.size());
+    const std::string entry = text.substr(at, end - at);
+    at = end + 1;
+    const size_t equals = entry.find('=');
+    if (equals == std::string::npos) continue;
+    const int velocity = std::atoi(entry.c_str() + equals + 1);
+    const auto& pads = Pads();
+    for (size_t p = 0; p + 1 < pads.size(); ++p) {
+      if (entry.substr(0, equals) == pads[p].piece && velocity > 0 && velocity < 128) velocities[int(p)] = velocity;
+    }
+  }
+  return velocities;
+}
+
+std::string VelocitiesText(const std::map<int, int>& velocities) {
+  std::string text;
+  for (const auto& [pad, velocity] : velocities) {
+    text += (text.empty() ? "" : ",") + std::string(Pads()[size_t(pad)].piece) + "=" + std::to_string(velocity);
+  }
+  return text;
 }
 
 // The menus' buttons a pad can press (src/input/midi_drums.cpp's MenuButtons), in the rows' order.
@@ -522,6 +590,7 @@ void App::MidiControlRows(std::vector<ControlRow>& rows) {
   midi_kit::Listen(o.midi_device);
   const midi_kit::Hit hit = midi_kit::LastHit();
   std::map<int, int> notes = NotesOf(o.midi_notes);
+  const std::map<int, int> velocities = VelocitiesOf(o.midi_pad_velocity);
 
   // The pad waiting for its note takes the first one hit.
   std::map<int, int> menu_notes = MenuNotesOf(o.midi_menu_notes);
@@ -531,11 +600,7 @@ void App::MidiControlRows(std::vector<ControlRow>& rows) {
     StopListening();
     Changed();
   } else if (midi_listen_ >= 0 && hit.count != midi_listen_seen_) {
-    if (UsualPad(hit.note) == midi_listen_) {
-      notes.erase(hit.note);
-    } else {
-      notes[hit.note] = midi_listen_;
-    }
+    notes[hit.note] = midi_listen_;
     o.midi_notes = NotesText(notes);
     StopListening();
     Changed();
@@ -614,7 +679,8 @@ void App::MidiControlRows(std::vector<ControlRow>& rows) {
     row.id = "midi_lightest";
     row.label = "Lightest hit that counts";
     row.desc = "Hits softer than this are ignored (a MIDI kit sends 1 to 127). Raise it when hitting one pad sets off "
-               "another; lower it when soft notes are missed. The last hit, below, shows how hard yours are.";
+               "another; lower it when soft notes are missed. The last hit, below, shows how hard yours are. Each pad can "
+               "have its own, further down.";
     row.wrap = false;
     int index = 0;
     for (size_t i = 0; i < std::size(kLightest); ++i) {
@@ -625,6 +691,29 @@ void App::MidiControlRows(std::vector<ControlRow>& rows) {
     row.default_index = 2;
     row.apply = [this](int i) {
       settings_.o.midi_min_velocity = kLightest[i];
+      Changed();
+    };
+    rows.push_back(std::move(row));
+  }
+  {
+    static constexpr int kPercent[] = {0, 25, 35, 45, 60};
+    ControlRow row;
+    row.kind = ControlRow::Kind::kChoice;
+    row.id = "midi_crosstalk";
+    row.label = "Ignore crosstalk";
+    row.desc = "Hitting one pad can shake another into a hit of its own, which breaks a combo. This ignores a hit that is "
+               "much softer than one on another pad at the same moment (30 ms). At 35 %, a hit of 100 hides others softer "
+               "than 35. Set too high, it hides soft notes you play together with loud ones. The kick is never hidden.";
+    row.wrap = false;
+    row.values = {t_.off, "25 %", "35 %", "45 %", "60 %"};
+    int index = 0;
+    for (size_t i = 0; i < std::size(kPercent); ++i) {
+      if (kPercent[i] <= o.midi_crosstalk) index = int(i);
+    }
+    row.index = index;
+    row.default_index = 0;
+    row.apply = [this](int i) {
+      settings_.o.midi_crosstalk = kPercent[i];
       Changed();
     };
     rows.push_back(std::move(row));
@@ -641,14 +730,59 @@ void App::MidiControlRows(std::vector<ControlRow>& rows) {
       row.values = {midi_kit::Looking() ? "Looking for the kit\xE2\x80\xA6" : "Hit a pad"};
     } else {
       const int pad = PadOf(notes, hit.note);
+      const auto lightest = [&](int p) {
+        const auto own_velocity = velocities.find(p);
+        return own_velocity != velocities.end() ? own_velocity->second : o.midi_min_velocity;
+      };
+      // More than one pad from one stroke: crosstalk, unless they were hit together.
+      if (const std::vector<midi_kit::Hit> together = midi_kit::Together(); together.size() > 1) {
+        std::string all;
+        for (const midi_kit::Hit& one : together) {
+          const int its_pad = PadOf(notes, one.note);
+          all += (all.empty() ? "" : ", ") + std::string(its_pad < 0 ? "no pad" : Pads()[size_t(its_pad)].label) + " " +
+                 std::to_string(one.velocity);
+        }
+        row.desc = "At the same moment: " + all + ". If you hit only one of them, the others are crosstalk: use Ignore "
+                   "crosstalk, or raise the lightest hit of the pad that should not have played.";
+      }
       row.values = {"Note " + std::to_string(hit.note) + " \xC2\xB7 " + std::to_string(hit.velocity) + " \xC2\xB7 " +
                     (pad < 0 ? "no pad"
-                     : hit.velocity < o.midi_min_velocity ? "too soft"
-                                                          : Pads()[size_t(pad)].label)};
+                     : hit.velocity < lightest(pad) ? "too soft"
+                                                    : Pads()[size_t(pad)].label)};
       if (const auto menu = menu_notes.find(hit.note); menu != menu_notes.end()) {
         row.values[0] += std::string(" \xC2\xB7 menus: ") + kMenuControls[menu->second].label;
       }
     }
+    rows.push_back(std::move(row));
+  }
+
+  {
+    ControlRow row;
+    row.kind = ControlRow::Kind::kChoice;
+    row.id = "midi_usual_notes";
+    row.section = t_.section_song;
+    row.group = "Pads and cymbals";
+    row.group_note = "already set for most kits";
+    row.label = "Preset notes";
+    row.desc = "The notes most kits send are given to the pads already. None empties every pad, those you assigned "
+               "yourself too, for you to assign them all below. To empty a single pad, clear it.";
+    row.values = {"Most kits", "None"};
+    row.index = HasUsualNotes(notes) ? 0 : 1;
+    row.default_index = 0;
+    row.apply = [this](int index) {
+      std::map<int, int> kept = NotesOf(settings_.o.midi_notes);
+      if (index == 0) {
+        std::erase_if(kept, [](const auto& entry) { return entry.second == NoPad() && UsualPad(entry.first) >= 0; });
+      } else {
+        kept.clear();
+        for (const Pad& pad : Pads()) {
+          for (int note : pad.notes) kept[note] = NoPad();
+        }
+      }
+      settings_.o.midi_notes = NotesText(kept);
+      StopListening();
+      Changed();
+    };
     rows.push_back(std::move(row));
   }
 
@@ -659,20 +793,16 @@ void App::MidiControlRows(std::vector<ControlRow>& rows) {
     for (const auto& [note, pad] : notes) {
       if (pad == p) own.push_back(note);
     }
-    const bool given = !own.empty();
     for (int note : pads[size_t(p)].notes) {
       if (!notes.count(note)) own.push_back(note);
     }
     ControlRow row;
     row.kind = ControlRow::Kind::kBind;
     row.id = std::string("midi_") + pads[size_t(p)].piece;
-    if (p == 0) {
-      row.section = t_.section_song;
-      row.group = "Pads and cymbals";
-      row.group_note = "already set for most kits";
-    }
     row.label = pads[size_t(p)].label;
-    row.desc = std::string(pads[size_t(p)].desc) + " To change what plays it, assign it and hit that pad on the kit.";
+    row.desc = std::string(pads[size_t(p)].desc) +
+               (p == NoPad() ? " Clear gives the usual notes back to their pads."
+                             : " Assign it and hit a pad on the kit to add that pad's note. Clear takes all its notes away.");
     row.dot = pads[size_t(p)].dot;
     row.slot_name = "Notes";
     ControlSlot slot;
@@ -689,15 +819,49 @@ void App::MidiControlRows(std::vector<ControlRow>& rows) {
       midi_listen_seen_ = midi_kit::LastHit().count;
       listen_started_ = std::chrono::steady_clock::now();
     };
-    // Back to the usual notes; nothing to do while it has only those.
-    if (given) {
-      row.clear = [this, p](int) {
-        std::map<int, int> kept = NotesOf(settings_.o.midi_notes);
+    row.clear = [this, p](int) {
+      std::map<int, int> kept = NotesOf(settings_.o.midi_notes);
+      if (p == NoPad()) {
         std::erase_if(kept, [p](const auto& entry) { return entry.second == p; });
-        settings_.o.midi_notes = NotesText(kept);
-        Changed();
-      };
+      } else {
+        TakeNotes(kept, p);
+      }
+      settings_.o.midi_notes = NotesText(kept);
+      Changed();
+    };
+    rows.push_back(std::move(row));
+  }
+
+  // Each pad's own lightest hit; the last of the pads plays nothing.
+  for (int p = 0; p + 1 < int(pads.size()); ++p) {
+    static constexpr int kOwn[] = {0, 1, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55, 60, 70, 80, 90, 100};
+    ControlRow row;
+    row.kind = ControlRow::Kind::kChoice;
+    row.id = std::string("midi_velocity_") + pads[size_t(p)].piece;
+    if (p == 0) {
+      row.group = "Lightest hit of each pad";
+      row.group_note = "for a pad that plays too easily, or not easily enough";
     }
+    row.label = pads[size_t(p)].label;
+    row.desc = "Softer hits on this pad are ignored. Hit it as softly as you play and watch Last hit, above, then choose a "
+               "little less. The kit's own is Lightest hit that counts.";
+    row.dot = pads[size_t(p)].dot;
+    row.wrap = false;
+    const auto own_velocity = velocities.find(p);
+    int index = 0;
+    for (size_t i = 0; i < std::size(kOwn); ++i) {
+      row.values.push_back(i == 0 ? "As the kit (" + std::to_string(o.midi_min_velocity) + ")" : std::to_string(kOwn[i]));
+      if (own_velocity != velocities.end() && kOwn[i] <= own_velocity->second) index = int(i);
+    }
+    row.index = index;
+    row.default_index = 0;
+    row.apply = [this, p](int i) {
+      std::map<int, int> kept = VelocitiesOf(settings_.o.midi_pad_velocity);
+      kept.erase(p);
+      if (i > 0) kept[p] = kOwn[i];
+      settings_.o.midi_pad_velocity = VelocitiesText(kept);
+      Changed();
+    };
     rows.push_back(std::move(row));
   }
 
@@ -747,7 +911,7 @@ void App::OpenMidiTips() {
            {"Choose the player under Played by, then hit each pad and watch Last hit.",
             "If a pad plays the wrong thing, assign it: choose the row, press A and hit the pad.",
             "To use the kit in the menus, give pads a button under In the menus. They still play notes in songs.",
-            "Two notes from one hit, or notes you did not play: raise Lightest hit that counts."});
+            "Two notes from one hit, or notes you did not play: use Ignore crosstalk, or raise that pad's lightest hit."});
 }
 
 #endif

@@ -1,0 +1,42 @@
+From 81185fea940ad11276f22ffecd1f0142c9b5ee13 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 25 Dec 2026 00:01:21 -0500
+Subject: [PATCH] rb4native: the lyrics' box ends before the score
+
+---
+ src/rb4native/host/lyrics.cpp | 11 ++++++-----
+ 1 file changed, 6 insertions(+), 5 deletions(-)
+
+diff --git a/src/rb4native/host/lyrics.cpp b/src/rb4native/host/lyrics.cpp
+index e0337771..3f76cda0 100644
+--- a/src/rb4native/host/lyrics.cpp
++++ b/src/rb4native/host/lyrics.cpp
+@@ -141,7 +141,10 @@ public:
+         const float centre = viewport->Pos.x + viewport->Size.x * 0.5f;
+         // A screen wider than 16:9 has no wider lines.
+         const float screen = std::min(viewport->Size.x, viewport->Size.y * 16.0f / 9.0f);
+-        const float widest = screen * 0.80f;
++        // The box ends before the game's score, which begins 0.287 of the screen right of its middle. Longer lines are
++        // written smaller.
++        const float half = screen * 0.275f, pad = 26.0f * k;
++        const float widest = 2.0f * (half - pad);
+         const auto width = [&](const Line& line, float size) {
+             float w = 0.0f;
+             for (const auto& s : line.syllables) w += font->CalcTextSizeA(size, FLT_MAX, 0.0f, s.text.c_str()).x;
+@@ -156,11 +159,9 @@ public:
+         if (w > widest) size *= widest / w;
+         const float next_w = next ? width(*next, small) : 0.0f;
+         if (next_w > widest) small *= widest / next_w;
+-        const float line_w = std::min(w, widest), row = std::max(line_w, std::min(next_w, widest));
+-        const float top = viewport->Pos.y + 26.0f * k, pad = 26.0f * k;
++        const float line_w = std::min(w, widest);
++        const float top = viewport->Pos.y + 26.0f * k;
+         const float bottom = top + 62.0f * k + (next ? 40.0f * k : 0.0f);
+-        // One width for most lines, wider for the longest.
+-        const float half = std::max(row * 0.5f + pad, screen * 0.36f);
+         if (g_box) {
+             draw->AddRectFilled(ImVec2(centre - half, top - 4.0f * k), ImVec2(centre + half, bottom),
+                                 IM_COL32(0, 0, 0, 150), 16.0f * k);
+-- 
+2.43.0
+

@@ -62,6 +62,7 @@ private:
         SongIds disc_songs; // named on joining only; readying up names the add-on songs
         ChangeSettings settings;
         Profile profile;
+        TrackTextureUpdate track;
         bool with_band = true;
         bool confirmed = false; // the setlist
         Loaded loaded = Loaded::NotYet;

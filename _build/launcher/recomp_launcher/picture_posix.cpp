@@ -150,9 +150,9 @@ void Chunk(std::vector<uint8_t>& png, const char type[4], const std::vector<uint
 
 }  // namespace
 
-std::optional<Rgba> DecodePicture(const std::vector<uint8_t>& file) { return FromMemory(file.data(), file.size(), 1024); }
+std::optional<Rgba> DecodePicture(const std::vector<uint8_t>& file) { return FromMemory(file.data(), file.size(), 4096); }
 
-std::optional<Rgba> LoadPicture(const std::filesystem::path& path) { return FromFile(path, 1024); }
+std::optional<Rgba> LoadPicture(const std::filesystem::path& path) { return FromFile(path, 4096); }
 
 std::optional<Rgba> LoadSquarePicture(const std::filesystem::path& path, int size) {
   std::optional<Rgba> picture = FromFile(path, 0);

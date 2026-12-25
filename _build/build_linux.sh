@@ -8,7 +8,7 @@
 # PulseAudio and udev (Ubuntu: libx11-dev libxrandr-dev libxcursor-dev libxi-dev libxext-dev
 # libwayland-dev libxkbcommon-dev libasound2-dev libpulse-dev libudev-dev). For the DLC tab's song
 # converters also wget, the .NET 8 SDK (dotnet-sdk-8.0) and Pango; see build_convert_tools_linux.sh.
-# Output: build-linux/RB4 and build-linux/"Rock Band 4 Launcher", with fonts/, native_shaders/,
+# Output: build-linux/RB4 and build-linux/"Rock Band 4 Launcher", with fonts/, logos/, native_shaders/,
 # forgetool/ and onyx/ beside them. Log: build-linux.log.
 #
 # build_linux_portable.sh runs it in a container of an older distribution, with these set:
@@ -79,6 +79,9 @@ mkdir -p "$build/fonts"
 fonts="$root/launcher/recomp_launcher/fonts"
 cp -f "$fonts"/Oswald-SemiBold.ttf "$fonts"/SourceSans3-Regular.ttf "$fonts"/SourceSans3-SemiBold.ttf \
     "$fonts"/OFL-*.txt "$build/fonts/"
+# And the logos it puts on the title screen and in the main menu (options.cpp's LauncherResource).
+mkdir -p "$build/logos"
+cp -f "$root"/launcher/res/logo_*.png "$build/logos/"
 # The native renderer's shader headers (NativeRenderer/shaders/include): RB4 compiles the game's
 # material shaders against them, as build_all.ps1 ships them.
 mkdir -p "$build/native_shaders/include"

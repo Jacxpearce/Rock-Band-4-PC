@@ -1,0 +1,349 @@
+From b476e18eeada68220df7d072a685ce7a99863ca0 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Thu, 24 Dec 2026 22:33:34 -0500
+Subject: [PATCH] rb4 ray tracing: lights behind one-sided walls and in long
+ lamps shine, no copies left of what moves, cut-out materials left out, less
+ noise
+
+---
+ src/rb4/renderer/gpu.cpp                      | 19 ++++++-
+ src/rb4/renderer/raytrace.cpp                 | 56 ++++++++++++++++++-
+ src/rb4/renderer/raytrace.h                   |  2 +
+ src/video_core/host_shaders/rb4_rt_light.comp | 40 +++++++++----
+ .../host_shaders/rb4_rt_resolve.comp          |  4 +-
+ 5 files changed, 103 insertions(+), 18 deletions(-)
+
+diff --git a/src/rb4/renderer/gpu.cpp b/src/rb4/renderer/gpu.cpp
+index b73f18ad..6a9fbf13 100644
+--- a/src/rb4/renderer/gpu.cpp
++++ b/src/rb4/renderer/gpu.cpp
+@@ -451,12 +451,24 @@ struct Program {
+     StageIndex stage = kVertex;
+     bool clip_distances = false;
+     bool highway = false; // the track skins' material (Highway, below)
++    bool cut_out = false; // leaves pixels out by its texture
+     vk::Pipeline compute;
+     vk::PipelineLayout compute_layout;
+ };
+ 
+ namespace {
+ 
++// How often a pixel program leaves its pixel out. One that clips by planes does so once for them.
++u32 CountDiscards(const std::vector<u32>& spirv) {
++    constexpr u32 kKill = 252, kTerminate = 4416, kDemote = 5380;
++    u32 count = 0;
++    for (size_t i = 5; i < spirv.size(); i += std::max(spirv[i] >> 16, 1u)) {
++        const u32 op = spirv[i] & 0xFFFF;
++        count += op == kKill || op == kTerminate || op == kDemote;
++    }
++    return count;
++}
++
+ vk::PipelineCache g_pipeline_cache;
+ std::atomic<size_t> g_num_pipelines = 0;
+ 
+@@ -537,6 +549,8 @@ Program* ProgramOf(u64 hash, StageIndex stage, bool clip_distances) {
+                  program->highway = stage == kPixel &&
+                                     NativeMaterials::MaterialOf(hash) ==
+                                         "ps4/track/shared/track_skin_swap.sgraph_ps4ps4";
++                 program->cut_out =
++                     stage == kPixel && CountDiscards(source->spirv) > (clip_distances ? 1u : 0u);
+                  program->reflection = std::move(source->reflection);
+                  program->module = Check(g_device.device.createShaderModule(
+                                              {.codeSize = source->spirv.size() * 4,
+@@ -2017,7 +2031,8 @@ void DrawMesh(const Draw& draw) {
+                                  draw.wide_indices ? vk::IndexType::eUint32
+                                                    : vk::IndexType::eUint16);
+         commands.drawIndexed(draw.index_count, draw.instance_count, draw.first_index, 0, 0);
+-        if (Rt::On() && draw.mesh_vertices && draw.instances && WritesDepth() &&
++        // What is cut out of a card by its texture (hair, nets) would be the whole card to a ray.
++        if (Rt::On() && draw.mesh_vertices && draw.instances && WritesDepth() && !(pixel && pixel->cut_out) &&
+             (draw.vertex_type & 3) >= 2 && std::ranges::any_of(t.colors, [](const Target& c) {
+                 return c.image && c.image->desc.name == "GBuffer Pixel Normals";
+             })) {
+@@ -2031,6 +2046,8 @@ void DrawMesh(const Draw& draw) {
+                          .colored = std::ranges::any_of(t.colors, [](const Target& c) {
+                              return c.image && c.image->desc.name == "GBuffer Color";
+                          }),
++                         .two_sided = g_state.cull != 1 && g_state.cull != 2,
++                         .counter_clockwise = g_state.counter_clockwise == (g_state.cull != 2),
+                          .bounds = draw.mesh_bounds,
+                          .instances = static_cast<const u8*>(draw.instances),
+                          .instance_count = draw.instance_count,
+diff --git a/src/rb4/renderer/raytrace.cpp b/src/rb4/renderer/raytrace.cpp
+index 8e5052c3..6f7ca744 100644
+--- a/src/rb4/renderer/raytrace.cpp
++++ b/src/rb4/renderer/raytrace.cpp
+@@ -159,6 +159,7 @@ struct Mesh {
+     StructureRef structure;
+     u32 slot = 0;
+     u64 number = 0; // no other mesh's: a later one can have its buffers' addresses
++    bool moves = false; // was seen to: a guitar, a turning lamp
+     std::vector<std::shared_ptr<Skin>> skins; // by turn
+     bool Gone() const {
+         return vertices.expired() || indices.expired();
+@@ -186,6 +187,8 @@ struct Placed {
+     u32 vertex_type = 0;
+     bool wide_indices = false;
+     bool colored = true;
++    bool two_sided = false;
++    bool counter_clockwise = true; // SceneDraw's
+     std::chrono::steady_clock::time_point seen{};
+ };
+ std::vector<Placed> g_placed;
+@@ -197,6 +200,16 @@ struct InstanceInfo {
+ };
+ static_assert(sizeof(InstanceInfo) == kSlotBytes);
+ 
++float Determinant(const float* rows) { // of three rows of four
++    return rows[0] * (rows[5] * rows[10] - rows[6] * rows[9]) - rows[1] * (rows[4] * rows[10] - rows[6] * rows[8]) +
++           rows[2] * (rows[4] * rows[9] - rows[5] * rows[8]);
++}
++
++float Distance2(const Transform& a, const Transform& b) {
++    const float x = a[3] - b[3], y = a[7] - b[7], z = a[11] - b[11];
++    return x * x + y * y + z * z;
++}
++
+ bool Skinned(u32 vertex_type) {
+     return vertex_type == 3 || vertex_type == 7;
+ }
+@@ -470,9 +483,12 @@ namespace {
+ // have none yet, or moved, are to be built.
+ void Place(const float* camera, std::vector<Build>& builds) {
+     const auto now = std::chrono::steady_clock::now();
++    static auto last = now; // the scene before this one
+     std::vector<Placed> placed;
+     std::set<std::pair<MeshKey, Transform>> here;
+     std::set<const Skin*> posed;
++    std::map<MeshKey, std::vector<Transform>> drawn; // the meshes without a skeleton
++    std::vector<Transform> bodies;                   // where the skeletons stand
+     size_t new_meshes = 0;
+     for (const auto& c : g_scene) {
+         const auto& d = c.draw;
+@@ -509,9 +525,16 @@ void Place(const float* camera, std::vector<Build>& builds) {
+                      .vertex_type = d.vertex_type,
+                      .wide_indices = d.wide_indices,
+                      .colored = d.colored,
++                     .two_sided = d.two_sided,
++                     .counter_clockwise = d.counter_clockwise,
+                      .seen = now};
+             FindBall(p, c.bounds);
+             here.insert({p.mesh, t});
++            if (c.skin) {
++                bodies.push_back(t);
++            } else {
++                drawn[p.mesh].push_back(t);
++            }
+             placed.push_back(std::move(p));
+         }
+     }
+@@ -525,10 +548,31 @@ void Place(const float* camera, std::vector<Build>& builds) {
+             age > (p.skin ? std::chrono::seconds{3} : std::chrono::seconds{20}) || InView(p, camera)) {
+             continue;
+         }
++        // Not where it was: a part of a body that is still drawn, in the pose it had, or a thing that is drawn a
++        // little further now. Either would stand in the light of what it is a part of.
++        if (p.skin) {
++            constexpr float kNear = 1.0f;
++            if (std::ranges::any_of(bodies,
++                                    [&](const auto& t) { return Distance2(t, p.transform) < kNear * kNear; })) {
++                continue;
++            }
++        } else {
++            const auto now_at = drawn.find(p.mesh);
++            const float near = std::max(0.3f, 0.5f * p.radius);
++            if (now_at != drawn.end() && p.seen == last && std::ranges::any_of(now_at->second, [&](const auto& t) {
++                    return Distance2(t, p.transform) < near * near;
++                })) {
++                mesh->second.moves = true;
++            }
++            if (mesh->second.moves && (now_at != drawn.end() || age > std::chrono::milliseconds{500})) {
++                continue;
++            }
++        }
+         placed.push_back(std::move(p));
+     }
+     placed.resize(std::min<size_t>(placed.size(), kMaxInstances));
+     g_placed = std::move(placed);
++    last = now;
+ }
+ 
+ // The images the rays are written to, and the last frame's.
+@@ -566,6 +610,8 @@ Traced Trace(vk::CommandBuffer commands, const TraceInputs& in) {
+         return true;
+     });
+ 
++    // The camera's own axes, right, ahead and up, are not a mirror's: only the world's could be.
++    const bool mirrored_view = Determinant(in.camera_data + 40) < 0.0f;
+     std::vector<vk::AccelerationStructureInstanceKHR> instances;
+     std::vector<InstanceInfo> infos;
+     for (const auto& p : g_placed) {
+@@ -583,8 +629,12 @@ Traced Trace(vk::CommandBuffer commands, const TraceInputs& in) {
+         std::memcpy(&instance.transform, p.transform.data(), 48);
+         instance.instanceCustomIndex = u32(infos.size()) & 0xFFFFFF;
+         instance.mask = 0xFF;
+-        instance.flags =
+-            VkGeometryInstanceFlagsKHR(VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR);
++        // A ray knows a triangle's sides by the mesh's own space.
++        const bool mirrored = (Determinant(p.transform.data()) < 0.0f) != mirrored_view;
++        instance.flags = p.two_sided ? VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR
++                         : p.counter_clockwise == mirrored
++                             ? VK_GEOMETRY_INSTANCE_TRIANGLE_FRONT_COUNTERCLOCKWISE_BIT_KHR
++                             : 0;
+         instance.accelerationStructureReference = structure->address;
+         instances.push_back(instance);
+         infos.push_back({.vertices = Gpu::AddressOf(p.skin ? p.skin->positions : vertices),
+@@ -683,7 +733,7 @@ Traced Trace(vk::CommandBuffer commands, const TraceInputs& in) {
+     std::vector<Bound> bound{in.linear_depth, in.normals, in.stencil, in.colors, in.emissive, in.function_table,
+                              in.points, in.spots, in.light_ids, in.ranges, info, meshes, in.camera, in.lights};
+     bound.insert(bound.end(), outputs.begin(), outputs.end());
+-    const LightPush push{.reach = in.open_space ? 1.0f : 0.0f,
++    const LightPush push{.reach = in.open_space ? 0.5f : 0.0f,
+                          .frame = pictures.frame,
+                          .num_points = std::min(in.num_points, 256u),
+                          .num_spots = std::min(in.num_spots, 256u),
+diff --git a/src/rb4/renderer/raytrace.h b/src/rb4/renderer/raytrace.h
+index 1bdc5388..408c59e8 100644
+--- a/src/rb4/renderer/raytrace.h
++++ b/src/rb4/renderer/raytrace.h
+@@ -22,6 +22,8 @@ struct SceneDraw {
+     u32 first_index = 0, index_count = 0;
+     bool wide_indices = false;
+     bool colored = true;           // the G-buffer has its color; not skin's and hair's
++    bool two_sided = false;        // drawn from both sides
++    bool counter_clockwise = true; // how the side that is drawn is turned, on the screen
+     const float* bounds = nullptr; // its vertices' lowest, then highest x, y and z
+     const u8* instances = nullptr; // 120 bytes each, a transform's three rows first
+     u32 instance_count = 0;
+diff --git a/src/video_core/host_shaders/rb4_rt_light.comp b/src/video_core/host_shaders/rb4_rt_light.comp
+index 80ce2dde..f7bf9aa7 100644
+--- a/src/video_core/host_shaders/rb4_rt_light.comp
++++ b/src/video_core/host_shaders/rb4_rt_light.comp
+@@ -82,17 +82,30 @@ vec3 ToWorld(vec3 v, float w) {
+     return vec3(dot(to_world[0], vec4(v, w)), dot(to_world[1], vec4(v, w)), dot(to_world[2], vec4(v, w)));
+ }
+ 
++// Whether something is between a surface and a light. The side of a mesh that is drawn does not count, only its far one,
++// as in a shadow map that is drawn from the light: the engine's lights also hang behind walls and above ceilings that
++// are drawn from the room alone, and shine through them; and a surface is not in its own way.
+ bool Blocked(vec3 from, vec3 direction, float far) {
+     rayQueryEXT ray;
+-    rayQueryInitializeEXT(ray, scene, gl_RayFlagsOpaqueEXT | gl_RayFlagsTerminateOnFirstHitEXT, 0xFF, from, 0.0,
++    rayQueryInitializeEXT(ray, scene,
++                          gl_RayFlagsOpaqueEXT | gl_RayFlagsTerminateOnFirstHitEXT |
++                              gl_RayFlagsCullFrontFacingTrianglesEXT,
++                          0xFF, from, 0.0,
+                           direction, far);
+     rayQueryProceedEXT(ray);
+     return rayQueryGetIntersectionTypeEXT(ray, true) != gl_RayQueryCommittedIntersectionNoneEXT;
+ }
+ 
+-// A light hangs in its lamp, which would hide it: the last fifth of the way, at least half a meter, is not looked at.
+-float Until(float far, float bulb) {
+-    return far - max(max(0.5, bulb), 0.2 * far);
++// A light hangs in its lamp, which would hide it: the last fifth of the way, at least half a meter, is not looked at,
++// nor what is before a spot light's own beginning (`start`, along the way).
++float Until(float far, float bulb, float start) {
++    return far - max(max(0.5, bulb), max(0.2 * far, start + 0.1));
++}
++// How far along the way to a point a spot light begins.
++float SpotStart(uint at, vec3 position, float far) {
++    const float z = dot(uintBitsToFloat(uvec4(spots[at + 40], spots[at + 41], spots[at + 42], spots[at + 43])),
++                        vec4(position, 1.0));
++    return max(uintBitsToFloat(spots[at + 19]), 0.0) * far / max(-z, 0.01);
+ }
+ 
+ void Axes(vec3 n, out vec3 a, out vec3 b) {
+@@ -158,8 +171,8 @@ vec3 SpotAt(uint at, vec3 position, vec3 normal, out vec3 light, out float bulb)
+ }
+ 
+ // What a surface that a ray met sends back: its glow, and the lights on it. One ray asks for all of them, to one
+-// chosen by how much of the light is its.
+-vec3 Outgoing(rayQueryEXT ray, vec3 position, vec3 direction, uint environ, float random) {
++// chosen by how much of the light is its. Its glow counts up to `most`.
++vec3 Outgoing(rayQueryEXT ray, vec3 position, vec3 direction, uint environ, float random, float most) {
+     const Instance instance = instances[rayQueryGetIntersectionInstanceCustomIndexEXT(ray, true)];
+     const uint triangle = uint(rayQueryGetIntersectionPrimitiveIndexEXT(ray, true)) * 3;
+     vec3 corner[3];
+@@ -208,7 +221,7 @@ vec3 Outgoing(rayQueryEXT ray, vec3 position, vec3 direction, uint environ, floa
+     }
+ 
+     vec3 sum = vec3(0.0), chosen_light = vec3(0.0);
+-    float weights = 0.0, chosen_bulb = 0.0;
++    float weights = 0.0, chosen_bulb = 0.0, chosen_start = 0.0;
+     for (uint i = 0; i < num_points + num_spots; ++i) {
+         const bool point = i < num_points;
+         const uint at = point ? i * kPointWords : (i - num_points) * kSpotWords;
+@@ -233,6 +246,7 @@ vec3 Outgoing(rayQueryEXT ray, vec3 position, vec3 direction, uint environ, floa
+             random /= share;
+             chosen_light = light;
+             chosen_bulb = bulb;
++            chosen_start = point ? 0.0 : SpotStart(at, position, distance(light, position));
+         } else {
+             random = (random - share) / (1.0 - share);
+         }
+@@ -241,12 +255,12 @@ vec3 Outgoing(rayQueryEXT ray, vec3 position, vec3 direction, uint environ, floa
+         const vec3 from = position + normal * 0.01;
+         const vec3 ahead = chosen_light - from;
+         const float far = length(ahead);
+-        const float until = Until(far, chosen_bulb);
++        const float until = Until(far, chosen_bulb, chosen_start);
+         if (until > 0.0 && Blocked(from, ahead / far, until)) {
+             sum = vec3(0.0);
+         }
+     }
+-    return min(glow + color * sum / kPi, vec3(6.0));
++    return min(min(glow, vec3(most)) + color * sum / kPi, vec3(6.0));
+ }
+ 
+ void main() {
+@@ -324,7 +338,7 @@ void main() {
+         const vec2 on_bulb = Disc(turn, float(id)) * bulb;
+         const vec3 to = light + a * on_bulb.x + b * on_bulb.y - from;
+         const float far = length(to);
+-        const float until = Until(far, bulb);
++        const float until = Until(far, bulb, i < tile_points ? 0.0 : SpotStart(id * kSpotWords, from, far));
+         if (until > 0.0 && Blocked(from, to / far, until)) {
+             seen[i >> 5] &= ~(1u << (i & 31));
+         }
+@@ -356,8 +370,10 @@ void main() {
+             open -= 0.5 * (1.0 - t * t / (reach * reach));
+         }
+         if (far) {
++            // A lamp's bright glass is met by few rays, dots on what is around; its light is one of the engine's.
+             imageStore(bounce, ivec2(q),
+-                       vec4(bounces * Outgoing(ray, from + direction * t, direction, environ, Spread(turn, 1).x), 1.0));
++                       vec4(bounces * Outgoing(ray, from + direction * t, direction, environ, Spread(turn, 1).x, 1.0),
++                            1.0));
+         }
+     }
+ 
+@@ -380,7 +396,7 @@ void main() {
+                 const float t = rayQueryGetIntersectionTEXT(ray, true);
+                 // Its light times its share, and the share: where it met something.
+                 imageStore(reflection, ivec2(q),
+-                           vec4(Outgoing(ray, from + direction * t, direction, environ, Spread(turn, 3).x), 1.0) * share);
++                           vec4(Outgoing(ray, from + direction * t, direction, environ, Spread(turn, 3).x, 6.0), 1.0) * share);
+             }
+         }
+     }
+diff --git a/src/video_core/host_shaders/rb4_rt_resolve.comp b/src/video_core/host_shaders/rb4_rt_resolve.comp
+index a9f35171..28330ea6 100644
+--- a/src/video_core/host_shaders/rb4_rt_resolve.comp
++++ b/src/video_core/host_shaders/rb4_rt_resolve.comp
+@@ -52,9 +52,9 @@ void main() {
+             if (before.w != 0 && abs(uintBitsToFloat(before.w) * old_far - w) < 0.03 * w + 0.01 &&
+                 max(turned.x, turned.y) < 0.12) {
+                 const vec4 kept = texelFetch(old_bounce, old, 0);
+-                frames = min(kept.w + 1.0, 14.0);
++                frames = min(kept.w + 1.0, 24.0);
+                 light = mix(kept.rgb, light, 1.0 / frames);
+-                mirrored = mix(texelFetch(old_reflection, old, 0), mirrored, 1.0 / min(frames, 8.0));
++                mirrored = mix(texelFetch(old_reflection, old, 0), mirrored, 1.0 / min(frames, 16.0));
+             }
+         }
+     }
+-- 
+2.43.0
+

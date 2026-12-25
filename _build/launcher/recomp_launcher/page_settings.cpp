@@ -640,6 +640,52 @@ void App::SettingsRowsOf(Page page, Options& o, std::vector<OptionRow>& rows) {
       }
     }
   };
+  // The Audio page's rows that a PlayStation 4 game has too, under General.
+  const auto push_audio_output = [&] {
+    // Launcher 3.19, the SDK's change 85. The output device: Windows' default (followed when it changes), or one by
+    // its name; a chosen one not connected now stays chosen, marked.
+    {
+      OptionRow row;
+      row.id = "audio_output";
+      row.title = t_.audio_output;
+      row.sub = t_.audio_output_hint;
+      row.help = t_.audio_output_help;
+      row.values.push_back(t_.audio_output_default);
+      std::vector<std::string> devices = {""};
+      for (const std::string& name : AudioOutputs()) {
+        if (name == o.audio_device) row.index = int(row.values.size());
+        row.values.push_back(name);
+        devices.push_back(name);
+      }
+      if (!o.audio_device.empty() && row.index == 0) {
+        char missing[320];
+        std::snprintf(missing, sizeof(missing), t_.audio_output_missing, o.audio_device.c_str());
+        row.index = int(row.values.size());
+        row.values.push_back(missing);
+        devices.push_back(o.audio_device);
+      }
+      row.apply = [&o, devices](int index) { o.audio_device = devices[size_t(index)]; };
+      push(std::move(row));
+    }
+  };
+  const auto push_audio_exclusive = [&] {
+#ifdef _WIN32
+    // Low latency audio (moved from Game in 3.19).
+    if (game::kHasLowLatencyAudio) {
+      OptionRow row;
+      row.id = "audio_exclusive";
+      row.title = t_.audio_exclusive;
+      row.sub = t_.audio_exclusive_hint;
+      row.help = t_.audio_exclusive_help;
+      row.values = {t_.on, t_.off};
+      row.is_switch = true;
+      row.index = o.audio_exclusive ? 0 : 1;
+      row.warn = t_.low_latency_warn;
+      row.apply = [&o](int index) { o.audio_exclusive = index == 0; };
+      push(std::move(row));
+    }
+#endif
+  };
   auto toggle_rows = [&](game::ToggleGroup toggle_group, bool children = false) {
     switch_rows(toggle_group, children);
     choice_rows(toggle_group, children);
@@ -1307,31 +1353,7 @@ void App::SettingsRowsOf(Page page, Options& o, std::vector<OptionRow>& rows) {
     toggle_rows(game::ToggleGroup::kDeveloper);
 #endif
   } else if (category == kCategoryAudio) {
-    // Launcher 3.19, the SDK's change 85. The output device: Windows' default (followed when it changes), or one by
-    // its name; a chosen one not connected now stays chosen, marked.
-    {
-      OptionRow row;
-      row.id = "audio_output";
-      row.title = t_.audio_output;
-      row.sub = t_.audio_output_hint;
-      row.help = t_.audio_output_help;
-      row.values.push_back(t_.audio_output_default);
-      std::vector<std::string> devices = {""};
-      for (const std::string& name : AudioOutputs()) {
-        if (name == o.audio_device) row.index = int(row.values.size());
-        row.values.push_back(name);
-        devices.push_back(name);
-      }
-      if (!o.audio_device.empty() && row.index == 0) {
-        char missing[320];
-        std::snprintf(missing, sizeof(missing), t_.audio_output_missing, o.audio_device.c_str());
-        row.index = int(row.values.size());
-        row.values.push_back(missing);
-        devices.push_back(o.audio_device);
-      }
-      row.apply = [&o, devices](int index) { o.audio_device = devices[size_t(index)]; };
-      push(std::move(row));
-    }
+    push_audio_output();
     // The channels: automatic (5.1 where the device has it), stereo, mono.
     {
       OptionRow row;
@@ -1382,22 +1404,7 @@ void App::SettingsRowsOf(Page page, Options& o, std::vector<OptionRow>& rows) {
       row.apply = [&o](int index) { o.audio_mute_unfocused = index == 0; };
       push(std::move(row));
     }
-#ifdef _WIN32
-    // Low latency audio (moved from Game in 3.19).
-    if (game::kHasLowLatencyAudio) {
-      OptionRow row;
-      row.id = "audio_exclusive";
-      row.title = t_.audio_exclusive;
-      row.sub = t_.audio_exclusive_hint;
-      row.help = t_.audio_exclusive_help;
-      row.values = {t_.on, t_.off};
-      row.is_switch = true;
-      row.index = o.audio_exclusive ? 0 : 1;
-      row.warn = t_.low_latency_warn;
-      row.apply = [&o](int index) { o.audio_exclusive = index == 0; };
-      push(std::move(row));
-    }
-#endif
+    push_audio_exclusive();
   } else if (category == kCategoryGame) {
     group(t_.group_language);
     // The launcher's language: automatic (the Windows display language's, named) or one of its own.
@@ -1433,6 +1440,11 @@ void App::SettingsRowsOf(Page page, Options& o, std::vector<OptionRow>& rows) {
     toggle_rows(game::ToggleGroup::kStart);
     group(t_.group_game_other);
     toggle_rows(game::ToggleGroup::kGame);
+#ifdef GAME_PS4_TITLE_ID
+    // Its Audio page is the Developer settings.
+    push_audio_output();
+    push_audio_exclusive();
+#endif
     // GXNova: the tools (Customize had them in the older pages) under General.
     if (!old_pages_) {
       group(t_.group_tools);

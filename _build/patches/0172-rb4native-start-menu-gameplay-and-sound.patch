@@ -1,0 +1,518 @@
+From ae0ce116887abaee04281fe027622719e9f5d331 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Thu, 24 Dec 2026 01:10:34 -0500
+Subject: [PATCH] rb4native: gameplay and sound switches in the Start menu,
+ changed while the game runs
+
+---
+ CMakeLists.txt                      |   3 +
+ src/rb4native/host/play_options.cpp | 215 ++++++++++++++++++++++++++++
+ src/rb4native/host/play_options.h   |  32 +++++
+ src/rb4native/host/redirect.h       |  57 ++++++++
+ src/rb4native/host/runtime.cpp      |   3 +
+ src/rb4native/host/start_menu.cpp   |  76 +++++-----
+ 6 files changed, 344 insertions(+), 42 deletions(-)
+ create mode 100644 src/rb4native/host/play_options.cpp
+ create mode 100644 src/rb4native/host/play_options.h
+ create mode 100644 src/rb4native/host/redirect.h
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index ff91e7ca..9782b1e0 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -1227,7 +1227,10 @@ set(RB4NATIVE_SOURCES
+     src/rb4native/host/game_font.h
+     src/rb4native/host/lyrics.cpp
+     src/rb4native/host/lyrics_text.h
++    src/rb4native/host/play_options.cpp
++    src/rb4native/host/play_options.h
+     src/rb4native/host/quit_prompt.cpp
++    src/rb4native/host/redirect.h
+     src/rb4native/host/runtime.cpp
+     src/rb4native/host/runtime.h
+     src/rb4native/host/sockets.h
+diff --git a/src/rb4native/host/play_options.cpp b/src/rb4native/host/play_options.cpp
+new file mode 100644
+index 00000000..6079a63f
+--- /dev/null
++++ b/src/rb4native/host/play_options.cpp
+@@ -0,0 +1,215 @@
++// SPDX-FileCopyrightText: Copyright 2026 RB4Recomp
++// SPDX-License-Identifier: GPL-2.0-or-later
++
++// What the Start menu's Gameplay and Sound pages switch (start_menu.cpp), while the game runs and in a song too.
++// Each is read by the game, or by us, where it is used:
++//
++//   a45a4a  the Game's making: its reading of the game mode's settings (a48c70) into its +0x20. Of them, +0x19 is
++//           practice, +0x1a allow_overdrive_phrases and +0x29 enable_overdrive, which the game looks at
++//           all the time; a player's +0x5a8 is a copy of the last (a58bbd).
++//   a5df43  a player's Overdrive going up by a phrase, or the whammy in one: the question whether it may.
++//   917c1b  the time a note takes down the track (track_graphics.dta, view_times): its row by difficulty.
++//   bfdeee  the difficulty the list of them starts on.
++//   a5107b  a strum or hit of no note: the call that has its sound played.
++//   bc41b0, bc4daa  what is heard behind a screen of the menus (LAYOUT_AMBIENT_SOUND_STATES).
++//
++// and in a beatmatcher +0x38 the hit window in ms and +0x118 the semitones of the whammy bar; in the song's sound
++// (the Game's +0xb0, 8 bytes into it) +0x90 and +0x98 how loud a missed part is, in dB.
++//
++// Those that change how a song is played are the game's own way in an online session: everyone plays by the same rules.
++
++#include <cstring>
++#include <fstream>
++#include <unordered_map>
++
++#include "rb4native/host/options.h"
++#include "rb4native/host/play_options.h"
++#include "rb4native/host/redirect.h"
++#include "rb4native/host/sysv.h"
++
++namespace rb4 {
++namespace {
++
++constexpr u64 kGame = 0x1AEF770;                    // the Game's address, 0 with no song
++constexpr u64 kOnlineSession = 0x1B156A0 + 0x8990;  // as the Start menu's list reads it
++
++constexpr u64 kReadSettings = 0xA48C70;
++constexpr u64 kMissSound = 0xA50B10;
++constexpr u64 kFindInArray = 0x21C970;
++constexpr u64 kDifficultySymbol = 0x917D80;
++constexpr u64 kGetDifficulty = 0xA3EE40;
++constexpr u64 kAmbientSound = 0xBB1D00;
++constexpr s32 kExpert = 3;
++
++constexpr u32 Bit(PlayOption option) {
++    return 1u << u32(option);
++}
++// On as the game is: all but the four that are ours.
++constexpr u32 kAll = Bit(PlayOption::Count) - 1;
++constexpr u32 kDefaults = kAll & ~(Bit(PlayOption::PracticeOverdrive) | Bit(PlayOption::SameTrackSpeed) |
++                                   Bit(PlayOption::StartOnExpert) | Bit(PlayOption::PrecisionMode));
++
++template <typename F>
++F* Game(u64 at) {
++    return reinterpret_cast<F*>(GameImageBase() + at);
++}
++
++bool Online() {
++    return *Game<const u8>(kOnlineSession) != 0;
++}
++
++// Beside player 1's save, which online and offline share.
++std::filesystem::path File() {
++    return HomeFolder() / "1000" / "start_menu.txt";
++}
++
++// The switches, from the player's file: the number of them it was written with, then their bits.
++u32& Switches() {
++    static u32 switches = [] {
++        u32 count = 0, bits = 0;
++        std::ifstream file(File());
++        if (!(file >> count >> bits) || count == 0 || count > u32(PlayOption::Count)) return kDefaults;
++        const u32 known = (1u << count) - 1;
++        return (bits & known) | (kDefaults & ~known);
++    }();
++    return switches;
++}
++
++// The settings of the Game made last, and what the game itself had in them.
++u8* g_settings = nullptr;
++bool g_phrases = false, g_overdrive = false;
++bool g_new_song = false;  // its sound not looked at yet
++float g_mute = 0.0f, g_mute_now = 0.0f;
++// The song's parts: the game's own hit window and bend of each, and what they are now.
++struct Part {
++    float window, window_now;
++    s32 bend, bend_now;
++};
++std::unordered_map<const u8*, Part> g_parts;
++
++void ApplyToSettings() {
++    const bool practice = g_settings[0x19] != 0 && IsOn(PlayOption::PracticeOverdrive);
++    g_settings[0x1A] = (g_phrases || practice) && (IsOn(PlayOption::OverdriveGain) || Online());
++    g_settings[0x29] = g_overdrive || practice;
++}
++
++SYSV void ReadSettings(u8* settings, void* mode) {
++    Game<SYSV void(u8*, void*)>(kReadSettings)(settings, mode);
++    g_settings = settings;
++    g_phrases = settings[0x1A] != 0;
++    g_overdrive = settings[0x29] != 0;
++    g_new_song = true;
++    g_parts.clear();
++    ApplyToSettings();
++}
++
++SYSV bool MayGain(u8* player) {
++    using May = SYSV bool(u8*);
++    const u64 vtable = *reinterpret_cast<const u64*>(player);
++    if (!(*reinterpret_cast<May* const*>(vtable + 0x178))(player)) return false;
++    return IsOn(PlayOption::OverdriveGain) || Online();
++}
++
++SYSV void MissSound(void* player, s32 lane) {
++    if (IsOn(PlayOption::OverstrumSound)) Game<SYSV void(void*, s32)>(kMissSound)(player, lane);
++}
++
++SYSV void* FindSpeed(void* speeds, const char* difficulty, s32 must) {
++    auto* find = Game<SYSV void*(void*, const char*, s32)>(kFindInArray);
++    if (IsOn(PlayOption::SameTrackSpeed)) {
++        if (void* row = find(speeds, Game<SYSV const char*(s32)>(kDifficultySymbol)(kExpert), 0)) return row;
++    }
++    return find(speeds, difficulty, must);
++}
++
++// Expert until the player has chosen one (+0x46): that one stays the first the next time.
++SYSV s32 ListDifficulty(const u8* user) {
++    if (IsOn(PlayOption::StartOnExpert) && user[0x46] == 0) return kExpert;
++    return Game<SYSV s32(const u8*)>(kGetDifficulty)(user);
++}
++
++SYSV s32 AmbientSound(s32 layout) {
++    constexpr s32 kCrowd = 1, kCrowdAndBand = 2;
++    const s32 state = Game<SYSV s32(s32)>(kAmbientSound)(layout);
++    return !IsOn(PlayOption::MenuCrowd) && (state == kCrowd || state == kCrowdAndBand) ? 0 : state;
++}
++
++} // namespace
++
++bool IsOn(PlayOption option) {
++    return (Switches() & Bit(option)) != 0;
++}
++
++void Switch(PlayOption option) {
++    Switches() ^= Bit(option);
++    std::ofstream(File()) << u32(PlayOption::Count) << ' ' << Switches() << '\n';
++    ApplyPlayOptions();
++}
++
++void ApplyPlayOptions() {
++    u8* game = *Game<u8*>(kGame);
++    if (!game || game + 0x20 != g_settings) return;
++    ApplyToSettings();
++    if (const u8* band = *reinterpret_cast<u8* const*>(game + 0xB8)) {
++        u8* const* player = *reinterpret_cast<u8* const* const*>(band + 0x10);
++        u8* const* end = *reinterpret_cast<u8* const* const*>(band + 0x18);
++        for (; player && player < end; ++player) {
++            if (*player) (*player)[0x5A8] = g_settings[0x29];
++        }
++    }
++    if (u8* sound = *reinterpret_cast<u8* const*>(game + 0xB0)) {
++        float* const missed[] = {reinterpret_cast<float*>(sound - 8 + 0x90), reinterpret_cast<float*>(sound - 8 + 0x98)};
++        if (g_new_song) {
++            g_mute = g_mute_now = *missed[0];
++            Log("play options: a missed part is at %g dB; Overdrive %d, its phrases %d", g_mute, g_overdrive, g_phrases);
++        }
++        g_new_song = false;
++        const float mute = IsOn(PlayOption::MuteOnMiss) ? g_mute : 0.0f;
++        for (float* volume : missed) {
++            if (*volume == g_mute_now) *volume = mute;  // else the game has it at something else
++        }
++        g_mute_now = mute;
++    }
++}
++
++void ApplyToBeatmatcher(u8* self) {
++    float& window = *reinterpret_cast<float*>(self + 0x38);
++    s32& bend = *reinterpret_cast<s32*>(self + 0x118);
++    const auto [it, is_new] = g_parts.try_emplace(self);
++    Part& part = it->second;
++    // Not as we left them: the game's own.
++    if (is_new || window != part.window_now) part.window = window;
++    if (is_new || bend != part.bend_now) part.bend = bend;
++    window = part.window_now = IsOn(PlayOption::PrecisionMode) && !Online() ? part.window * 0.5f : part.window;
++    bend = part.bend_now = IsOn(PlayOption::WhammyBend) ? part.bend : 0;
++}
++
++void PatchPlayOptions() {
++    // "mov rax, [rbx]; call [rax+0x178]", the player still in rdi: a call of MayGain.
++    constexpr u64 kMayGain = 0xA5DF43;
++    constexpr u8 kExpected[] = {0x48, 0x8B, 0x03, 0xFF, 0x90, 0x78, 0x01, 0x00, 0x00};
++    u8* may = Game<u8>(kMayGain);
++    if (std::memcmp(may, kExpected, sizeof(kExpected)) != 0) {
++        Log("play options: not where version 2.21 has them (%#llx); left out", (unsigned long long)kMayGain);
++        return;
++    }
++    const GameCall calls[] = {
++        {0xA45A4A, kReadSettings, reinterpret_cast<void*>(&ReadSettings)},
++        {0xA5107B, kMissSound, reinterpret_cast<void*>(&MissSound)},
++        {0x917C1B, kFindInArray, reinterpret_cast<void*>(&FindSpeed)},
++        {0xBFDEEE, kGetDifficulty, reinterpret_cast<void*>(&ListDifficulty)},
++        {0xBC41B0, kAmbientSound, reinterpret_cast<void*>(&AmbientSound), 0xE9},
++        {0xBC4DAA, kAmbientSound, reinterpret_cast<void*>(&AmbientSound), 0xE9},
++    };
++    if (!RedirectCalls("play options", calls)) return;
++    const u8 call[] = {0xE8, 0, 0, 0, 0, 0x0F, 0x1F, 0x40, 0x00};
++    std::memcpy(may, call, sizeof(call));
++    const GameCall gain[] = {{kMayGain, kMayGain + 5, reinterpret_cast<void*>(&MayGain)}};
++    if (!RedirectCalls("play options", gain)) {
++        std::memcpy(may, kExpected, sizeof(kExpected));
++        return;
++    }
++    Log("play options: %#x (of %#x)", Switches(), kAll);
++}
++
++} // namespace rb4
+diff --git a/src/rb4native/host/play_options.h b/src/rb4native/host/play_options.h
+new file mode 100644
+index 00000000..bdb2202f
+--- /dev/null
++++ b/src/rb4native/host/play_options.h
+@@ -0,0 +1,32 @@
++// SPDX-FileCopyrightText: Copyright 2026 RB4Recomp
++// SPDX-License-Identifier: GPL-2.0-or-later
++
++#pragma once
++
++#include "common/types.h"
++
++namespace rb4 {
++
++// The switches of the Start menu's Gameplay and Sound pages. Their numbers are in the launcher's script
++// (character_mods.cpp, kGameplayPage and kSoundPage) and in the player's file: new ones go last.
++enum class PlayOption : u32 {
++    OverdriveGain,
++    PracticeOverdrive,
++    SameTrackSpeed,
++    StartOnExpert,
++    PrecisionMode,
++    MuteOnMiss,
++    OverstrumSound,
++    WhammyBend,
++    MenuCrowd,
++    Count,
++};
++
++bool IsOn(PlayOption option);
++void Switch(PlayOption option);  // takes effect at once; kept for the next start
++
++void PatchPlayOptions();
++void ApplyPlayOptions();                  // a song starts
++void ApplyToBeatmatcher(u8* beatmatcher);  // each poll of a part being played
++
++} // namespace rb4
+diff --git a/src/rb4native/host/redirect.h b/src/rb4native/host/redirect.h
+new file mode 100644
+index 00000000..68dafd7e
+--- /dev/null
++++ b/src/rb4native/host/redirect.h
+@@ -0,0 +1,57 @@
++// SPDX-FileCopyrightText: Copyright 2026 RB4Recomp
++// SPDX-License-Identifier: GPL-2.0-or-later
++
++// Calls in the game's code sent to functions of ours: all of a list, or none when one of them is not where
++// version 2.21 has it.
++
++#pragma once
++
++#include <cstring>
++#include <span>
++
++#include <windows.h>
++
++#include "common/types.h"
++#include "rb4native/host/log.h"
++
++namespace rb4 {
++
++u64 GameImageBase();                                      // runtime.cpp
++u8* GameNearMemory(size_t size, uintptr_t near_address);  // song_sources.cpp
++
++struct GameCall {
++    u64 at, to;
++    void* host;
++    u8 opcode = 0xE8;  // call; E9: jmp
++};
++
++inline bool RedirectCalls(const char* what, std::span<const GameCall> calls) {
++    const u64 base = GameImageBase();
++    for (const GameCall& c : calls) {
++        const auto* code = reinterpret_cast<const u8*>(base + c.at);
++        s32 rel = 0;
++        std::memcpy(&rel, code + 1, 4);
++        if (code[0] != c.opcode || c.at + 5 + rel != c.to) {
++            Log("%s: not where version 2.21 has it (%#llx); left out", what, (unsigned long long)c.at);
++            return false;
++        }
++    }
++    u8* stubs = GameNearMemory(calls.size() * 16, uintptr_t(base + calls[0].at));
++    if (!stubs) {
++        Log("%s: no memory near the game's code; left out", what);
++        return false;
++    }
++    for (size_t i = 0; i < calls.size(); ++i) {
++        u8* stub = stubs + i * 16;  // mov rax, host; jmp rax
++        const u64 host = reinterpret_cast<u64>(calls[i].host);
++        stub[0] = 0x48, stub[1] = 0xB8;
++        std::memcpy(stub + 2, &host, 8);
++        stub[10] = 0xFF, stub[11] = 0xE0;
++        const s32 rel = s32(s64(reinterpret_cast<u64>(stub)) - s64(base + calls[i].at + 5));
++        std::memcpy(reinterpret_cast<void*>(base + calls[i].at + 1), &rel, 4);
++    }
++    FlushInstructionCache(GetCurrentProcess(), stubs, calls.size() * 16);
++    return true;
++}
++
++} // namespace rb4
+diff --git a/src/rb4native/host/runtime.cpp b/src/rb4native/host/runtime.cpp
+index 78a9942a..8637bf56 100644
+--- a/src/rb4native/host/runtime.cpp
++++ b/src/rb4native/host/runtime.cpp
+@@ -29,6 +29,7 @@
+ #include "rb4native/host/imports.h"
+ #include "rb4native/host/log.h"
+ #include "rb4native/host/options.h"
++#include "rb4native/host/play_options.h"
+ #include "rb4native/host/sockets.h"
+ #include "rb4native/loader/linker.h"
+ 
+@@ -280,6 +281,7 @@ bool InOnlineSession() {
+ // leaves the game's autoplay as it is there.
+ SYSV void BotPoll(u8* self, s32 tick) {
+     const s32 type = BotTrackType(self);
++    ApplyToBeatmatcher(self);
+     if (!InOnlineSession()) self[0xE4] = type >= 0 && type < 32 && ((g_bot_types >> type) & 1) != 0;
+     reinterpret_cast<SYSV void (*)(u8*, s32)>(g_image.base + 0x1231340)(self, tick);
+ }
+@@ -702,6 +704,7 @@ void PrepareImage(const fs::path& game_folder) {
+     PatchDrumNavigation();
+     PatchTrackSpeed();
+     PatchStartMenu();
++    PatchPlayOptions();
+     PatchLyrics();
+     g_prepared = true;
+ }
+diff --git a/src/rb4native/host/start_menu.cpp b/src/rb4native/host/start_menu.cpp
+index 808743cc..0706cb4d 100644
+--- a/src/rb4native/host/start_menu.cpp
++++ b/src/rb4native/host/start_menu.cpp
+@@ -7,9 +7,9 @@
+ //
+ //   257672  the game's registering of a script function ("print_symbol_table"): ours are registered after
+ //           it, long before any script of a menu runs.
+-//   bfd0d2  the Start menu's list (provider, bfca50), its adding of the row for "instrument_options":
+-//           one more row after it, for our page. Only when the script asked for it just before
+-//           ({rb4pc_menu_row}), so an unchanged slot_states.dta has no row that does nothing.
++//   bfd0d2, eec3d8  the Start menu's list (provider, bfca50) and a paused song's (eebbe0), their adding of
++//           the row for "instrument_options": one more row after it, for our page. Only when the script asked
++//           for it just before ({rb4pc_menu_row}), so an unchanged slot_states.dta has no row that does nothing.
+ //   a46969  Game::Restart's setting of the song's speed to 1.0: to the chosen speed. Practice sets its
+ //           own speed after it, and online every player has to play at the same one: 1.0 for both.
+ //   969b02, 969c54  the two ways into the game's check whether a player's score counts (969b10),
+@@ -20,19 +20,14 @@
+ 
+ #include <algorithm>
+ #include <cstdio>
+-#include <cstring>
+ 
+-#include <windows.h>
+-
+-#include "common/types.h"
+-#include "rb4native/host/log.h"
++#include "rb4native/host/play_options.h"
++#include "rb4native/host/redirect.h"
+ #include "rb4native/host/sysv.h"
+ 
+ namespace rb4 {
+ 
+-u64 GameImageBase();                                      // runtime.cpp
+-u8* GameNearMemory(size_t size, uintptr_t near_address);  // song_sources.cpp
+-void SetAutoplay(u32 types);                              // runtime.cpp, these three
++void SetAutoplay(u32 types);  // runtime.cpp, these three
+ bool WasAutoplayed();
+ void ForgetAutoplay();
+ 
+@@ -140,12 +135,36 @@ SYSV Node* Autoplay(Node* result, Array* command) {
+     return result;
+ }
+ 
++// {rb4pc_option 3}: whether that switch (play_options.h) is on, as its row's words. {rb4pc_option 3 list 2}: the other
++// way first, and the list's row 2 says so.
++SYSV Node* Option(Node* result, Array* command) {
++    static constexpr const char* kNames[] = {"Overdrive Gain", "Overdrive in Practice", "Same Track Speed",
++                                             "Start on Expert", "Precision Mode", "Mute on Miss",
++                                             "Overstrum Sound", "Whammy Bend", "Menu Crowd"};  // the same in the launcher's script
++    static_assert(std::size(kNames) == size_t(PlayOption::Count));
++    const s32 number = command->size > 1 && command->nodes[1].type == kInt ? command->nodes[1].integer : -1;
++    *result = {.integer = 0, .type = kInt};
++    if (number < 0 || number >= s32(PlayOption::Count)) return result;
++    const auto option = PlayOption(number);
++    const bool change = command->size > 3 && command->nodes[3].type == kInt;
++    if (change) Switch(option);
++    char text[48];
++    std::snprintf(text, sizeof(text), "%s: %s", kNames[number], IsOn(option) ? "On" : "Off");
++    if (change) Log("%s", text);
++    Node words{.bits = 0, .type = kSymbol};
++    words.symbol = MakeSymbol(text);
++    if (change) SetRow(command, u64(command->nodes[3].integer), words);
++    *result = words;
++    return result;
++}
++
+ SYSV void RegisterFunctions(const char* name, void* function) {
+     auto* reg = Game<SYSV void(const char*, void*)>(kRegisterFunction);
+     reg(name, function);
+     reg(MakeSymbol("rb4pc_menu_row"), reinterpret_cast<void*>(static_cast<ScriptFunction*>(&MenuRow)));
+     reg(MakeSymbol("rb4pc_song_speed"), reinterpret_cast<void*>(static_cast<ScriptFunction*>(&SongSpeed)));
+     reg(MakeSymbol("rb4pc_autoplay"), reinterpret_cast<void*>(static_cast<ScriptFunction*>(&Autoplay)));
++    reg(MakeSymbol("rb4pc_option"), reinterpret_cast<void*>(static_cast<ScriptFunction*>(&Option)));
+ }
+ 
+ SYSV u64 AddRows(void* list) {
+@@ -170,6 +189,7 @@ SYSV void SetStartSpeed(void* time_manager, float speed) {
+     }
+     g_slowed = speed < 1.0f;
+     ForgetAutoplay();
++    ApplyPlayOptions();
+     Game<SYSV void(void*, float)>(kSetSpeed)(time_manager, speed);
+ }
+ 
+@@ -184,43 +204,15 @@ SYSV bool ScoreCounts(void* game_data, void* player, void* song) {
+ } // namespace
+ 
+ void PatchStartMenu() {
+-    struct Call {
+-        u64 at, to;
+-        void* host;
+-        u8 opcode = 0xE8;  // call; E9: jmp
+-    };
+-    const Call calls[] = {
++    const GameCall calls[] = {
+         {0x257672, kRegisterFunction, reinterpret_cast<void*>(&RegisterFunctions)},
+         {0xBFD0D2, kAddRow, reinterpret_cast<void*>(&AddRows)},
++        {0xEEC3D8, kAddRow, reinterpret_cast<void*>(&AddRows)},
+         {0xA46969, kSetSpeed, reinterpret_cast<void*>(&SetStartSpeed)},
+         {0x969B02, kScoreCounts, reinterpret_cast<void*>(&ScoreCounts), 0xE9},
+         {0x969C54, kScoreCounts, reinterpret_cast<void*>(&ScoreCounts), 0xE9},
+     };
+-    const u64 base = GameImageBase();
+-    for (const Call& c : calls) {
+-        const auto* code = reinterpret_cast<const u8*>(base + c.at);
+-        s32 rel = 0;
+-        std::memcpy(&rel, code + 1, 4);
+-        if (code[0] != c.opcode || c.at + 5 + rel != c.to) {
+-            Log("start menu: not where version 2.21 has it (%#llx); no page of ours", (unsigned long long)c.at);
+-            return;
+-        }
+-    }
+-    u8* stubs = GameNearMemory(std::size(calls) * 16, uintptr_t(base + calls[0].at));
+-    if (!stubs) {
+-        Log("start menu: no memory near the game's code; no page of ours");
+-        return;
+-    }
+-    for (size_t i = 0; i < std::size(calls); ++i) {
+-        u8* stub = stubs + i * 16;  // mov rax, host; jmp rax
+-        const u64 host = reinterpret_cast<u64>(calls[i].host);
+-        stub[0] = 0x48, stub[1] = 0xB8;
+-        std::memcpy(stub + 2, &host, 8);
+-        stub[10] = 0xFF, stub[11] = 0xE0;
+-        const s32 rel = s32(s64(reinterpret_cast<u64>(stub)) - s64(base + calls[i].at + 5));
+-        std::memcpy(reinterpret_cast<void*>(base + calls[i].at + 1), &rel, 4);
+-    }
+-    FlushInstructionCache(GetCurrentProcess(), stubs, std::size(calls) * 16);
++    if (!RedirectCalls("start menu", calls)) return;
+     Log("start menu: %s added", kPage);
+ }
+ 
+-- 
+2.43.0
+

@@ -1,4 +1,4 @@
-From b3576873d3d4949ddda5f3cdc44b6a3b77ce9dc2 Mon Sep 17 00:00:00 2001
+From 3d4b3389b2d7c9c16d1aa6809cf7e5d0a5f5c78a Mon Sep 17 00:00:00 2001
 From: RB4Recomp <rb4@local>
 Date: Tue, 22 Dec 2026 21:21:13 +0000
 Subject: [PATCH 3/4] common: on Linux, the user folder beside the executable,
