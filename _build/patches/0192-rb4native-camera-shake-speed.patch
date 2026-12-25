@@ -1,0 +1,170 @@
+From 1f8b3f5c26fb0953d591ba52eba70a62f899399e Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 26 Dec 2026 00:12:51 +0100
+Subject: [PATCH] rb4native: the shake of the venue's camera at its own speed
+ at any frame rate
+
+The game takes a step of the shake for each update of the venue, however long that took: 30 a second
+on a console, 240 at 240 fps with the venue at the full rate, where it shook eight times as fast. Now
+it takes 30 a second, and the frames between two steps are between their places.
+---
+ CMakeLists.txt                    |  1 +
+ src/rb4native/host/camera_shake.h | 78 +++++++++++++++++++++++++++++++
+ src/rb4native/host/stage.cpp      | 16 +++++++
+ 3 files changed, 95 insertions(+)
+ create mode 100644 src/rb4native/host/camera_shake.h
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 1c7b969..700d4b1 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -1250,6 +1250,7 @@ set(RB4NATIVE_SOURCES
+     src/rb4native/host/visuals.cpp
+     src/rb4native/host/settings_page.cpp
+     src/rb4native/host/stage.cpp
++    src/rb4native/host/camera_shake.h
+     src/rb4native/host/stage.h
+     src/rb4native/host/visuals.h
+ )
+diff --git a/src/rb4native/host/camera_shake.h b/src/rb4native/host/camera_shake.h
+new file mode 100644
+index 0000000..5899718
+--- /dev/null
++++ b/src/rb4native/host/camera_shake.h
+@@ -0,0 +1,78 @@
++// SPDX-FileCopyrightText: Copyright 2026 RB4Recomp
++// SPDX-License-Identifier: GPL-2.0-or-later
++
++// The shake of the venue's camera at its own speed, whatever the frame rate.
++//
++//   104c480  a step of the shake: now and then (as often as the shot's shake_frequency says) a push in a random
++//            direction, and a spring that follows it. Only asked whether time has passed, not how much: a step for
++//            each update of the venue, 30 a second on a console (every second frame of 60). At 240 it shook eight
++//            times as fast.
++//   104a88c  its only call: the state, the shot's largest angles, where to put the position and the angles, the
++//            frequency, the amplitude and the time since the last update
++//
++//   its state: +0x5c the position it has got to, +0x74 the angles
++//
++// Here it takes 30 steps a second, and the frames between two steps are between their places.
++
++#pragma once
++
++#include <algorithm>
++#include <array>
++#include <cstring>
++
++#include "common/types.h"
++#include "rb4native/host/sysv.h"
++
++namespace rb4 {
++
++using ShakeStep = SYSV void(u8* state, const float* max_angles, float* position, float* angles, float frequency,
++                            float amplitude, float passed);
++
++class CameraShake {
++public:
++    static constexpr double kStep = 1.0 / 30.0;
++
++    // `now` in seconds.
++    void Update(ShakeStep* step, u8* state, const float* max_angles, float* position, float* angles, float frequency,
++                float amplitude, float passed, double now) {
++        Place place = PlaceOf(state);
++        // Another camera's, or put somewhere else by the game (a cut).
++        if (state != of || std::memcmp(&place, &to, sizeof(place)) != 0) {
++            of = state;
++            from = to = place;
++            since = 0.0;
++            last = now;
++        }
++        if (passed > 0.0f) { // not paused
++            since += std::clamp(now - last, 0.0, 0.1);
++        }
++        last = now;
++        while (since >= kStep) {
++            since -= kStep;
++            from = to;
++            step(state, max_angles, position, angles, frequency, amplitude, float(kStep));
++            to = PlaceOf(state);
++        }
++        const float part = float(since / kStep);
++        for (size_t i = 0; i < 3; ++i) {
++            position[i] = from[i] + (to[i] - from[i]) * part;
++            angles[i] = from[i + 3] + (to[i + 3] - from[i + 3]) * part;
++        }
++    }
++
++private:
++    using Place = std::array<float, 6>; // position, angles
++
++    static Place PlaceOf(const u8* state) {
++        Place place;
++        std::memcpy(&place[0], state + 0x5C, 12);
++        std::memcpy(&place[3], state + 0x74, 12);
++        return place;
++    }
++
++    const u8* of = nullptr;
++    Place from{}, to{};
++    double since = 0.0, last = 0.0; // since the last step
++};
++
++} // namespace rb4
+diff --git a/src/rb4native/host/stage.cpp b/src/rb4native/host/stage.cpp
+index 98770bb..2a41ea0 100644
+--- a/src/rb4native/host/stage.cpp
++++ b/src/rb4native/host/stage.cpp
+@@ -8,6 +8,7 @@
+ //           stays, so its picture can be ours.
+ //   101dc29 the choice of the next song's venue (101dc90), which then is asked (101df00) whether it may be: whether the
+ //           player has it and the song's band fits it.
++//   104a88c the shake of the venue's camera (camera_shake.h)
+ //
+ //   an entity: +0xb0 its objects (+0x08 their list; the first the root), +0x120 its file (+0x08 the path)
+ //   an object: +0x38 and +0x40 its components (24 bytes: address, class, kind) and their number
+@@ -29,6 +30,7 @@
+ #include <vector>
+ 
+ #include "rb4/renderer/stage.h"
++#include "rb4native/host/camera_shake.h"
+ #include "rb4native/host/options.h"
+ #include "rb4native/host/play_options.h"
+ #include "rb4native/host/redirect.h"
+@@ -44,6 +46,7 @@ using Rb4::Renderer::Filter;
+ constexpr u64 kDrawScene = 0x41AA10;
+ constexpr u64 kPickVenue = 0x101DC90;
+ constexpr u64 kVenueAllowed = 0x101DF00;
++constexpr u64 kShakeStep = 0x104C480;
+ constexpr u64 kPracticeVenue = 0x1B4F348;  // its symbol
+ constexpr u64 kMakeSymbol = 0x256FD0;
+ constexpr u64 kOnlineSession = 0x1B156A0 + 0x8990;  // as the Start menu's list reads it
+@@ -311,6 +314,17 @@ SYSV Targets* Draw(Targets* result, void* drawer, u8* entity, DrawParams* params
+     return Game<DrawScene>(kDrawScene)(result, drawer, entity, params, previous);
+ }
+ 
++// ---- The camera ----
++SYSV void Shake(u8* state, const float* max_angles, float* position, float* angles, float frequency, float amplitude,
++                float passed) {
++    using namespace std::chrono;
++    static std::mutex mutex;
++    static CameraShake shake;
++    const double now = duration<double>(steady_clock::now().time_since_epoch()).count();
++    std::scoped_lock lock(mutex);
++    shake.Update(Game<ShakeStep>(kShakeStep), state, max_angles, position, angles, frequency, amplitude, passed, now);
++}
++
+ // ---- The venue ----
+ SYSV const char* PickVenue(void* select, bool* random) {
+     const char* own = Game<SYSV const char*(void*, bool*)>(kPickVenue)(select, random);
+@@ -406,6 +420,8 @@ void PatchStage() {
+     RedirectCalls("stage", scenes);
+     const GameCall venue[] = {{0x101DC29, kPickVenue, reinterpret_cast<void*>(&PickVenue)}};
+     RedirectCalls("venue", venue);
++    const GameCall shake[] = {{0x104A88C, kShakeStep, reinterpret_cast<void*>(&Shake)}};
++    RedirectCalls("camera shake", shake);
+ }
+ 
+ } // namespace rb4
+-- 
+2.43.0
+
