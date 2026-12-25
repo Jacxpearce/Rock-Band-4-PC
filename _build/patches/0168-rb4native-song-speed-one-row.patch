@@ -1,0 +1,45 @@
+From 631d3302851ae339b030ef331cde318ea9e7bf23 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 23 Dec 2026 23:33:33 -0500
+Subject: [PATCH] rb4native: the song speed changed on its own row of the Start
+ menu's page
+
+---
+ src/rb4native/host/start_menu.cpp | 11 ++++-------
+ 1 file changed, 4 insertions(+), 7 deletions(-)
+
+diff --git a/src/rb4native/host/start_menu.cpp b/src/rb4native/host/start_menu.cpp
+index 7afa2ed5..808743cc 100644
+--- a/src/rb4native/host/start_menu.cpp
++++ b/src/rb4native/host/start_menu.cpp
+@@ -103,15 +103,12 @@ void SetRow(Array* command, u64 row, const Node& words) {
+ }
+ 
+ // {rb4pc_song_speed}: the speed, as its row's words. {rb4pc_song_speed 5 list}: that much faster (less
+-// than 0: slower; 0: back to normal) first, and the list's first row says so.
++// than 0: slower; 0: as it is) first, and the list's first row shows it as being changed: "< 105% >".
+ SYSV Node* SongSpeed(Node* result, Array* command) {
+     const bool change = command->size > 2 && command->nodes[1].type == kInt;
+-    if (change) {
+-        const int by = command->nodes[1].integer;
+-        g_speed = by == 0 ? 100 : std::clamp(g_speed + by, kSlowest, kFastest);
+-    }
++    if (change) g_speed = std::clamp(g_speed + command->nodes[1].integer, kSlowest, kFastest);
+     char text[48];
+-    std::snprintf(text, sizeof(text), "Song Speed: %d%%%s", g_speed, g_speed < 100 ? " (no scores)" : "");
++    std::snprintf(text, sizeof(text), change ? "< %d%%%s >" : "Song Speed: %d%%%s", g_speed, g_speed < 100 ? " (no scores)" : "");
+     Node words{.bits = 0, .type = kSymbol};
+     words.symbol = MakeSymbol(text);
+     if (change) SetRow(command, 0, words);
+@@ -128,7 +125,7 @@ SYSV Node* Autoplay(Node* result, Array* command) {
+     };
+     static constexpr Part kParts[] = {{"Autoplay: Off", 0},      {"Autoplay: Everyone", ~0u}, {"Autoplay: Guitar", 2},
+                                       {"Autoplay: Bass", 4},     {"Autoplay: Drums", 1}};
+-    constexpr u64 kAutoplayRow = 4;
++    constexpr u64 kAutoplayRow = 1;
+     static size_t part = 0;  // off again each time the game starts
+     const bool change = command->size > 2;
+     if (change) {
+-- 
+2.43.0
+

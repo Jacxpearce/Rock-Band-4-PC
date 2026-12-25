@@ -1,0 +1,1072 @@
+From ffd1d266f532cffa81ffbef4a7df82eb6130125f Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Thu, 24 Dec 2026 22:49:12 -0500
+Subject: [PATCH] rb4native: RB4PC Settings in the main menu's Settings: the
+ game's own pages with our rows, Graphics first; the picture's settings while
+ the game runs
+
+---
+ CMakeLists.txt                                |   1 +
+ src/rb4/launcher_mode.cpp                     | 201 +++++---
+ src/rb4/launcher_mode.h                       |   5 +
+ src/rb4/renderer/backend.cpp                  |  62 +--
+ src/rb4/renderer/gpu.cpp                      |   6 +-
+ src/rb4native/host/options.cpp                |  50 +-
+ src/rb4native/host/options.h                  |   4 +
+ src/rb4native/host/runtime.cpp                |   2 +
+ src/rb4native/host/settings_page.cpp          | 488 ++++++++++++++++++
+ src/rb4native/host/settings_page.h            |  13 +
+ .../renderer_vulkan/vk_presenter.cpp          |  22 +-
+ src/video_core/renderer_vulkan/vk_presenter.h |   2 +
+ 12 files changed, 737 insertions(+), 119 deletions(-)
+ create mode 100644 src/rb4native/host/settings_page.cpp
+ create mode 100644 src/rb4native/host/settings_page.h
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 29ddb17e..1c7b969b 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -1248,6 +1248,7 @@ set(RB4NATIVE_SOURCES
+     src/rb4native/host/sockets.h
+     src/rb4native/host/sysv.h
+     src/rb4native/host/visuals.cpp
++    src/rb4native/host/settings_page.cpp
+     src/rb4native/host/stage.cpp
+     src/rb4native/host/stage.h
+     src/rb4native/host/visuals.h
+diff --git a/src/rb4/launcher_mode.cpp b/src/rb4/launcher_mode.cpp
+index 996b3871..089d949f 100644
+--- a/src/rb4/launcher_mode.cpp
++++ b/src/rb4/launcher_mode.cpp
+@@ -6,6 +6,7 @@
+ #include "rb4/controller_remap.h"
+ 
+ #include <algorithm>
++#include <atomic>
+ #include <cmath>
+ #include <cstdio>
+ #include <cstdlib>
+@@ -289,6 +290,125 @@ unsigned long long LauncherGpuHeapExtraBytes() {
+     return (extra + (64ull << 20) - 1) & ~((64ull << 20) - 1);  // whole 64 MiB
+ }
+ 
++namespace {
++std::atomic<unsigned> g_picture_changes{0};
++
++void ReadPicture(const std::unordered_map<std::string, std::string>& options) {
++    const auto get = [&](const char* key) -> const std::string* {
++        const auto it = options.find(key);
++        return it == options.end() ? nullptr : &it->second;
++    };
++    // The picture (Settings > Graphics > Image): AMD FSR 1 for a picture smaller than the window,
++    // its sharpening (RCAS: low, medium, high; at any size, FSR or not), the brightness, and the
++    // textures' filtering.
++    {
++        const auto* fsr = get("rb4_fsr");
++        const auto* sharpening = get("rb4_sharpening");
++        const bool upscale = fsr && *fsr == "true";
++        const std::string sharpen = sharpening ? *sharpening : "off";
++        // RCAS's attenuation in stops, in thousandths: 0 the sharpest.
++        const int attenuation = sharpen == "high" ? 200 : sharpen == "medium" ? 600 : 1200;
++        const bool sharpens = sharpen == "low" || sharpen == "medium" || sharpen == "high";
++        if (fsr || sharpening) {
++            EmulatorSettings.SetFsrEnabled(upscale || sharpens);
++            EmulatorSettings.SetRcasEnabled(sharpens);
++            EmulatorSettings.SetRcasAttenuation(attenuation);
++            g_graphics.fsr_upscale = upscale;
++        }
++        if (const auto* brightness = get("rb4_brightness")) {
++            const int step = std::clamp(std::atoi(brightness->c_str()), -3, 3);
++            g_graphics.gamma = 1.0f - 0.08f * static_cast<float>(step);
++        }
++        if (const auto* aniso = get("anisotropic_override")) {
++            const int level = std::atoi(aniso->c_str());  // the launcher's: 0 off, 2..5 = 2x..16x
++            g_graphics.anisotropy = level >= 2 && level <= 5 ? 1 << (level - 1) : 0;
++        }
++        if (const auto* filtering = get("rb4_texture_filtering")) {
++            g_graphics.trilinear = *filtering == "trilinear";
++        }
++        LOG_INFO(Loader,
++                 "rb4: picture: FSR 1 {}, sharpening {}, gamma {:.2f}, anisotropy {}, trilinear {}",
++                 upscale ? "on" : "off", sharpens ? sharpen : "off", g_graphics.gamma,
++                 g_graphics.anisotropy, g_graphics.trilinear);
++    }
++    // The picture's quality (Settings > Graphics > Quality), for our own renderer.
++    {
++        const auto is = [&](const char* key, std::string_view value) {
++            const auto* found = get(key);
++            return found && *found == value;
++        };
++        auto& g = g_graphics;
++        g.quality_level = is("rb4_quality_level", "low")      ? 0
++                          : is("rb4_quality_level", "medium") ? 1
++                          : is("rb4_quality_level", "high")   ? 2
++                                                              : -1;
++        g.shadows = !is("rb4_shadows", "off");
++        g.shadow_size = is("rb4_shadows", "low")      ? 1024
++                        : is("rb4_shadows", "medium") ? 2048
++                        : is("rb4_shadows", "ultra")  ? 8192
++                                                      : 0;
++        g.ambient_occlusion = !is("rb4_ambient_occlusion", "off");
++        g.volumetric_fog = !is("rb4_volumetric_fog", "off");
++        g.ray_tracing = is("rb4_ray_tracing", "on");
++        g.bloom = !is("rb4_bloom", "off");
++        g.depth_of_field = !is("rb4_depth_of_field", "off");
++        using Antialiasing = LauncherGraphics::Antialiasing;
++        g.antialiasing = is("rb4_antialiasing", "off")    ? Antialiasing::Off
++                         : is("rb4_antialiasing", "fxaa") ? Antialiasing::Fxaa
++                                                          : Antialiasing::Cmaa;
++        g.texture_bias = is("rb4_texture_sharpness", "sharper")    ? -0.5f
++                         : is("rb4_texture_sharpness", "sharpest") ? -1.0f
++                                                                   : 0.0f;
++        g.hdr = is("rb4_hdr", "on");
++        g.low_latency = !is("rb4_low_latency", "false");
++        const auto nits = [&](const char* key, float fallback) {
++            const auto* value = get(key);
++            const float number = value ? std::strtof(value->c_str(), nullptr) : 0.0f;
++            return number >= 80.0f && number <= 10000.0f ? number : fallback;
++        };
++        g.hdr_white = nits("rb4_hdr_white", 200.0f);
++        g.hdr_peak = std::max(nits("rb4_hdr_peak", 1000.0f), g.hdr_white);
++        if (g.hdr) {
++            EmulatorSettings.SetHdrAllowed(true);
++        }
++        LOG_INFO(Loader,
++                 "rb4: quality: level {}, shadows {} ({}), ambient occlusion {}, fog {}, bloom {}, "
++                 "depth of field {}, antialiasing {}, texture bias {}, HDR {} ({} to {} nits)",
++                 g.quality_level, g.shadows, g.shadow_size, g.ambient_occlusion, g.volumetric_fog,
++                 g.bloom, g.depth_of_field, int(g.antialiasing), g.texture_bias, g.hdr, g.hdr_white,
++                 g.hdr_peak);
++    }
++}
++} // namespace
++
++unsigned LauncherPictureChanges() {
++    return g_picture_changes;
++}
++
++void ReloadLauncherPicture() {
++    const LauncherGraphics before = g_graphics;
++    ReadPicture(ReadOptions(ExecutableFolder() / "rb4_options.toml"));
++    LauncherGraphics now = before;
++    // Those that are looked at all the time. The rest is made into shaders, images or the graphics device at start.
++    now.fsr_upscale = g_graphics.fsr_upscale;
++    now.gamma = g_graphics.gamma;
++    now.anisotropy = g_graphics.anisotropy;
++    now.trilinear = g_graphics.trilinear;
++    now.quality_level = g_graphics.quality_level;
++    now.shadows = g_graphics.shadows;
++    now.volumetric_fog = g_graphics.volumetric_fog;
++    now.bloom = g_graphics.bloom;
++    now.depth_of_field = g_graphics.depth_of_field;
++    now.texture_bias = g_graphics.texture_bias;
++    using Antialiasing = LauncherGraphics::Antialiasing;
++    // Which of the two is in the shaders; none of them at any time.
++    static const Antialiasing made =
++        before.antialiasing == Antialiasing::Fxaa ? Antialiasing::Fxaa : Antialiasing::Cmaa;
++    now.antialiasing = g_graphics.antialiasing == Antialiasing::Off ? Antialiasing::Off : made;
++    g_graphics = now;
++    ++g_picture_changes;
++}
++
+ void ApplyLauncherOptions() {
+     const auto folder = ExecutableFolder();
+     std::error_code ec;
+@@ -520,86 +640,7 @@ void ApplyLauncherOptions() {
+         }
+         EmulatorSettings.SetMics(mics);
+     }
+-    // The picture (Settings > Graphics > Image): AMD FSR 1 for a picture smaller than the window,
+-    // its sharpening (RCAS: low, medium, high; at any size, FSR or not), the brightness, and the
+-    // textures' filtering.
+-    {
+-        const auto* fsr = get("rb4_fsr");
+-        const auto* sharpening = get("rb4_sharpening");
+-        const bool upscale = fsr && *fsr == "true";
+-        const std::string sharpen = sharpening ? *sharpening : "off";
+-        // RCAS's attenuation in stops, in thousandths: 0 the sharpest.
+-        const int attenuation = sharpen == "high" ? 200 : sharpen == "medium" ? 600 : 1200;
+-        const bool sharpens = sharpen == "low" || sharpen == "medium" || sharpen == "high";
+-        if (fsr || sharpening) {
+-            EmulatorSettings.SetFsrEnabled(upscale || sharpens);
+-            EmulatorSettings.SetRcasEnabled(sharpens);
+-            EmulatorSettings.SetRcasAttenuation(attenuation);
+-            g_graphics.fsr_upscale = upscale;
+-        }
+-        if (const auto* brightness = get("rb4_brightness")) {
+-            const int step = std::clamp(std::atoi(brightness->c_str()), -3, 3);
+-            g_graphics.gamma = 1.0f - 0.08f * static_cast<float>(step);
+-        }
+-        if (const auto* aniso = get("anisotropic_override")) {
+-            const int level = std::atoi(aniso->c_str());  // the launcher's: 0 off, 2..5 = 2x..16x
+-            g_graphics.anisotropy = level >= 2 && level <= 5 ? 1 << (level - 1) : 0;
+-        }
+-        if (const auto* filtering = get("rb4_texture_filtering")) {
+-            g_graphics.trilinear = *filtering == "trilinear";
+-        }
+-        LOG_INFO(Loader,
+-                 "rb4: picture: FSR 1 {}, sharpening {}, gamma {:.2f}, anisotropy {}, trilinear {}",
+-                 upscale ? "on" : "off", sharpens ? sharpen : "off", g_graphics.gamma,
+-                 g_graphics.anisotropy, g_graphics.trilinear);
+-    }
+-    // The picture's quality (Settings > Graphics > Quality), for our own renderer.
+-    {
+-        const auto is = [&](const char* key, std::string_view value) {
+-            const auto* found = get(key);
+-            return found && *found == value;
+-        };
+-        auto& g = g_graphics;
+-        g.quality_level = is("rb4_quality_level", "low")      ? 0
+-                          : is("rb4_quality_level", "medium") ? 1
+-                          : is("rb4_quality_level", "high")   ? 2
+-                                                              : -1;
+-        g.shadows = !is("rb4_shadows", "off");
+-        g.shadow_size = is("rb4_shadows", "low")      ? 1024
+-                        : is("rb4_shadows", "medium") ? 2048
+-                        : is("rb4_shadows", "ultra")  ? 8192
+-                                                      : 0;
+-        g.ambient_occlusion = !is("rb4_ambient_occlusion", "off");
+-        g.volumetric_fog = !is("rb4_volumetric_fog", "off");
+-        g.ray_tracing = is("rb4_ray_tracing", "on");
+-        g.bloom = !is("rb4_bloom", "off");
+-        g.depth_of_field = !is("rb4_depth_of_field", "off");
+-        using Antialiasing = LauncherGraphics::Antialiasing;
+-        g.antialiasing = is("rb4_antialiasing", "off")    ? Antialiasing::Off
+-                         : is("rb4_antialiasing", "fxaa") ? Antialiasing::Fxaa
+-                                                          : Antialiasing::Cmaa;
+-        g.texture_bias = is("rb4_texture_sharpness", "sharper")    ? -0.5f
+-                         : is("rb4_texture_sharpness", "sharpest") ? -1.0f
+-                                                                   : 0.0f;
+-        g.hdr = is("rb4_hdr", "on");
+-        g.low_latency = !is("rb4_low_latency", "false");
+-        const auto nits = [&](const char* key, float fallback) {
+-            const auto* value = get(key);
+-            const float number = value ? std::strtof(value->c_str(), nullptr) : 0.0f;
+-            return number >= 80.0f && number <= 10000.0f ? number : fallback;
+-        };
+-        g.hdr_white = nits("rb4_hdr_white", 200.0f);
+-        g.hdr_peak = std::max(nits("rb4_hdr_peak", 1000.0f), g.hdr_white);
+-        if (g.hdr) {
+-            EmulatorSettings.SetHdrAllowed(true);
+-        }
+-        LOG_INFO(Loader,
+-                 "rb4: quality: level {}, shadows {} ({}), ambient occlusion {}, fog {}, bloom {}, "
+-                 "depth of field {}, antialiasing {}, texture bias {}, HDR {} ({} to {} nits)",
+-                 g.quality_level, g.shadows, g.shadow_size, g.ambient_occlusion, g.volumetric_fog,
+-                 g.bloom, g.depth_of_field, int(g.antialiasing), g.texture_bias, g.hdr, g.hdr_white,
+-                 g.hdr_peak);
+-    }
++    ReadPicture(options);
+     if (const auto* rate = get("rb4_frame_rate")) {
+         const int fps = std::atoi(rate->c_str());
+         if (fps >= 60 && fps <= 360) {
+diff --git a/src/rb4/launcher_mode.h b/src/rb4/launcher_mode.h
+index 032f9c1e..4d5748a1 100644
+--- a/src/rb4/launcher_mode.h
++++ b/src/rb4/launcher_mode.h
+@@ -102,4 +102,9 @@ struct LauncherGraphics {
+ };
+ const LauncherGraphics& LauncherPicture();
+ 
++// Reads them from rb4_options.toml again, after the game's own settings page wrote there: those that can change while
++// the game runs do. LauncherPictureChanges counts, for whoever keeps something made with them.
++void ReloadLauncherPicture();
++unsigned LauncherPictureChanges();
++
+ } // namespace Rb4
+diff --git a/src/rb4/renderer/backend.cpp b/src/rb4/renderer/backend.cpp
+index fa6fbb1c..23cd28ae 100644
+--- a/src/rb4/renderer/backend.cpp
++++ b/src/rb4/renderer/backend.cpp
+@@ -6,6 +6,7 @@
+ // addresses and the objects' layouts are rb4-decomp's. The functions that make or free an object
+ // still run: they are the engine's bookkeeping, and only ours reach the GPU.
+ 
++#include <map>
+ #include <chrono>
+ #include <cmath>
+ #include <array>
+@@ -879,27 +880,35 @@ void SetQuality() {
+     const auto& picture = LauncherPicture();
+     s32 level = 0;
+     std::memcpy(&level, config + 148, sizeof(level));
+-    static bool noted = false;
+-    if (!std::exchange(noted, true)) {
++    static const s32 own_level = [&] {
+         LOG_INFO(Render_Vulkan, "rb4 renderer: the game's quality level is {}", level);
+-    }
+-    if (picture.quality_level >= 0 && level != picture.quality_level) {
+-        std::memcpy(config + 148, &picture.quality_level, sizeof(level));
+-    }
+-    if (!picture.shadows) {
+-        config[154] = 0;
+-    }
++        return level;
++    }();
++    static const u8 own_shadows = config[154];
++    static bool chosen = false; // the level is ours: the game's is put back when it is chosen again
++    const s32 wanted = picture.quality_level >= 0 ? picture.quality_level : chosen ? own_level : level;
++    chosen = picture.quality_level >= 0;
++    if (level != wanted) {
++        std::memcpy(config + 148, &wanted, sizeof(level));
++    }
++    config[154] = picture.shadows ? own_shadows : 0;
+ }
+ 
+-// Those that are not: code in the game that returns at once, before it runs.
++// Those that are not: code in the game that returns at once, before it runs; its own bytes again when they are on.
+ void PatchQuality() {
+-    const auto patch = [](u64 address, std::initializer_list<u8> bytes) {
++    const auto patch = [](u64 address, bool ours, std::initializer_list<u8> bytes) {
++        static std::map<u64, std::vector<u8>> own;
+         u8* const at = reinterpret_cast<u8*>(g_base + address);
++        const auto& before = own.try_emplace(address, at, at + bytes.size()).first->second;
++        const std::vector<u8> wanted = ours ? std::vector<u8>(bytes) : before;
++        if (std::equal(wanted.begin(), wanted.end(), at)) {
++            return;
++        }
+ #ifdef _WIN32
+         DWORD protection = 0;
+         VirtualProtect(at, bytes.size(), PAGE_EXECUTE_READWRITE, &protection);
+ #endif
+-        std::copy(bytes.begin(), bytes.end(), at);
++        std::copy(wanted.begin(), wanted.end(), at);
+ #ifdef _WIN32
+         VirtualProtect(at, bytes.size(), protection, &protection);
+         FlushInstructionCache(GetCurrentProcess(), at, bytes.size());
+@@ -907,27 +916,22 @@ void PatchQuality() {
+     };
+     const auto& picture = LauncherPicture();
+     const auto no = {u8(0x31), u8(0xC0), u8(0xC3)}; // xor eax, eax; ret
+-    if (!picture.volumetric_fog) {
+-        patch(0x453E90, no); // RndVolumetricScatteringCom::IsEnabled
+-    }
+-    if (!picture.bloom) {
+-        patch(0x6305A0, {0xC3}); // RndPostProcStageBloomCom::_DrawImpl
+-        patch(0x631430, {0xC3}); // and _UpdateDrawTarget: the buffers it would have swapped
+-    }
+-    if (!picture.depth_of_field) {
+-        patch(0x632BB0, {0xC3}); // RndPostProcStageDOFCom::_DrawImpl
+-    }
+-    if (picture.antialiasing == LauncherGraphics::Antialiasing::Off) {
+-        patch(0x44F420, no); // RndCMAACom::IsEnabled
+-    } else {
+-        // RndSceneDrawer::_DrawInterval1 antialiases up to 1920x1080: at any size.
+-        patch(0x41FB8E, {0xFF, 0xFF, 0xFF, 0x7F});
+-        patch(0x41FB97, {0xFF, 0xFF, 0xFF, 0x7F});
+-    }
++    patch(0x453E90, !picture.volumetric_fog, no);     // RndVolumetricScatteringCom::IsEnabled
++    patch(0x6305A0, !picture.bloom, {0xC3}); // RndPostProcStageBloomCom::_DrawImpl
++    patch(0x631430, !picture.bloom, {0xC3}); // and _UpdateDrawTarget: the buffers it would have swapped
++    patch(0x632BB0, !picture.depth_of_field, {0xC3}); // RndPostProcStageDOFCom::_DrawImpl
++    patch(0x44F420, picture.antialiasing == LauncherGraphics::Antialiasing::Off, no); // RndCMAACom::IsEnabled
++    // RndSceneDrawer::_DrawInterval1 antialiases up to 1920x1080: at any size.
++    patch(0x41FB8E, true, {0xFF, 0xFF, 0xFF, 0x7F});
++    patch(0x41FB97, true, {0xFF, 0xFF, 0xFF, 0x7F});
+ }
+ 
+ void PS4_SYSV_ABI ResetFrame(void*) {
+     SetQuality();
++    static unsigned seen = LauncherPictureChanges();
++    if (const unsigned changes = LauncherPictureChanges(); std::exchange(seen, changes) != changes) {
++        PatchQuality();
++    }
+     g_begun = std::chrono::steady_clock::now();
+     Gpu::BeginFrame();
+     ++g_frames_begun;
+diff --git a/src/rb4/renderer/gpu.cpp b/src/rb4/renderer/gpu.cpp
+index 6a9fbf13..6e9a217f 100644
+--- a/src/rb4/renderer/gpu.cpp
++++ b/src/rb4/renderer/gpu.cpp
+@@ -639,8 +639,10 @@ struct RenderState {
+ vk::Sampler g_default_sampler;
+ 
+ vk::Sampler SamplerFor(u32 wrap, u32 filter) {
+-    static std::map<std::pair<u32, u32>, vk::Sampler> samplers;
+-    auto& sampler = samplers[{wrap, filter}];
++    // Kept by the picture's settings too: they change while the game runs, and one may still be drawn with.
++    static std::map<std::tuple<u32, u32, int, bool, float>, vk::Sampler> samplers;
++    const auto& chosen = LauncherPicture();
++    auto& sampler = samplers[{wrap, filter, chosen.anisotropy, chosen.trilinear, chosen.texture_bias}];
+     if (sampler) {
+         return sampler;
+     }
+diff --git a/src/rb4native/host/options.cpp b/src/rb4native/host/options.cpp
+index 6af8a79b..1007241e 100644
+--- a/src/rb4native/host/options.cpp
++++ b/src/rb4native/host/options.cpp
+@@ -41,7 +41,9 @@ std::string Trim(const std::string& s) {
+     return first == std::string::npos ? std::string{} : s.substr(first, last - first + 1);
+ }
+ 
+-const std::unordered_map<std::string, std::string>& Options() {
++std::mutex g_options_mutex;
++
++std::unordered_map<std::string, std::string>& Options() {
+     static std::once_flag once;
+     static std::unordered_map<std::string, std::string> options;
+     std::call_once(once, [] {
+@@ -72,11 +74,57 @@ const std::unordered_map<std::string, std::string>& Options() {
+ }  // namespace
+ 
+ std::string Option(const char* key) {
++    std::scoped_lock lock{g_options_mutex};
+     const auto& options = Options();
+     const auto it = options.find(key);
+     return it == options.end() ? std::string{} : it->second;
+ }
+ 
++bool SetOption(const std::string& key, const std::string& value) {
++    std::scoped_lock lock{g_options_mutex};
++    Options()[key] = value;
++    const fs::path path = ExeFolder() / "rb4_options.toml";
++    std::string text;
++    bool written = false;
++    const bool plain = value == "true" || value == "false" ||
++                       (!value.empty() && value.find_first_not_of("-.0123456789") == std::string::npos);
++    std::string quoted = "\"";
++    for (const char c : value) {
++        if (c == '\\' || c == '"') quoted += '\\';
++        quoted += c;
++    }
++    quoted += '"';
++    {
++        std::ifstream file(path, std::ios::binary);
++        std::string line;
++        while (std::getline(file, line)) {
++            const std::string end = !line.empty() && line.back() == '\r' ? "\r" : "";
++            const auto equals = line.find('=');
++            if (!line.empty() && line[0] != '#' && equals != std::string::npos && Trim(line.substr(0, equals)) == key) {
++                // Quotes as the launcher has them for this one.
++                const bool quotes = Trim(line.substr(equals + 1)).starts_with('"');
++                line = key + " = " + (quotes ? quoted : value) + end;
++                written = true;
++            }
++            text += line + "\n";
++        }
++        if (file.bad()) return false;
++    }
++    if (!written) text += key + " = " + (plain ? value : quoted) + "\n";
++    // Beside it first: a full disk or a crash leaves the file as it was.
++    const fs::path fresh = ExeFolder() / "rb4_options.toml.new";
++    {
++        std::ofstream file(fresh, std::ios::binary | std::ios::trunc);
++        file << text;
++        file.close();
++        if (!file) return false;
++    }
++    std::error_code ec;
++    fs::rename(fresh, path, ec);
++    if (ec) fs::remove(fresh, ec);
++    return !ec;
++}
++
+ fs::path UserFolder() {
+ #ifdef RB4NATIVE_WITH_SHADPS4
+     return Common::FS::GetUserPath(Common::FS::PathType::UserDir);
+diff --git a/src/rb4native/host/options.h b/src/rb4native/host/options.h
+index 80820051..b9bbb6a8 100644
+--- a/src/rb4native/host/options.h
++++ b/src/rb4native/host/options.h
+@@ -17,6 +17,10 @@ std::filesystem::path ExeFolder();
+ /// rb4_options.toml's value for `key` ("" when it is not there), quotes and \ escapes removed.
+ std::string Option(const char* key);
+ 
++/// Another value for `key`, in the file too (its line is changed where it is, or added at the end): the launcher
++/// reads its rows from it again when the game ends. False if the file could not be written.
++bool SetOption(const std::string& key, const std::string& value);
++
+ /// A file inside the launcher's gxnova.dll, next to the executable, by its number (its recomp_launcher/resources.h);
+ /// empty when it is not there.
+ std::span<const std::uint8_t> LauncherResource(int id);
+diff --git a/src/rb4native/host/runtime.cpp b/src/rb4native/host/runtime.cpp
+index 1b4bf1e1..dee1fa2d 100644
+--- a/src/rb4native/host/runtime.cpp
++++ b/src/rb4native/host/runtime.cpp
+@@ -81,6 +81,7 @@ std::vector<LoadedModule>& Modules() {
+ 
+ void PatchSongSources();  // song_sources.cpp
+ void PatchStartMenu();    // start_menu.cpp
++void PatchSettingsPage();  // settings_page.cpp
+ void PatchLyrics();       // lyrics.cpp
+ void PatchVisuals();      // visuals.cpp
+ void InstallDrumTiming(u64 base);  // drum_timing.cpp
+@@ -716,6 +717,7 @@ void PrepareImage(const fs::path& game_folder) {
+     PatchDrumNavigation();
+     PatchTrackSpeed();
+     PatchStartMenu();
++    PatchSettingsPage();
+     PatchPlayOptions();
+     PatchLyrics();
+     PatchVisuals();
+diff --git a/src/rb4native/host/settings_page.cpp b/src/rb4native/host/settings_page.cpp
+new file mode 100644
+index 00000000..7b4a95ab
+--- /dev/null
++++ b/src/rb4native/host/settings_page.cpp
+@@ -0,0 +1,488 @@
++// SPDX-FileCopyrightText: Copyright 2026 RB4Recomp
++// SPDX-License-Identifier: GPL-2.0-or-later
++
++// "RB4PC Settings" in the main menu's Settings: the game's own pages with our rows. The launcher makes them from the
++// player's files (character_mods.cpp, AddSettings): two pages that the game's menu has no way to, "Graphics" and
++// "System Settings", become a practice speed's page, whose list has the Start menu's rows (headers, checkboxes,
++// choices, sliders, disabled ones). The first is the list of categories, the second the category chosen. The game
++// draws them, moves in them, goes back from them and plays their sounds. What is here:
++//
++//   1973900, 1973818  RBPracticeSpeedSelectProvider's _Enter and Handle (its vtable's): the rows it gives the list, and
++//                     a row being chosen. On our two pages they are ours, on practice's own the game's.
++//   1978118           RBUIInputCom's OnMsg(ButtonDownMsg&): left and right change the row, and a slider being moved
++//                     has all the directions, so the list stands still meanwhile.
++//   bc4c9a            whether a page has the menu's stage behind it (META_BACKGROUND_LAYOUTS): ours do too.
++//
++// None of the game's own settings are touched: its checkboxes and sliders that write into its save are not on the
++// pages. Ours are kept in rb4_options.toml, as the launcher's, which reads them from it when the game ends.
++
++#include <algorithm>
++#include <cstdio>
++#include <cstring>
++#include <functional>
++#include <map>
++#include <string>
++#include <vector>
++
++#include "rb4/launcher_mode.h"
++#include "rb4native/host/options.h"
++#include "rb4native/host/redirect.h"
++#include "rb4native/host/settings_page.h"
++#include "rb4native/host/stage.h"
++#include "rb4native/host/sysv.h"
++#include "rb4native/host/visuals.h"
++
++namespace rb4 {
++namespace {
++
++constexpr u64 kEnterSlot = 0x1973900, kEnter = 0xC41BA0;
++constexpr u64 kHandleSlot = 0x1973818, kHandle = 0xC41FB0;
++constexpr u64 kButtonSlot = 0x1978118, kButton = 0xCB2DE0;
++
++constexpr u64 kHasStageCall = 0xBC4C9A, kHasStage = 0xBB15A0;
++
++constexpr u64 kMakeSymbol = 0x256FD0;
++constexpr u64 kMakeString = 0x237ED0;    // a node of a text
++constexpr u64 kClearRows = 0x8C36E0;     // UIListData's: rows and columns
++constexpr u64 kStartColumns = 0xBF7BD0;  // the Start menu's columns, added to a UIListData
++constexpr u64 kAddColumn = 0x8C40E0;
++constexpr u64 kAddRow = 0x8C39D0;
++constexpr u64 kSetCell = 0x8C4470;
++constexpr u64 kSetData = 0x8B7450;     // UIListCom's
++constexpr u64 kFocusedRow = 0x8B7E40;  // UIListCom's
++constexpr u64 kGoto = 0xBB5D40;        // RBMetaState's: layout, whether to say so
++constexpr u64 kMetaState = 0x1AFF588;  // +0x18 the layout shown, +0x1c the one being gone to
++constexpr u64 kListClass = 0x1AC9038;  // UIListCom's id
++constexpr u64 kLocale = 0x19FDE08;     // the number of tokens, them in the order of their addresses, their texts
++constexpr u64 kPlaySound = 0x7C70, kSounds = 0x19C5638;
++
++constexpr s32 kCategories = 104, kCategory = 21, kMainMenu = 4;  // kLayoutOptionsGraphics, ...SystemSettings
++constexpr const char* kTitleToken = "rb4pc_category";            // the second page's title in the launcher's scene
++
++struct Node {
++    union {
++        s32 integer;
++        float number;
++        const char* symbol;
++        u64 bits;
++    };
++    s32 type;
++    s32 padding;
++};
++constexpr s32 kInt = 0, kFloat = 1, kSymbol = 5, kUnhandled = 6;
++
++// The Start menu's row kinds, and the numbers of its columns that are set here.
++enum Widget : s32 { kText, kHeader, kCheckbox, kCombo, kSlider, kTextOff, kCheckboxOff, kTextSlider, kValueText, kComboOff };
++enum Column : u64 { kToken = 0, kWidget = 2, kChecked = 3, kSliderValue = 4, kValue = 11 };
++
++template <typename F>
++F* Game(u64 at) {
++    return reinterpret_cast<F*>(GameImageBase() + at);
++}
++
++const char* MakeSymbol(const char* text) {
++    const char* symbol = nullptr;
++    Game<SYSV void(const char**, const char*)>(kMakeSymbol)(&symbol, text);
++    return symbol;
++}
++
++Node Int(s32 value) {
++    Node n{.bits = 0, .type = kInt};
++    n.integer = value;
++    return n;
++}
++Node Words(const std::string& text) {
++    Node n{.bits = 0, .type = kSymbol};
++    n.symbol = MakeSymbol(text.c_str());
++    return n;
++}
++
++// ---- The rows ----
++
++struct Value {
++    const char *stored, *shown;
++};
++
++struct Row {
++    enum Kind { Header, Toggle, Choice, Slider, Reset } kind;
++    const char* label;
++    const char* key = "";       // in rb4_options.toml
++    std::vector<Value> values;  // a toggle's: off, on
++    const char* standard = "";  // the value without one in the file, and "Reset to Default"'s
++    bool restart = false;       // seen the next time the game starts
++    std::function<bool()> enabled = nullptr;
++    // For what is not in that file: the value now, another one (1 the next, -1 the one before, 0 the default).
++    std::function<std::string()> now = nullptr;
++    std::function<void(int)> change = nullptr;
++};
++
++struct Category {
++    const char* name;
++    std::vector<Row> rows;
++    std::function<void()> changed;  // one of its rows in the file was: what takes it at once does
++};
++
++std::string Stored(const Row& row) {
++    const std::string value = Option(row.key);
++    return value.empty() ? row.standard : value;
++}
++
++size_t Chosen(const Row& row) {
++    const std::string stored = Stored(row);
++    size_t standard = 0;
++    for (size_t i = 0; i < row.values.size(); ++i) {
++        if (stored == row.values[i].stored) return i;
++        if (std::strcmp(row.standard, row.values[i].stored) == 0) standard = i;
++    }
++    return standard;
++}
++
++bool Enabled(const Row& row) {
++    return !row.enabled || row.enabled();
++}
++
++const std::vector<Value> kOffOn = {{"off", "Off"}, {"on", "On"}};
++const std::vector<Value> kFalseTrue = {{"false", "Off"}, {"true", "On"}};
++
++const std::vector<Category>& Categories() {
++    static const std::vector<Category> categories = [] {
++        std::vector<Category> all;
++        all.push_back(
++            {"Graphics",
++             {
++                 {Row::Header, "Picture"},
++                 {Row::Slider, "Brightness", "rb4_brightness",
++                  {{"-2", "-2"}, {"-1", "-1"}, {"0", "0"}, {"1", "+1"}, {"2", "+2"}}, "0"},
++                 {Row::Choice, "Sharpening", "rb4_sharpening",
++                  {{"off", "Off"}, {"low", "Low"}, {"medium", "Medium"}, {"high", "High"}}, "off"},
++                 {Row::Toggle, "AMD FSR 1 Upscaling", "rb4_fsr", kFalseTrue, "false"},
++                 {Row::Header, "Quality"},
++                 {Row::Choice, "Detail Level", "rb4_quality_level",
++                  {{"game", "Game Default"}, {"low", "Low"}, {"medium", "Medium"}, {"high", "High"}}, "game"},
++                 {Row::Toggle, "Volumetric Fog", "rb4_volumetric_fog", kOffOn, "on"},
++                 {Row::Toggle, "Bloom", "rb4_bloom", kOffOn, "on"},
++                 {Row::Toggle, "Depth of Field", "rb4_depth_of_field", kOffOn, "on"},
++                 {Row::Choice, "Texture Sharpness", "rb4_texture_sharpness",
++                  {{"game", "Game Default"}, {"sharper", "Sharper"}, {"sharpest", "Sharpest"}}, "game"},
++                 {Row::Choice, "Texture Filtering", "rb4_texture_filtering",
++                  {{"game", "Game Default"}, {"trilinear", "Trilinear"}}, "game"},
++                 {Row::Choice, "Venue FPS", .now = [] { return ChosenName(StageChoice::VenueFps); },
++                  .change =
++                      [](int step) {
++                          if (step) {
++                              Choose(StageChoice::VenueFps, step);
++                          } else {
++                              while (ChosenName(StageChoice::VenueFps) != "Default") Choose(StageChoice::VenueFps, 1);
++                          }
++                          SaveVisuals();
++                      }},
++                 {Row::Header, "After a Restart"},
++                 {Row::Choice, "Shadows", "rb4_shadows",
++                  {{"off", "Off"}, {"low", "Low"}, {"medium", "Medium"}, {"high", "High"}, {"ultra", "Ultra"}}, "high", true},
++                 {Row::Toggle, "Ambient Occlusion", "rb4_ambient_occlusion", kOffOn, "on", true},
++                 {Row::Choice, "Antialiasing", "rb4_antialiasing",
++                  {{"off", "Off"}, {"fxaa", "FXAA"}, {"cmaa", "CMAA"}}, "cmaa", true},
++                 {Row::Toggle, "Ray Tracing", "rb4_ray_tracing", kOffOn, "off", true},
++                 {Row::Reset, "Reset to Default"},
++             },
++             [] { Rb4::ReloadLauncherPicture(); }});
++        return all;
++    }();
++    return categories;
++}
++
++size_t g_category = 0;
++
++// What each setting that waits for a restart was when the game started.
++std::map<std::string, size_t>& AtStart() {
++    static std::map<std::string, size_t> values = [] {
++        std::map<std::string, size_t> all;
++        for (const Category& c : Categories()) {
++            for (const Row& row : c.rows) {
++                if (row.restart) all[row.key] = Chosen(row);
++            }
++        }
++        return all;
++    }();
++    return values;
++}
++
++// ---- The page on the screen ----
++
++struct Page {
++    void* provider = nullptr;
++    void* list = nullptr;
++    void* data = nullptr;
++    s32 layout = -1;
++} g_page;
++bool g_sliding = false;  // the row has the directions
++
++s32 Layout() {
++    const s32* state = Game<const s32>(kMetaState);
++    const s32 next = state[0x1C / 4];
++    return next >= 0 ? next : state[0x18 / 4];
++}
++bool Ours(s32 layout) {
++    return layout == kCategories || layout == kCategory;
++}
++
++void* EntityOf(void* component) {  // Component's fourth virtual function
++    using GetEntity = SYSV void*(void*);
++    return (*reinterpret_cast<GetEntity***>(component))[3](component);
++}
++
++void Cell(u64 row, u64 column, const Node& value) {
++    Game<SYSV void(void*, u64, u64, const Node*)>(kSetCell)(g_page.data, row, column, &value);
++}
++
++void Text(u64 row, u64 column, const std::string& text) {
++    Node n{};
++    Game<SYSV void(Node*, const char*)>(kMakeString)(&n, text.c_str());
++    Cell(row, column, n);
++}
++
++void Show(u64 at) {
++    const auto& categories = Categories();
++    if (g_page.layout == kCategories) {
++        Cell(at, kToken, Words(categories[at].name));
++        return;
++    }
++    const Row& row = categories[g_category].rows[at];
++    const bool on = Enabled(row);
++    std::string label = row.label;
++    if (row.restart && AtStart()[row.key] != Chosen(row)) label += " *";
++    switch (row.kind) {
++    case Row::Header: Cell(at, kWidget, Int(kHeader)); break;
++    case Row::Reset: break;
++    case Row::Toggle:
++        Cell(at, kWidget, Int(on ? kCheckbox : kCheckboxOff));
++        Cell(at, kChecked, Int(Chosen(row) == 1));
++        break;
++    case Row::Choice:
++        Cell(at, kWidget, Int(on ? kCombo : kComboOff));
++        label += ": " + (row.now ? row.now() : std::string(row.values[Chosen(row)].shown));
++        break;
++    case Row::Slider: {
++        Cell(at, kWidget, Int(on ? kTextSlider : kTextOff));
++        Node share{.bits = 0, .type = kFloat};
++        share.number = float(Chosen(row)) / float(std::max<size_t>(row.values.size() - 1, 1));
++        Cell(at, kSliderValue, share);
++        const std::string value = row.values[Chosen(row)].shown;
++        Text(at, kValue, g_sliding ? "< " + value + " >" : value);
++        break;
++    }
++    }
++    Cell(at, kToken, Words(label));
++}
++
++size_t Rows() {
++    return g_page.layout == kCategories ? Categories().size() : Categories()[g_category].rows.size();
++}
++
++// Again, after one was changed: another may be shown differently for it.
++void ShowAll() {
++    for (size_t i = 0; i < Rows(); ++i) Show(i);
++}
++
++void Sound(const char* event) {
++    Game<SYSV void(void*, const char*, u64, u64)>(kPlaySound)(Game<void>(kSounds), MakeSymbol(event), 0, 0);
++}
++
++void Set(const Row& row, size_t value) {
++    if (value == Chosen(row)) return;
++    if (!SetOption(row.key, row.values[value].stored)) Log("settings: rb4_options.toml could not be written");
++    Log("settings: %s: %s", row.label, row.values[value].shown);
++    if (Categories()[g_category].changed) Categories()[g_category].changed();
++}
++
++// `around`: from the last value to the first.
++void Change(const Row& row, int step, bool around) {
++    if (!Enabled(row)) return;
++    if (row.change) {
++        row.change(step);
++        return;
++    }
++    const s64 count = s64(row.values.size());
++    if (count == 0) return;
++    const s64 next = s64(Chosen(row)) + step;
++    Set(row, size_t(around ? (next + count) % count : std::clamp<s64>(next, 0, count - 1)));
++}
++
++// The second page's title, a token among the game's texts: its text is the category's name.
++char g_title[64] = "";
++void AddTitle() {
++    struct Locale {
++        s32 count;
++        const char** tokens;
++        const char** texts;
++    };
++    static bool added = false;
++    auto* locale = Game<Locale>(kLocale);
++    if (added || locale->count <= 0) return;
++    added = true;
++    const char* token = MakeSymbol(kTitleToken);
++    const size_t count = size_t(locale->count);
++    const size_t at = size_t(std::lower_bound(locale->tokens, locale->tokens + count, token) - locale->tokens);
++    static std::vector<const char*> tokens(locale->tokens, locale->tokens + count);
++    static std::vector<const char*> texts(locale->texts, locale->texts + count);
++    tokens.insert(tokens.begin() + ptrdiff_t(at), token);
++    texts.insert(texts.begin() + ptrdiff_t(at), g_title);
++    locale->tokens = tokens.data();
++    locale->texts = texts.data();
++    locale->count = s32(count + 1);
++}
++
++void* ListOf(void* provider) {  // the UIListCom beside it, among its object's components
++    struct Entry {
++        void* component;
++        const char* id;
++        u64 unk_10;
++    };
++    const u8* object = *reinterpret_cast<const u8**>(static_cast<u8*>(provider) + 8);
++    const auto* entries = *reinterpret_cast<const Entry* const*>(object + 0x38);
++    const u32 count = *reinterpret_cast<const u32*>(object + 0x40);
++    const char* list = *Game<const char*>(kListClass);
++    for (u32 i = 0; i < count; ++i) {
++        if (entries[i].id == list) return entries[i].component;
++    }
++    return nullptr;
++}
++
++SYSV void Enter(void* provider) {
++    const s32 layout = Layout();
++    if (!Ours(layout)) {
++        Game<SYSV void(void*)>(kEnter)(provider);
++        return;
++    }
++    u8* const self = static_cast<u8*>(provider);
++    g_page = {provider, ListOf(provider), self + 0x20, layout};
++    g_sliding = false;
++    *reinterpret_cast<void**>(self + 0x18) = g_page.list;
++    if (!g_page.list) return;
++    AtStart();
++    AddTitle();
++    Game<SYSV void(void*)>(kClearRows)(g_page.data);
++    Game<SYSV void(void*)>(kStartColumns)(g_page.data);
++    Node none{};
++    Game<SYSV void(Node*, const char*)>(kMakeString)(&none, "");
++    Game<SYSV void(void*, const char*, const Node*)>(kAddColumn)(g_page.data, MakeSymbol("value_text"), &none);
++    for (size_t i = 0; i < Rows(); ++i) Game<SYSV u64(void*)>(kAddRow)(g_page.data);
++    ShowAll();
++    Game<SYSV void(void*, void*)>(kSetData)(g_page.list, g_page.data);
++}
++
++s64 Focused() {
++    const s64 row = Game<SYSV s64(void*, bool)>(kFocusedRow)(g_page.list, true);
++    return row >= 0 && size_t(row) < Rows() ? row : -1;
++}
++
++void Select(size_t at) {
++    if (g_page.layout == kCategories) {
++        g_category = at;
++        std::snprintf(g_title, sizeof(g_title), "%s", Categories()[at].name);
++        Game<SYSV void(void*, s32, bool)>(kGoto)(Game<void>(kMetaState), kCategory, false);
++        return;
++    }
++    const Row& row = Categories()[g_category].rows[at];
++    if (!Enabled(row)) return;
++    switch (row.kind) {
++    case Row::Header: return;
++    case Row::Toggle:
++    case Row::Choice: Change(row, 1, true); break;
++    case Row::Slider: g_sliding = !g_sliding; break;
++    case Row::Reset:
++        for (const Row& other : Categories()[g_category].rows) {
++            if (other.change) {
++                other.change(0);
++            } else if (!other.values.empty()) {
++                for (size_t i = 0; i < other.values.size(); ++i) {
++                    if (std::strcmp(other.values[i].stored, other.standard) == 0) Set(other, i);
++                }
++            }
++        }
++        break;
++    }
++    ShowAll();
++}
++
++struct Message {
++    Node* nodes;
++};
++
++SYSV Node* Handle(Node* result, void* provider, Message* message) {
++    if (provider != g_page.provider || !Ours(Layout())) {
++        return Game<SYSV Node*(Node*, void*, Message*)>(kHandle)(result, provider, message);
++    }
++    *result = {.bits = 0, .type = kUnhandled};
++    const Node& name = message->nodes[1];
++    if (name.type != kSymbol || !name.symbol || std::strcmp(name.symbol, "ui_select") != 0) return result;
++    if (const s64 row = Focused(); row >= 0) Select(size_t(row));
++    *result = Int(0);
++    return result;
++}
++
++// The message's nodes: 2 whose, 3 the button (12 to 15: up, right, down, left), 4 what it does (1 confirms, 2 goes back).
++SYSV Node* ButtonDown(Node* result, void* input, void* message) {
++    const auto pass = [&] {
++        return Game<SYSV Node*(Node*, void*, void*)>(kButton)(result, input, message);
++    };
++    const s32* state = Game<const s32>(kMetaState);
++    if (!g_page.list || g_page.layout != kCategory || state[0x18 / 4] != kCategory || state[0x1C / 4] >= 0) return pass();
++    if (EntityOf(input) != EntityOf(g_page.provider)) return pass();  // the Start menu, over the page
++    const Node* nodes = (*reinterpret_cast<Message**>(static_cast<u8*>(message) + 8))->nodes;
++    const s32 button = nodes[3].integer, action = nodes[4].integer;
++    const s64 at = Focused();
++    if (at < 0) return pass();
++    const Row& row = Categories()[g_category].rows[size_t(at)];
++    enum : s32 { kUp = 12, kRight, kDown, kLeft };
++    const bool sideways = button == kLeft || button == kRight;
++    if (g_sliding) {
++        if (action == 1 || action == 2) {
++            g_sliding = false;
++        } else if (sideways || button == kUp || button == kDown) {
++            Change(row, button == kRight || button == kUp ? 1 : -1, false);
++        }
++    } else if (sideways && row.kind != Row::Header && row.kind != Row::Reset) {
++        Change(row, button == kRight ? 1 : -1, false);
++    } else {
++        return pass();
++    }
++    ShowAll();
++    *result = Int(0);
++    return result;
++}
++
++SYSV bool HasStage(s32 layout) {
++    return Ours(layout) || Game<SYSV bool(s32)>(kHasStage)(layout);
++}
++
++} // namespace
++
++bool InSettingsMenus() {
++    const s32 layout = Layout();
++    return layout == kMainMenu || Ours(layout);
++}
++
++void PatchSettingsPage() {
++    const u64 base = GameImageBase();
++    const struct {
++        u64 slot, function;
++        void* host;
++    } slots[] = {
++        {kEnterSlot, kEnter, reinterpret_cast<void*>(&Enter)},
++        {kHandleSlot, kHandle, reinterpret_cast<void*>(&Handle)},
++        {kButtonSlot, kButton, reinterpret_cast<void*>(&ButtonDown)},
++    };
++    for (const auto& s : slots) {
++        if (*reinterpret_cast<const u64*>(base + s.slot) != base + s.function) {
++            Log("settings: not where version 2.21 has it (%#llx); left out", (unsigned long long)s.slot);
++            return;
++        }
++    }
++    for (const auto& s : slots) *reinterpret_cast<void**>(base + s.slot) = s.host;
++    const GameCall stage[] = {{kHasStageCall, kHasStage, reinterpret_cast<void*>(&HasStage), 0xE9}};
++    RedirectCalls("settings: the stage behind the pages", stage);
++    Log("settings: RB4PC Settings is in the main menu's Settings");
++}
++
++} // namespace rb4
+diff --git a/src/rb4native/host/settings_page.h b/src/rb4native/host/settings_page.h
+new file mode 100644
+index 00000000..5f296665
+--- /dev/null
++++ b/src/rb4native/host/settings_page.h
+@@ -0,0 +1,13 @@
++// SPDX-FileCopyrightText: Copyright 2026 RB4Recomp
++// SPDX-License-Identifier: GPL-2.0-or-later
++
++// "RB4PC Settings" in the main menu's Settings (settings_page.cpp).
++
++#pragma once
++
++namespace rb4 {
++
++bool InSettingsMenus();  // the main menu or one of our pages is on the screen
++void PatchSettingsPage();
++
++} // namespace rb4
+diff --git a/src/video_core/renderer_vulkan/vk_presenter.cpp b/src/video_core/renderer_vulkan/vk_presenter.cpp
+index ad4e6057..84bd589d 100644
+--- a/src/video_core/renderer_vulkan/vk_presenter.cpp
++++ b/src/video_core/renderer_vulkan/vk_presenter.cpp
+@@ -515,13 +515,7 @@ Presenter::Presenter(Frontend::WindowSDL& window_)
+                            "native_shaders" / "include" / "pipelines.txt",
+     });
+ 
+-    fsr_settings.enable = EmulatorSettings.IsFsrEnabled();
+-    fsr_settings.use_rcas = EmulatorSettings.IsRcasEnabled();
+-    fsr_settings.rcas_attenuation =
+-        static_cast<float>(EmulatorSettings.GetRcasAttenuation() / 1000.f);
+-    // Rock Band 4's launcher (Settings > Graphics > Image): FSR's upscaling, and the brightness.
+-    fsr_settings.upscale = Rb4::LauncherPicture().fsr_upscale;
+-    pp_settings.gamma = Rb4::LauncherPicture().gamma;
++    ReadPicture();
+ 
+     fsr_pass.Create(device, instance.GetAllocator(), num_images);
+     // rb4: the launcher's HDR: the window's pictures in HDR10, where Windows and the screen have it on.
+@@ -688,8 +682,22 @@ Frame* Presenter::PrepareLastFrame() {
+     return frame;
+ }
+ 
++// Rock Band 4's launcher (Settings > Graphics > Image): FSR, its sharpening, and the brightness.
++void Presenter::ReadPicture() {
++    fsr_settings.enable = EmulatorSettings.IsFsrEnabled();
++    fsr_settings.use_rcas = EmulatorSettings.IsRcasEnabled();
++    fsr_settings.rcas_attenuation =
++        static_cast<float>(EmulatorSettings.GetRcasAttenuation() / 1000.f);
++    fsr_settings.upscale = Rb4::LauncherPicture().fsr_upscale;
++    pp_settings.gamma = Rb4::LauncherPicture().gamma;
++    picture_changes = Rb4::LauncherPictureChanges();
++}
++
+ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup& attribute,
+                                VAddr cpu_address) {
++    if (picture_changes != Rb4::LauncherPictureChanges()) {
++        ReadPicture();
++    }
+     // rb4: our renderer's picture for this buffer (rb4/renderer), drawn by commands already
+     // submitted and ready to be sampled.
+     const auto picture = Rb4::Renderer::PictureAt(cpu_address);
+diff --git a/src/video_core/renderer_vulkan/vk_presenter.h b/src/video_core/renderer_vulkan/vk_presenter.h
+index 97e1d03c..e736100f 100644
+--- a/src/video_core/renderer_vulkan/vk_presenter.h
++++ b/src/video_core/renderer_vulkan/vk_presenter.h
+@@ -102,6 +102,8 @@ private:
+     HostPasses::FsrPass fsr_pass;
+     HostPasses::FsrPass::Settings fsr_settings{};
+     HostPasses::PostProcessingPass::Settings pp_settings{};
++    unsigned picture_changes{}; // rb4: of the launcher's picture, seen by ReadPicture
++    void ReadPicture();
+     HostPasses::PostProcessingPass pp_pass;
+     Scheduler draw_scheduler;
+     Scheduler present_scheduler;
+-- 
+2.43.0
+

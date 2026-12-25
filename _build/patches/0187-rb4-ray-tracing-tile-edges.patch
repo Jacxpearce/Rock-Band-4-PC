@@ -1,0 +1,53 @@
+From 5f7b6e1d39da4461689114fdf79f61eb23d9511c Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Thu, 24 Dec 2026 23:57:58 -0500
+Subject: [PATCH] rb4 ray tracing: a light's bit is the same in every tile, so
+ shadows are blended across the tiles' edges
+
+---
+ src/video_core/host_shaders/rb4_rt_light.comp | 15 +++++++++++----
+ 1 file changed, 11 insertions(+), 4 deletions(-)
+
+diff --git a/src/video_core/host_shaders/rb4_rt_light.comp b/src/video_core/host_shaders/rb4_rt_light.comp
+index f7bf9aa7..30776b73 100644
+--- a/src/video_core/host_shaders/rb4_rt_light.comp
++++ b/src/video_core/host_shaders/rb4_rt_light.comp
+@@ -305,14 +305,21 @@ void main() {
+     const Range range = ranges[tile.x + uint(tile_counts.x) * (tile.y + uint(tile_counts.y) * slice)];
+     const uint first = range.start + range.num_probes;
+     const uint tile_points = range.num_lights[0];
+-    const uint count = min(tile_points + range.num_lights[2], 64);
++    const uint count = tile_points + range.num_lights[2];
+     uvec2 seen = uvec2(~0u);
+     for (uint i = 0; i < count; ++i) {
+         const uint id = light_ids[(first + i) >> 1] >> (((first + i) & 1) * 16) & 0xFFFF;
++        // Its bit, the same in every tile, so that a pixel can read the rays of the tile beside its own: 20 point
++        // lights of the frame, then 44 spot lights (RayTraced.hlsl). The others are not looked at.
++        const bool spot = i >= tile_points;
++        if (id >= (spot ? 44 : 20)) {
++            continue;
++        }
++        const uint light_bit = spot ? 20 + id : id;
+         vec3 position;
+         float bulb;
+         vec4 sphere;
+-        if (i < tile_points) {
++        if (!spot) {
+             const uint at = id * kPointWords;
+             if ((points[at + 15] & environ) == 0 || int(points[at + 11]) != -1) {
+                 continue; // not lit by it, or it has a shadow map
+@@ -338,9 +345,9 @@ void main() {
+         const vec2 on_bulb = Disc(turn, float(id)) * bulb;
+         const vec3 to = light + a * on_bulb.x + b * on_bulb.y - from;
+         const float far = length(to);
+-        const float until = Until(far, bulb, i < tile_points ? 0.0 : SpotStart(id * kSpotWords, from, far));
++        const float until = Until(far, bulb, !spot ? 0.0 : SpotStart(id * kSpotWords, from, far));
+         if (until > 0.0 && Blocked(from, to / far, until)) {
+-            seen[i >> 5] &= ~(1u << (i & 31));
++            seen[light_bit >> 5] &= ~(1u << (light_bit & 31));
+         }
+     }
+ 
+-- 
+2.43.0
+

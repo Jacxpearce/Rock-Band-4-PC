@@ -26,6 +26,9 @@ extern "C" {
 #endif
 
 extern bool SDL_DINPUT_JoystickInit(void);
+extern void SDL_DINPUT_JoystickStartScan(void);
+extern bool SDL_DINPUT_JoystickWaitScan(Uint32 timeout_ms);
+extern bool SDL_DINPUT_JoystickTakeScan(void);
 extern void SDL_DINPUT_JoystickDetect(JoyStick_DeviceData **pContext);
 extern bool SDL_DINPUT_JoystickPresent(Uint16 vendor, Uint16 product, Uint16 version);
 extern bool SDL_DINPUT_JoystickOpen(SDL_Joystick *joystick, JoyStick_DeviceData *joystickdevice);

@@ -1,0 +1,133 @@
+From 57f6b476c8e564d1c92ebda3f080b46d32849214 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 23 Dec 2026 22:52:20 -0500
+Subject: [PATCH] rb4native: the Start menu's track speed goes by 0.05
+
+---
+ src/rb4native/host/runtime.cpp | 109 +++++++++++++++++++++++++++------
+ 1 file changed, 91 insertions(+), 18 deletions(-)
+
+diff --git a/src/rb4native/host/runtime.cpp b/src/rb4native/host/runtime.cpp
+index 2fc759cd..78a9942a 100644
+--- a/src/rb4native/host/runtime.cpp
++++ b/src/rb4native/host/runtime.cpp
+@@ -448,25 +448,98 @@ void PatchIntro() {
+     }
+ }
+ 
+-// The Start menu's track speed goes by halves: its table (track_graphics.dta, breakneck_multipliers) has
+-// 1.0 to 2.5 in quarters, and the save its place in it, so the table stays and a press goes to the next
+-// even place, up (0xA4D290) or down (0xA4D2D0). A quarter saved before goes to the half beside it.
++// The Start menu's track speed goes by 0.05: the game's table (track_graphics.dta,
++// breakneck_multipliers) has 1.0 to 2.5 in quarters, and the save and the online messages have the
++// place in it. So the game's seven places stay what they are, and the 24 speeds between them get
++// the places after (7 to 30): older saves keep their speed, and an older version reads a new one as 1.0.
++// A table of another size (a mod's) goes one place at a time, as the game does.
++struct SpeedOptions {  // the game's GameplayOptions, as far as its speed (the rest unknown)
++    const u64* vtable;
++    u8 unk_08[8];
++    u32 place;  // +0x10
++    u8 unk_14[0x84];
++    const float* table;  // +0x98
++    const float* table_end;
++};
++static_assert(offsetof(SpeedOptions, place) == 0x10 && offsetof(SpeedOptions, table) == 0x98);
++
++constexpr u32 kGamePlaces = 7;
++constexpr u32 kSpeedSteps = 31;  // 1.0 to 2.5
++
++constexpr u32 SpeedStep(u32 place) {
++    if (place < kGamePlaces) return place * 5;
++    const u32 between = place - kGamePlaces;
++    return between + between / 4 + 1;
++}
++constexpr u32 SpeedPlace(u32 step) {
++    return step % 5 == 0 ? step / 5 : kGamePlaces + step - step / 5 - 1;
++}
++static_assert([] {
++    for (u32 step = 0; step < kSpeedSteps; ++step) {
++        if (SpeedPlace(step) >= kSpeedSteps || SpeedStep(SpeedPlace(step)) != step) return false;
++    }
++    return true;
++}());
++
++u32 TablePlaces(const SpeedOptions* self) { return u32(self->table_end - self->table); }
++bool GameTable(const SpeedOptions* self) { return TablePlaces(self) == kGamePlaces; }
++u32 SpeedPlaces(const SpeedOptions* self) { return GameTable(self) ? kSpeedSteps : TablePlaces(self); }
++
++SYSV float SpeedValue(const SpeedOptions* self) {
++    if (self->place >= SpeedPlaces(self)) return 1.0f;
++    return GameTable(self) ? float(100 + 5 * SpeedStep(self->place)) / 100.0f : self->table[self->place];
++}
++
++// Where the menu's slider stands, 0 to 1.
++SYSV float SpeedSlider(const SpeedOptions* self) {
++    const u32 places = SpeedPlaces(self);
++    if (places < 2 || self->place >= places) return 0.0f;
++    return float(GameTable(self) ? SpeedStep(self->place) : self->place) / float(places - 1);
++}
++
++SYSV void SpeedSet(SpeedOptions* self, u32 place) {
++    if (place >= SpeedPlaces(self) || place == self->place) return;
++    self->place = place;
++    reinterpret_cast<SYSV void (*)(SpeedOptions*)>(self->vtable[0x110 / 8])(self);  // it changed: save
++}
++
++bool SpeedMove(SpeedOptions* self, int by) {
++    const bool game = GameTable(self);
++    const u32 places = SpeedPlaces(self);
++    const u32 from = self->place >= places ? 0 : game ? SpeedStep(self->place) : self->place;
++    const u32 to = from + u32(by);  // below 0 is past the end as well
++    if (to >= places) return false;
++    SpeedSet(self, game ? SpeedPlace(to) : to);
++    return true;
++}
++SYSV bool SpeedUp(SpeedOptions* self) { return SpeedMove(self, 1); }
++SYSV bool SpeedDown(SpeedOptions* self) { return SpeedMove(self, -1); }
++
+ void PatchTrackSpeed() {
+-    // Both: push rax; <the step>; mov [rdi+0x10], eax; mov rax, [rdi]; call [rax+0x110]; mov al, 1;
+-    // pop rcx; ret. The game's have rbp for rax and rcx, and a step of one.
+-    const bool up = PatchCode(0xA4D2AD,
+-                              {0x55, 0x48, 0x89, 0xE5, 0xFF, 0xC0, 0x89, 0x47, 0x10, 0x48, 0x8B,
+-                               0x07, 0xFF, 0x90, 0x10, 0x01, 0x00, 0x00, 0xB0, 0x01, 0x5D, 0xC3},
+-                              {0x50, 0x83, 0xC8, 0x01, 0xFF, 0xC0, 0x89, 0x47, 0x10, 0x48, 0x8B,  // or eax, 1; inc eax
+-                               0x07, 0xFF, 0x90, 0x10, 0x01, 0x00, 0x00, 0xB0, 0x01, 0x59, 0xC3},
+-                              "track speed up");
+-    const bool down = PatchCode(0xA4D2D7,
+-                                {0x55, 0x48, 0x89, 0xE5, 0xFF, 0xC8, 0x89, 0x47, 0x10, 0x48, 0x8B,
+-                                 0x07, 0xFF, 0x90, 0x10, 0x01, 0x00, 0x00, 0xB0, 0x01, 0x5D, 0xC3},
+-                                {0x50, 0xFF, 0xC8, 0x83, 0xE0, 0xFE, 0x89, 0x47, 0x10, 0x48, 0x8B,  // dec eax; and eax, -2
+-                                 0x07, 0xFF, 0x90, 0x10, 0x01, 0x00, 0x00, 0xB0, 0x01, 0x59, 0xC3},
+-                                "track speed down");
+-    if (up && down) Log("track speed: by halves");
++    const struct {
++        u64 at;
++        unsigned char expected[12];
++        u64 host;
++    } functions[] = {
++        {0xA4D1E0, {0x48, 0x8B, 0x97, 0xA0, 0x00, 0x00, 0x00, 0x48, 0x8B, 0x8F, 0x98, 0x00}, reinterpret_cast<u64>(&SpeedValue)},
++        {0xA4D210, {0x48, 0x8B, 0x87, 0xA0, 0x00, 0x00, 0x00, 0x8B, 0x4F, 0x10, 0x48, 0x2B}, reinterpret_cast<u64>(&SpeedSlider)},
++        {0xA4D260, {0x48, 0x8B, 0x87, 0xA0, 0x00, 0x00, 0x00, 0x89, 0xF1, 0x48, 0x2B, 0x87}, reinterpret_cast<u64>(&SpeedSet)},
++        {0xA4D290, {0x48, 0x8B, 0x8F, 0xA0, 0x00, 0x00, 0x00, 0x8B, 0x47, 0x10, 0x48, 0x2B}, reinterpret_cast<u64>(&SpeedUp)},
++        {0xA4D2D0, {0x8B, 0x47, 0x10, 0x85, 0xC0, 0x74, 0x16, 0x55, 0x48, 0x89, 0xE5, 0xFF}, reinterpret_cast<u64>(&SpeedDown)},
++    };
++    for (const auto& f : functions) {
++        if (std::memcmp(reinterpret_cast<const void*>(g_image.base + f.at), f.expected, sizeof(f.expected)) != 0) {
++            Log("track speed: not where version 2.21 has it (%#llx); left as it is", (unsigned long long)f.at);
++            return;
++        }
++    }
++    for (const auto& f : functions) {  // "mov rax, host; jmp rax"
++        auto* code = reinterpret_cast<unsigned char*>(g_image.base + f.at);
++        code[0] = 0x48, code[1] = 0xB8;
++        std::memcpy(code + 2, &f.host, 8);
++        code[10] = 0xFF, code[11] = 0xE0;
++    }
++    Log("track speed: by 0.05");
+ }
+ 
+ // The game's own setting "drum navigation" (the drum pads move through its menus; RBSystemOptions
+-- 
+2.43.0
+

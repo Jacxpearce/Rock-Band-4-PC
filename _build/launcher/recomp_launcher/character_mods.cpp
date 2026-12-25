@@ -1791,6 +1791,275 @@ bool HideMenuStore(Bytes& scene) {
   return true;
 }
 
+// ---- "RB4PC Settings" in the main menu's Settings, and its two pages ----
+
+// A cached scene's own block: the strings that its data gives by number, the kinds of its parts in the order they
+// are made, then the data. Its three sizes stand before it: all of it, up to the data, the data.
+struct SceneBlock {
+  Bytes before, after;
+  std::vector<std::string> names;
+  std::vector<uint32_t> kinds;
+  std::vector<uint32_t> data;
+
+  uint32_t Name(const std::string& name) {  // its number; added when it is not there
+    const auto it = std::find(names.begin(), names.end(), name);
+    if (it != names.end()) return uint32_t(it - names.begin());
+    names.push_back(name);
+    return uint32_t(names.size() - 1);
+  }
+  bool Has(const std::string& name) const { return std::find(names.begin(), names.end(), name) != names.end(); }
+};
+constexpr size_t Up8(size_t n) { return (n + 7) & ~size_t(7); }
+
+bool ReadSceneBlock(const Bytes& file, SceneBlock& b) {
+  const std::string text(file.begin(), file.end());
+  const size_t root = text.find(std::string("root\0", 5));
+  if (root == std::string::npos || root < 16) return false;
+  const size_t start = root - 4;  // the strings' count
+  const Reader r(file, false);
+  const size_t all = r.U32At(start - 12), head = r.U32At(start - 8), rest = r.U32At(start - 4);
+  if (all != head + rest || all < 16 || start + all - 4 > file.size()) return false;
+  size_t o = root;
+  for (uint32_t i = r.U32At(start); i > 0; --i) {
+    const size_t end = text.find('\0', o);
+    if (end == std::string::npos || end >= start + all) return false;
+    b.names.push_back(text.substr(o, end - o));
+    o = end + 1;
+  }
+  o = start + Up8(o - start);
+  const uint32_t kinds = r.U32At(o);
+  o += 4;
+  if (size_t(kinds) * 4 > all || o + kinds * 4 > start + all) return false;
+  for (uint32_t i = 0; i < kinds; ++i, o += 4) b.kinds.push_back(r.U32At(o));
+  o = start + Up8(o - start);
+  const size_t end = start + all - 4;
+  if (o - start + 8 != head || end < o || (end - o) % 4 != 0) return false;
+  for (; o < end; o += 4) b.data.push_back(r.U32At(o));
+  b.before.assign(file.begin(), file.begin() + ptrdiff_t(start - 12));
+  b.after.assign(file.begin() + ptrdiff_t(end), file.end());
+  return true;
+}
+
+Bytes WriteSceneBlock(const SceneBlock& b) {
+  Bytes body;
+  const auto pad = [&] { body.resize(Up8(body.size()), 0); };
+  PutU32(body, uint32_t(b.names.size()));
+  for (const std::string& name : b.names) {
+    body.insert(body.end(), name.begin(), name.end());
+    body.push_back(0);
+  }
+  pad();
+  PutU32(body, uint32_t(b.kinds.size()));
+  for (uint32_t kind : b.kinds) PutU32(body, kind);
+  pad();
+  const uint32_t head = uint32_t(body.size() + 8);
+  for (uint32_t word : b.data) PutU32(body, word);
+  const uint32_t all = uint32_t(body.size() + 4);
+  Bytes file = b.before;
+  PutU32(file, all);
+  PutU32(file, head);
+  PutU32(file, all - head);
+  file.insert(file.end(), body.begin(), body.end());
+  file.insert(file.end(), b.after.begin(), b.after.end());
+  return file;
+}
+
+uint32_t Word(float f) { uint32_t v; std::memcpy(&v, &f, 4); return v; }
+float Number(uint32_t v) { float f; std::memcpy(&f, &v, 4); return f; }
+
+constexpr const char* kSettingsRow = "RB4PC Settings";
+// The game's two pages that its menu has no way to: "Graphics" (kLayoutOptionsGraphics, 104) is our list of
+// categories, "System Settings" (kLayoutOptionsSystemSettings, 21) the category chosen (RB4.exe's settings_page.cpp).
+constexpr uint32_t kGraphicsAction = 0x18, kGraphicsLayout = 104, kSystemLayout = 21, kMainMenuLayout = 4;
+
+// A row above Volume Controls in the main menu's Settings: the first of Get More Songs' four (hidden by HideMenuStore,
+// which runs before), its parent, clip planes, place and its heights in the animation those of a row of Settings, the
+// others one row lower; what it opens is the game's Graphics page. All of it or nothing.
+bool AddSettingsRow(Bytes& scene) {
+  // Words of a small button's object, from its name.
+  enum : size_t { kId = 1, kX = 0x1E, kZ = 0x1F, kParent = 0x26, kClipUp = 0x32, kClipDown = 0x33, kLabel = 0x41, kAction = 0x44 };
+  enum : size_t { kSection = 0x44, kCount = 0x45, kItems = 0x46 };  // of a section's button
+  constexpr float kRow = 44;
+  SceneBlock b;
+  if (!ReadSceneBlock(scene, b)) return false;
+  const auto find = [&](const char* name) -> size_t {  // the object: its name, id, then its six components
+    const auto it = std::find(b.names.begin(), b.names.end(), name);
+    if (it == b.names.end()) return 0;
+    const uint32_t n = uint32_t(it - b.names.begin());
+    for (size_t i = 0; i + 80 < b.data.size(); ++i)
+      if (b.data[i] == n && b.data[i + 2] == 6 && b.data[i + 3] == 5 && b.data[i + 4] == 2 && b.data[i + 5] == 3 && b.data[i + 6] == 4) return i;
+    return 0;
+  };
+  size_t at[5];
+  constexpr const char* kRows[] = {"button_sm_5_1", "button_sm_5_2", "button_sm_5_3", "button_sm_5_4", "button_sm_5_5"};
+  for (size_t i = 0; i < 5; ++i) {
+    at[i] = find(kRows[i]);
+    if (!at[i] || Number(b.data[at[i] + kZ]) != -kRow * float(i) || Number(b.data[at[i] + kX]) != 4.0f * float(i)) return false;
+  }
+  const size_t ours = find("button_sm_3_1"), next = find("button_sm_3_2");
+  const size_t settings = find("button_5"), store = find("button_3"), last = find("button_6");
+  if (!ours || !next || !settings || !store || !last) return false;
+  const uint32_t id = b.data[ours + kId];
+  if (b.data[settings + kCount] != 5 || b.data[store + kCount] != 4) return false;
+  if (b.data[settings + kItems] != b.data[at[0] + kId] || b.data[store + kItems] != id) return false;
+  if (b.data[at[0] + kAction] != 0x0F) return false;  // kOptions_Volume
+
+  // The heights in the animation (menu_configurations.propanim, after the scene's block): seven keys, all closed and
+  // each section open, then what they move.
+  const std::string rest(b.after.begin(), b.after.end());
+  const Reader r(b.after, false);
+  const size_t anim = rest.find("menu_configurations.propanim");
+  if (anim == std::string::npos) return false;
+  const auto words = BlockNames(rest, r, anim);
+  if (!words.count("Transform") || !words.count("z")) return false;
+  constexpr size_t kKeys = 7, kKey = 20, kOpen = 5;  // the sixth key: Settings open
+  const auto keys = [&](size_t object) -> size_t {
+    Bytes target;
+    for (uint32_t v : {1u, b.data[object + kId], words.at("Transform"), 1u, 0u, 0u, words.at("z")}) PutU32(target, v);
+    const size_t o = rest.find(std::string(target.begin(), target.end()), anim);
+    return o == std::string::npos || r.U32At(o - kKeys * kKey - 4) != kKeys ? 0 : o - kKeys * kKey;
+  };
+  size_t rows[5];
+  for (size_t i = 0; i < 5; ++i) if (!(rows[i] = keys(at[i]))) return false;
+  const size_t our_keys = keys(ours), last_keys = keys(last);
+  if (!our_keys || !last_keys) return false;
+  float heights[6][kKeys];
+  for (size_t i = 0; i < 5; ++i)
+    for (size_t k = 0; k < kKeys; ++k) heights[i][k] = r.F32At(rows[i] + k * kKey + 4);
+  for (size_t k = 0; k < kKeys; ++k) heights[5][k] = heights[4][k] + (k == kOpen ? -kRow : 50.0f);
+  const auto put = [&](size_t where, float value) { std::memcpy(&b.after[where], &value, 4); };
+  for (size_t k = 0; k < kKeys; ++k) {
+    put(our_keys + k * kKey + 4, heights[0][k]);
+    for (size_t i = 0; i < 5; ++i) put(rows[i] + k * kKey + 4, heights[i + 1][k]);
+  }
+  put(last_keys + kOpen * kKey + 4, r.F32At(last_keys + kOpen * kKey + 4) - kRow);
+
+  // The row, clipped below by the section as the first one was; that one is clipped by ours now, by the plane our
+  // row has of its own (the one its second row was clipped by).
+  const uint32_t own_plane = b.data[next + kClipDown];
+  for (size_t k : {size_t(kParent), size_t(kClipUp), size_t(kClipDown)}) b.data[ours + k] = b.data[at[0] + k];
+  b.data[at[0] + kClipDown] = own_plane;
+  b.data[ours + kLabel] = b.Name(kSettingsRow);
+  b.data[ours + kAction] = kGraphicsAction;
+  for (size_t i = 0; i < 5; ++i) {
+    b.data[at[i] + kX] = Word(4.0f * float(i + 1));
+    b.data[at[i] + kZ] = Word(-kRow * float(i + 1));
+  }
+  // From the store's list into Settings', as its first. The later place first: the other stays where it is.
+  const auto take = [&] {
+    b.data[store + kCount] = 3;
+    b.data.erase(b.data.begin() + ptrdiff_t(store + kItems));
+  };
+  const auto give = [&] {
+    b.data[settings + kCount] = 6;
+    b.data.insert(b.data.begin() + ptrdiff_t(settings + kItems), id);
+  };
+  if (store > settings) take(), give(); else give(), take();
+  scene = WriteSceneBlock(b);
+  return true;
+}
+
+// A page of our own from the game's page for a practice's speed: its list, its rows the Start menu's (checkboxes,
+// sliders, headers and the rest), each of their parts bound to a column of the rows that RB4.exe fills in.
+bool MakeSettingsPage(Bytes& scene, const std::string& section, const std::string& title) {
+  SceneBlock b;
+  if (!ReadSceneBlock(scene, b)) return false;
+  const std::string item = "ui/practice/practice_speed_select_item.entity";
+  for (const std::string& name : {item, std::string("speed_list"), std::string("screen_header"), std::string("UIListCom::PropertyBinding"), std::string("practice_select_speed")})
+    if (!b.Has(name)) return false;
+  const uint32_t item_name = b.Name(item);
+  size_t list = 0, start = 0, end = 0;
+  for (size_t i = 0; i + 8 < b.data.size(); ++i) {
+    if (!list && b.data[i] == b.Name("speed_list") && b.data[i + 2] == 5) list = i;
+    if (list && !start && b.data[i] == item_name) start = i;
+    if (start && !end && b.data[i] == b.Name("screen_header") && b.data[i + 2] == 5) end = i;
+  }
+  if (!list || !start || end != start + 76) return false;
+
+  constexpr uint32_t kVisible = 11;
+  constexpr float kX = -470, kZ = 335, kScale = 1.25f;
+  // Its place (three words, a rotation, a scale), 25 words after its name.
+  const size_t place = list + 25;
+  if (Number(b.data[place]) != -498.0f || Number(b.data[place + 6]) != 1.0f) return false;
+  b.data[place] = Word(kX);
+  b.data[place + 2] = Word(kZ);
+  for (size_t i = 6; i < 9; ++i) b.data[place + i] = Word(kScale);
+
+  struct Bound {
+    uint32_t object;  // of the row's entity: 0 its root
+    const char *part, *property, *column;
+  };
+  static constexpr Bound kBound[] = {
+      {0, "RBOvershellListItemCom", "widget_type", "widget_type"},
+      {0, "RBOvershellListItemCom", "active_status", "active_status"},
+      {0, "RBOvershellListItemCom", "checkbox_checked", "checkbox_checked"},
+      {0, "RBOvershellListItemCom", "slider_value", "slider_value"},
+      {0, "RBOvershellListItemCom", "show_button_prompt", "show_button_prompt"},
+      {0, "RBOvershellListItemCom", "button_action", "button_prompt_action"},
+      {0x00010001, "Text", "localized_token", "token"},
+      {0x001D0015, "Text", "localized_token", "token"},
+      {0x001F0014, "Text", "localized_token", "token"},
+      {0x00400031, "Text", "text", "value_text"},
+      {0x00410032, "Text", "text", "value_text"},
+  };
+  std::vector<uint32_t> w = {b.Name("ui/overshell/list_item.entity"), 1, kVisible, 0, kVisible, kVisible, 0, 0, Word(46.0f), 0, 0, 0,
+                             // How long it slides; the rows kept in sight above and below the cursor, a section's header too.
+                             Word(0.1f), 1, 1, 2, 0, 2, 1, uint32_t(std::size(kBound))};
+  for (const Bound& bound : kBound)
+    w.insert(w.end(), {bound.object, b.Name(bound.part), 0, 1, 0, 0, b.Name(bound.property), b.Name(bound.column)});
+  const uint32_t none = b.Name("");
+  w.insert(w.end(), {~0u, 0, 0, 0, 0, 0, 0, Word(10.0f), none, 0, 0, 0, Word(10.0f), ~0u, ~0u, 0});
+  // The header: its section, then the page's title.
+  size_t header = 0;
+  for (size_t i = end; i < b.data.size(); ++i) if (b.data[i] == b.Name("practice_select_speed")) { header = i; break; }
+  if (!header || b.data[header - 2] != none) return false;
+  b.data[header - 2] = b.Name(section);
+  b.data[header] = b.Name(title);
+  b.data.erase(b.data.begin() + ptrdiff_t(start), b.data.begin() + ptrdiff_t(end));
+  b.data.insert(b.data.begin() + ptrdiff_t(start), w.begin(), w.end());
+  // The game's options pages have the stage blurred behind all of them; this one blurred a strip of its list.
+  size_t blur = 0;
+  for (size_t i = 0; i + 90 < b.data.size() && !blur; ++i)
+    if (b.data[i] == b.Name("blur") && b.data[i + 2] == 4 && b.data[i + 88] == Word(1000.0f) && b.data[i + 89] == Word(212.0f)) blur = i;
+  if (!blur) return false;
+  const std::pair<size_t, uint32_t> whole[] = {{22, Word(280.0f)}, {23, 0}, {30, 0}, {34, ~0u}, {39, Word(1101.454f)}, {47, 2}, {56, 0x100}, {86, 1}, {88, Word(1920.0f)}, {89, Word(1080.0f)}};
+  for (const auto& [k, value] : whole) b.data[blur + k] = value;
+  // One made for each binding, where the list's were: 5.
+  const uint32_t binding = b.Name("UIListCom::PropertyBinding");
+  const auto first = std::find(b.kinds.begin(), b.kinds.end(), binding);
+  if (std::count(b.kinds.begin(), b.kinds.end(), binding) != 5) return false;
+  b.kinds.insert(first, std::size(kBound) - 5, binding);
+  scene = WriteSceneBlock(b);
+  return true;
+}
+
+// Where Back goes from a page (RBUILayoutCom's layout and go_back_to_layout).
+bool SetBack(Bytes& layout, uint32_t page, uint32_t from, uint32_t to) {
+  Bytes was;
+  for (uint32_t v : {page, from, 0u, 9u}) PutU32(was, v);
+  const auto at = std::search(layout.begin(), layout.end(), was.begin(), was.end());
+  if (at == layout.end()) return false;
+  SetU32(layout, size_t(at - layout.begin()) + 4, to);
+  return true;
+}
+
+// All that the settings are in the game's files, or nothing: `menu` is the main menu as changed so far.
+bool AddSettings(const ArkIndex& index, Bytes& menu, std::vector<std::pair<std::string, Bytes>>& out) {
+  const std::string from = "ui/practice/practice_speed_select.scene_ps4", back = "ui/options/options_system_settings.layout_ps4";
+  const std::string pages[] = {"ui/options/options_graphics.scene_ps4", "ui/options/options_system_settings.scene_ps4"};
+  for (const std::string& path : {from, back, pages[0], pages[1], std::string("ui/overshell/list_item.entity_ps4")})
+    if (!index.Has(path)) return false;
+  Bytes list = index.Load(from), page = list, layout = index.Load(back);
+  // RB4.exe has the page's title be the chosen category's.
+  if (!MakeSettingsPage(list, "mainmenu_settings", kSettingsRow) || !MakeSettingsPage(page, kSettingsRow, "rb4pc_category")) return false;
+  if (!SetBack(layout, kSystemLayout, kMainMenuLayout, kGraphicsLayout)) return false;
+  if (!AddSettingsRow(menu)) return false;
+  out.emplace_back(pages[0], std::move(list));
+  out.emplace_back(pages[1], std::move(page));
+  out.emplace_back(back, std::move(layout));
+  return true;
+}
+
 // ---- the Start menu: a page of the port's own ----
 
 // The game's compiled scripts (.dta_dta_ps4): a byte 1, then nested arrays (an id, 16-bit count and line, the nodes).
@@ -1871,32 +2140,227 @@ std::vector<Script> ParseScript(const char*& p, char end = 0) {
   }
 }
 
-// Our page, one more state of the menu (84: the game's go from 0 to 83). Its rows: rb4pc_song_speed is RB4.exe's
+// Our pages, more states of the menu (84 on: the game's go from 0 to 83). Its rows: rb4pc_song_speed is RB4.exe's
 // (start_menu.cpp), which gives the speed's row its words. "overshell_return" is the game's own word for Return.
+// The speed's row, whose words change, is any that is none of the others: it opens the speed's own state (85), where
+// the list stands still and strumming or left and right change it, as the game's breakneck speed (its state 22).
 constexpr const char* kStartMenuPage = R"(
 (84
   (view {$this get_auto_list_view})
   (enter
-    {$this setup_confirm_actions 'RB4PC Settings'
-      ({rb4pc_song_speed} Faster Slower 'Normal Speed' {rb4pc_autoplay} overshell_return)})
+    {if {rb4pc_stage_new}
+      {$this setup_confirm_actions 'RB4PC Settings'
+        ({rb4pc_song_speed} {rb4pc_autoplay} {rb4pc_stage 1} Gameplay Sound Visuals overshell_return)}})
   (SELECT_MSG
     {local $list_data {($objId UIListCom) get_data_in_column token}}
     {switch $list_data
-      (Faster {rb4pc_song_speed 5 {$this get_ui_list}})
-      (Slower {rb4pc_song_speed -5 {$this get_ui_list}})
-      ('Normal Speed' {rb4pc_song_speed 0 {$this get_ui_list}})
       ('Autoplay: Off' {rb4pc_autoplay 1 {$this get_ui_list}})
       ('Autoplay: Everyone' {rb4pc_autoplay 1 {$this get_ui_list}})
       ('Autoplay: Guitar' {rb4pc_autoplay 1 {$this get_ui_list}})
       ('Autoplay: Bass' {rb4pc_autoplay 1 {$this get_ui_list}})
       ('Autoplay: Drums' {rb4pc_autoplay 1 {$this get_ui_list}})
-      (overshell_return {$this show_state kState_Options})}
+      (Gameplay {$this show_state 86})
+      (Sound {$this show_state 87})
+      (Visuals {$this show_state 93})
+      (overshell_return {if_else {$this in_song} {$this show_in_song_menu} {$this show_state kState_Options}})
+      {if_else {rb4pc_stage_open $list_data {$this get_ui_list}}
+        {$this show_state 95}
+        {do {$this show_state 85} {rb4pc_song_speed 0 {$this get_ui_list}}}}}
     {$this trigger_select_effects})
-  (on_cancel {$this show_state kState_Options} {$this trigger_cancel_effects})
+  (on_cancel {if_else {$this in_song} {$this show_in_song_menu} {$this show_state kState_Options}} {$this trigger_cancel_effects})
   (on_start ($user) {$this leave_options} {$this trigger_start_effects})))";
-// The way to it from the Start menu's list: the row asked for before the game makes its list, and what it opens.
+constexpr const char* kSongSpeedPage = R"(
+(85
+  (view {$this get_auto_list_view})
+  (allows_uilist_scrolling FALSE)
+  (allows_uilist_selection FALSE)
+  (UI_BUTTON_DOWN_MSG
+    {switch $action
+      (kAction_Left {rb4pc_song_speed -5 {$this get_ui_list}} {$this trigger_widget_scroll_effects})
+      (kAction_Up {rb4pc_song_speed -5 {$this get_ui_list}} {$this trigger_widget_scroll_effects})
+      (kAction_Right {rb4pc_song_speed 5 {$this get_ui_list}} {$this trigger_widget_scroll_effects})
+      (kAction_Down {rb4pc_song_speed 5 {$this get_ui_list}} {$this trigger_widget_scroll_effects})
+      (kAction_Confirm {$this show_state 84} {$this trigger_select_effects})
+      (kAction_Cancel {$this show_state 84} {$this trigger_select_effects})})))";
+// The switches (start_menu.cpp and play_options.h have their numbers and words): one chosen turns the other way, its
+// row changed where it is. No page is longer than the 7 rows a song's menu shows.
+constexpr const char* kGameplayPage = R"(
+(86
+  (view {$this get_auto_list_view})
+  (enter
+    {$this setup_confirm_actions 'Gameplay'
+      ({rb4pc_option 0} {rb4pc_option 1} {rb4pc_option 2} {rb4pc_option 3} {rb4pc_option 4}
+       {rb4pc_option 14} overshell_return)})
+  (SELECT_MSG
+    {local $list_data {($objId UIListCom) get_data_in_column token}}
+    {switch $list_data
+      (('Overdrive Gain: On' 'Overdrive Gain: Off') {rb4pc_option 0 {$this get_ui_list} 0})
+      (('Overdrive in Practice: On' 'Overdrive in Practice: Off') {rb4pc_option 1 {$this get_ui_list} 1})
+      (('Same Track Speed: On' 'Same Track Speed: Off') {rb4pc_option 2 {$this get_ui_list} 2})
+      (('Start on Expert: On' 'Start on Expert: Off') {rb4pc_option 3 {$this get_ui_list} 3})
+      (('Precision Mode: On' 'Precision Mode: Off') {rb4pc_option 4 {$this get_ui_list} 4})
+      (('Drunk Mode: On (no scores)' 'Drunk Mode: Off') {rb4pc_option 14 {$this get_ui_list} 5})
+      (overshell_return {$this show_state 84})}
+    {$this trigger_select_effects})
+  (on_cancel {$this show_state 84} {$this trigger_cancel_effects})
+  (on_start ($user) {$this leave_options} {$this trigger_start_effects})))";
+constexpr const char* kSoundPage = R"(
+(87
+  (view {$this get_auto_list_view})
+  (enter
+    {$this setup_confirm_actions 'Sound'
+      ({rb4pc_option 5} {rb4pc_option 6} {rb4pc_option 7} {rb4pc_option 8}
+       overshell_return)})
+  (SELECT_MSG
+    {local $list_data {($objId UIListCom) get_data_in_column token}}
+    {switch $list_data
+      (('Mute on Miss: On' 'Mute on Miss: Off') {rb4pc_option 5 {$this get_ui_list} 0})
+      (('Overstrum Sound: On' 'Overstrum Sound: Off') {rb4pc_option 6 {$this get_ui_list} 1})
+      (('Whammy Bend: On' 'Whammy Bend: Off') {rb4pc_option 7 {$this get_ui_list} 2})
+      (('Menu Crowd: On' 'Menu Crowd: Off') {rb4pc_option 8 {$this get_ui_list} 3})
+      (overshell_return {$this show_state 84})}
+    {$this trigger_select_effects})
+  (on_cancel {$this show_state 84} {$this trigger_cancel_effects})
+  (on_start ($user) {$this leave_options} {$this trigger_start_effects})))";
+// The HUD: all of it, or a piece of it, which has a page of its own (89; start_menu.cpp, HudOpen). A number of that page
+// is changed in the state 90, as the song's speed in 85.
+constexpr const char* kHudPage = R"(
+(88
+  (view {$this get_auto_list_view})
+  (enter
+    {$this setup_confirm_actions 'HUD'
+      ({rb4pc_option 13} 'Crowd Meter' Score Stars 'Song Title' 'Solo Box' overshell_return)})
+  (SELECT_MSG
+    {local $list_data {($objId UIListCom) get_data_in_column token}}
+    {switch $list_data
+      (('HUD: On' 'HUD: Off') {rb4pc_option 13 {$this get_ui_list} 0})
+      ('Crowd Meter' {rb4pc_hud_open 0} {$this show_state 89})
+      (Score {rb4pc_hud_open 1} {$this show_state 89})
+      (Stars {rb4pc_hud_open 2} {$this show_state 89})
+      ('Song Title' {rb4pc_hud_open 3} {$this show_state 89})
+      ('Solo Box' {rb4pc_hud_open 4} {$this show_state 89})
+      (overshell_return {$this show_state 93})}
+    {$this trigger_select_effects})
+  (on_cancel {$this show_state 93} {$this trigger_cancel_effects})
+  (on_start ($user) {$this leave_options} {$this trigger_start_effects})))";
+constexpr const char* kHudPiecePage = R"(
+(89
+  (view {$this get_auto_list_view})
+  (enter
+    {if {rb4pc_hud_new}
+      {$this setup_confirm_actions 'HUD'
+        ({rb4pc_hud_row 0} {rb4pc_hud_row 1} {rb4pc_hud_row 2} {rb4pc_hud_row 3} {rb4pc_hud_row 4}
+         overshell_return)}})
+  (SELECT_MSG
+    {local $list_data {($objId UIListCom) get_data_in_column token}}
+    {switch $list_data
+      (overshell_return {$this show_state 88})
+      {if {rb4pc_hud_select $list_data {$this get_ui_list}} {$this show_state 90}}}
+    {$this trigger_select_effects})
+  (on_cancel {$this show_state 88} {$this trigger_cancel_effects})
+  (on_start ($user) {$this leave_options} {$this trigger_start_effects})))";
+constexpr const char* kHudMovePage = R"(
+(90
+  (view {$this get_auto_list_view})
+  (allows_uilist_scrolling FALSE)
+  (allows_uilist_selection FALSE)
+  (UI_BUTTON_DOWN_MSG
+    {switch $action
+      (kAction_Left {rb4pc_hud_move 0 {$this get_ui_list}} {$this trigger_widget_scroll_effects})
+      (kAction_Up {rb4pc_hud_move 1 {$this get_ui_list}} {$this trigger_widget_scroll_effects})
+      (kAction_Right {rb4pc_hud_move 2 {$this get_ui_list}} {$this trigger_widget_scroll_effects})
+      (kAction_Down {rb4pc_hud_move 3 {$this get_ui_list}} {$this trigger_widget_scroll_effects})
+      (kAction_Confirm {rb4pc_hud_move 4 {$this get_ui_list}} {$this show_state 89} {$this trigger_select_effects})
+      (kAction_Cancel {rb4pc_hud_move 4 {$this get_ui_list}} {$this show_state 89} {$this trigger_select_effects})})))";
+// The highway's row, whose words change, is the one that is none of the others; so are the notes' colors in theirs.
+constexpr const char* kTrackPage = R"(
+(91
+  (view {$this get_auto_list_view})
+  (enter
+    {$this setup_confirm_actions 'Track'
+      ({rb4pc_option 9} {rb4pc_option 10} {rb4pc_option 11} {rb4pc_option 12} 'Note Colors' {rb4pc_highway}
+       overshell_return)})
+  (SELECT_MSG
+    {local $list_data {($objId UIListCom) get_data_in_column token}}
+    {switch $list_data
+      (('Hit Effects: On' 'Hit Effects: Off') {rb4pc_option 9 {$this get_ui_list} 0})
+      (('Track Shine: On' 'Track Shine: Off') {rb4pc_option 10 {$this get_ui_list} 1})
+      (('Full Combo Marker: On' 'Full Combo Marker: Off') {rb4pc_option 11 {$this get_ui_list} 2})
+      (('Solo Callouts: On' 'Solo Callouts: Off') {rb4pc_option 12 {$this get_ui_list} 3})
+      ('Note Colors' {$this show_state 92})
+      (overshell_return {$this show_state 93})
+      {rb4pc_highway 1 {$this get_ui_list} 5}}
+    {$this trigger_select_effects})
+  (on_cancel {$this show_state 93} {$this trigger_cancel_effects})
+  (on_start ($user) {$this leave_options} {$this trigger_start_effects})))";
+constexpr const char* kNoteColorsPage = R"(
+(92
+  (view {$this get_auto_list_view})
+  (enter
+    {$this setup_confirm_actions 'Note Colors'
+      ({rb4pc_note_color 0} {rb4pc_note_color 1} {rb4pc_note_color 2} {rb4pc_note_color 3} {rb4pc_note_color 4}
+       'Reset Colors' overshell_return)})
+  (SELECT_MSG
+    {local $list_data {($objId UIListCom) get_data_in_column token}}
+    {switch $list_data
+      (overshell_return {$this show_state 91})
+      {rb4pc_note_color $list_data {$this get_ui_list}}}
+    {$this trigger_select_effects})
+  (on_cancel {$this show_state 91} {$this trigger_cancel_effects})
+  (on_start ($user) {$this leave_options} {$this trigger_start_effects})))";
+// What a song looks like: the pages above and the stage's (start_menu.cpp, "The Stage page"), whose first three rows (and the venue's frame rate, on the first page) are
+// each changed in the state 95, as the song's speed in 85.
+constexpr const char* kVisualsPage = R"(
+(93
+  (view {$this get_auto_list_view})
+  (enter {$this setup_confirm_actions 'Visuals' (HUD Track Stage {rb4pc_menu_logo} overshell_return)})
+  (SELECT_MSG
+    {local $list_data {($objId UIListCom) get_data_in_column token}}
+    {switch $list_data
+      (HUD {$this show_state 88})
+      (Track {$this show_state 91})
+      (Stage {$this show_state 94})
+      (overshell_return {$this show_state 84})
+      {rb4pc_menu_logo 1 {$this get_ui_list} 3}}
+    {$this trigger_select_effects})
+  (on_cancel {$this show_state 84} {$this trigger_cancel_effects})
+  (on_start ($user) {$this leave_options} {$this trigger_start_effects})))";
+constexpr const char* kStagePage = R"(
+(94
+  (view {$this get_auto_list_view})
+  (enter
+    {if {rb4pc_stage_new}
+      {$this setup_confirm_actions 'Stage'
+        ({rb4pc_stage 0} {rb4pc_stage 2} {rb4pc_stage 3} {rb4pc_option 15} {rb4pc_performance}
+         overshell_return)}})
+  (SELECT_MSG
+    {local $list_data {($objId UIListCom) get_data_in_column token}}
+    {switch $list_data
+      (('Black Background: On' 'Black Background: Off') {rb4pc_option 15 {$this get_ui_list} 3})
+      (('Performance Mode: On' 'Performance Mode: Off') {rb4pc_performance 1 {$this get_ui_list} 4})
+      (overshell_return {$this show_state 93})
+      {if {rb4pc_stage_open $list_data {$this get_ui_list}} {$this show_state 95}}}
+    {$this trigger_select_effects})
+  (on_cancel {$this show_state 93} {$this trigger_cancel_effects})
+  (on_start ($user) {$this leave_options} {$this trigger_start_effects})))";
+constexpr const char* kStageChoicePage = R"(
+(95
+  (view {$this get_auto_list_view})
+  (allows_uilist_scrolling FALSE)
+  (allows_uilist_selection FALSE)
+  (UI_BUTTON_DOWN_MSG
+    {switch $action
+      (kAction_Left {rb4pc_stage_move -1 {$this get_ui_list}} {$this trigger_widget_scroll_effects})
+      (kAction_Up {rb4pc_stage_move -1 {$this get_ui_list}} {$this trigger_widget_scroll_effects})
+      (kAction_Right {rb4pc_stage_move 1 {$this get_ui_list}} {$this trigger_widget_scroll_effects})
+      (kAction_Down {rb4pc_stage_move 1 {$this get_ui_list}} {$this trigger_widget_scroll_effects})
+      (kAction_Confirm {$this show_state {rb4pc_stage_move 0 {$this get_ui_list}}} {$this trigger_select_effects})
+      (kAction_Cancel {$this show_state {rb4pc_stage_move 0 {$this get_ui_list}}} {$this trigger_select_effects})})))";
+// The way to it from the Start menu's list and a paused song's: the row asked for before the game makes its list, and
+// what it opens.
 constexpr const char* kStartMenuRow = "{rb4pc_menu_row}";
 constexpr const char* kStartMenuCase = "('RB4PC Settings' {$this show_state 84} {$this trigger_select_effects})";
+constexpr const char* kSongMenuCase = "('RB4PC Settings' {$this show_state 84})";  // this one has the effects for all
 
 // Adds them to the Start menu's script (slot_states.dta). Everything of the game's stays.
 bool AddStartMenuPage(Bytes& file) {
@@ -1910,13 +2374,25 @@ bool AddStartMenuPage(Bytes& file) {
   Script* select = options ? options->Find("SELECT_MSG") : nullptr;
   Script* branch = select ? select->Find("if_else") : nullptr;
   Script* choices = branch ? branch->Find("switch") : nullptr;
+  Script* song = root.Find("kState_InSongMenu");
+  Script* song_enter = song ? song->Find("enter") : nullptr;
+  Script* song_select = song ? song->Find("SELECT_MSG") : nullptr;
+  Script* song_branch = song_select ? song_select->Find("if_else") : nullptr;
+  Script* song_do = song_branch ? song_branch->Find("do") : nullptr;
+  Script* song_choices = song_do ? song_do->Find("switch") : nullptr;
   if (!enter || !choices || !choices->Find("instrument_options")) return false;
-  const char* row = kStartMenuRow;
+  if (!song_enter || !song_choices || !song_choices->Find("instrument_options")) return false;
+  for (Script* first : {enter, song_enter}) {
+    const char* row = kStartMenuRow;
+    first->nodes.insert(first->nodes.begin() + 1, ParseScript(row)[0]);
+  }
   const char* choice = kStartMenuCase;
-  const char* page = kStartMenuPage;
-  enter->nodes.insert(enter->nodes.begin() + 1, ParseScript(row)[0]);
+  const char* song_choice = kSongMenuCase;
   choices->nodes.push_back(ParseScript(choice)[0]);
-  root.nodes.push_back(ParseScript(page)[0]);
+  song_choices->nodes.push_back(ParseScript(song_choice)[0]);
+  for (const char* page : {kStartMenuPage, kSongSpeedPage, kGameplayPage, kSoundPage, kHudPage, kHudPiecePage, kHudMovePage,
+                           kTrackPage, kNoteColorsPage, kVisualsPage, kStagePage, kStageChoicePage})
+    root.nodes.push_back(ParseScript(page)[0]);
   file.assign(1, 1);
   WriteScriptArray(file, root);
   return true;
@@ -2157,6 +2633,8 @@ std::vector<std::pair<std::string, Bytes>> ScreenFixes(const ArkIndex& index, bo
     const bool gradient = FoldMenuGradient(scene), store = HideMenuStore(scene);
     if (!gradient) Log("main menu: the gradient was not found, left as it is");
     if (!store) Log("main menu: Get More Songs was not found, left as it is");
+    const bool settings = store && AddSettings(index, scene, out);
+    if (!settings) Log("main menu: RB4PC Settings was not added");
     if (gradient || store) out.emplace_back(menu, std::move(scene));
   }
   const std::string start = "ui/overshell/slot_states/slot_states.dta_dta_ps4";
@@ -2220,7 +2698,7 @@ void ReadState(const fs::path& folder, Character& c) {
 
 // What the built files hold beyond the characters (ScreenFixes): a new one rebuilds them once.
 constexpr const char* kStampFile = "rb4_mods.txt";
-constexpr const char* kFilesVersion = "screen fixes 4";
+constexpr const char* kFilesVersion = "screen fixes 14";
 std::string FilesStamp(bool song_title, ButtonArt buttons) {
   return std::string(kFilesVersion) + (song_title ? ", song title" : "") +
          (buttons == ButtonArt::kColours ? ", buttons without letters" : buttons == ButtonArt::kSteamDeck ? ", Steam Deck buttons" : buttons == ButtonArt::kSwitch ? ", Switch buttons" : "");

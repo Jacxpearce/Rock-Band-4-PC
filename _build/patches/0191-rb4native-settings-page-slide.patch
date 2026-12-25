@@ -1,0 +1,67 @@
+From 9f9d0ef3fb49519a0303754dd0491c510a7ea8a4 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 25 Dec 2026 00:36:42 -0500
+Subject: [PATCH] rb4native: RB4PC Settings: a press ends the list's slide from
+ the one before, headers are passed by the game's own move
+
+---
+ src/rb4native/host/settings_page.cpp | 20 ++++++++++++++++++--
+ 1 file changed, 18 insertions(+), 2 deletions(-)
+
+diff --git a/src/rb4native/host/settings_page.cpp b/src/rb4native/host/settings_page.cpp
+index 837c4c7c..fa3043a0 100644
+--- a/src/rb4native/host/settings_page.cpp
++++ b/src/rb4native/host/settings_page.cpp
+@@ -12,7 +12,8 @@
+ //   1978118           RBUIInputCom's OnMsg(ButtonDownMsg&): left and right change the row, and a slider being moved
+ //                     has all the directions, so the list stands still meanwhile.
+ //                     Up and down go past the headers, and stay where they are at either end, where the list
+-//                     would bounce.
++//                     would bounce. A press ends the list's slide from the one before: the game adds the two up,
++//                     and presses that come faster than a slide would put the list rows away from its place.
+ //   19780d8           its _Poll: the cursor begins on the first row that is not a header.
+ //   bc4c9a            whether a page has the menu's stage behind it (META_BACKGROUND_LAYOUTS): ours do too.
+ //
+@@ -53,6 +54,8 @@ constexpr u64 kSetCell = 0x8C4470;
+ constexpr u64 kSetData = 0x8B7450;     // UIListCom's
+ constexpr u64 kFocusedRow = 0x8B7E40;  // UIListCom's
+ constexpr u64 kFocusRow = 0x8B80D0;    // UIListCom's: to the row with this number
++constexpr u64 kMoveFocus = 0x8BE230;   // UIListCom's, for up and down: a row on, the list with it
++constexpr u64 kFillList = 0x8B7920;    // UIListCom's: its rows where they are when it does not scroll
+ constexpr u64 kGoto = 0xBB5D40;        // RBMetaState's: layout, whether to say so
+ constexpr u64 kMetaState = 0x1AFF588;  // +0x18 the layout shown, +0x1c the one being gone to
+ constexpr u64 kListClass = 0x1AC9038;  // UIListCom's id
+@@ -432,6 +435,16 @@ void Focus(s64 row) {
+     Game<SYSV bool(void*, u64)>(kFocusRow)(g_page.list, u64(row));
+ }
+ 
++// As the list's own code does where it has to stand still.
++void EndSlide() {
++    u8* list = static_cast<u8*>(g_page.list);
++    s32& sliding = *reinterpret_cast<s32*>(list + 0xC0);
++    if (sliding == 0) return;
++    sliding = 0;
++    *reinterpret_cast<s32*>(list + 0x50) = 0; // the rows it is away from its place
++    Game<SYSV void(void*)>(kFillList)(list);
++}
++
+ // Whether a scene's input is that of our page, and it is on the screen: not the Start menu's, over the page.
+ bool OnPage(void* input) {
+     const s32* state = Game<const s32>(kMetaState);
+@@ -454,9 +467,12 @@ SYSV Node* ButtonDown(Node* result, void* input, void* message) {
+     if (!g_sliding && along) {
+         const int step = button == kDown ? 1 : -1;
+         const s64 next = NextRow(at, step);
++        if (next >= 0) EndSlide();
+         if (next == at + step) return pass();
+-        if (next >= 0) Focus(next);
+         *result = Int(0);
++        for (s64 row = at; next >= 0 && row != next; row += step) {
++            Game<SYSV Node*(Node*, void*, bool)>(kMoveFocus)(result, g_page.list, step > 0);
++        }
+         return result;
+     }
+     if (g_page.layout != kCategory) return pass();
+-- 
+2.43.0
+

@@ -1,0 +1,1379 @@
+From 8fe04db1761fc9dbbd91f8470699ab0de03b6d7e Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Thu, 24 Dec 2026 14:15:42 -0500
+Subject: [PATCH] rb4native: Stage page in the Start menu: venue, its frame
+ rate, filters, black background, Performance Mode, menu themes; Drunk Mode
+
+---
+ CMakeLists.txt                             |   4 +
+ src/rb4/renderer/backend.cpp               |   6 +-
+ src/rb4/renderer/gpu.cpp                   | 105 +++++-
+ src/rb4/renderer/gpu.h                     |  14 +-
+ src/rb4/renderer/look.cpp                  |  24 +-
+ src/rb4/renderer/look.h                    |   9 +-
+ src/rb4/renderer/stage.cpp                 |  74 ++++
+ src/rb4/renderer/stage.h                   |  30 ++
+ src/rb4native/host/play_options.cpp        |  19 +-
+ src/rb4native/host/play_options.h          |   7 +-
+ src/rb4native/host/stage.cpp               | 411 +++++++++++++++++++++
+ src/rb4native/host/stage.h                 |  32 ++
+ src/rb4native/host/start_menu.cpp          | 122 +++++-
+ src/rb4native/host/visuals.cpp             |  18 +-
+ src/video_core/host_shaders/CMakeLists.txt |   1 +
+ src/video_core/host_shaders/rb4_stage.comp |  85 +++++
+ 16 files changed, 903 insertions(+), 58 deletions(-)
+ create mode 100644 src/rb4/renderer/stage.cpp
+ create mode 100644 src/rb4/renderer/stage.h
+ create mode 100644 src/rb4native/host/stage.cpp
+ create mode 100644 src/rb4native/host/stage.h
+ create mode 100644 src/video_core/host_shaders/rb4_stage.comp
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index dbbf70c7..a797238c 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -975,6 +975,8 @@ set(SHADPS4_OBJECT_SOURCES
+     src/rb4/renderer/programs.cpp
+     src/rb4/renderer/look.cpp
+     src/rb4/renderer/look.h
++    src/rb4/renderer/stage.cpp
++    src/rb4/renderer/stage.h
+     src/rb4/trophy_list.cpp
+     src/rb4/controller_remap.cpp
+     src/rb4/controller_remap.h
+@@ -1238,6 +1240,8 @@ set(RB4NATIVE_SOURCES
+     src/rb4native/host/sockets.h
+     src/rb4native/host/sysv.h
+     src/rb4native/host/visuals.cpp
++    src/rb4native/host/stage.cpp
++    src/rb4native/host/stage.h
+     src/rb4native/host/visuals.h
+ )
+ add_executable(RB4Native src/main.cpp ${RB4NATIVE_SOURCES} $<TARGET_OBJECTS:shadps4_objs>)
+diff --git a/src/rb4/renderer/backend.cpp b/src/rb4/renderer/backend.cpp
+index 2aa86ed8..63718f74 100644
+--- a/src/rb4/renderer/backend.cpp
++++ b/src/rb4/renderer/backend.cpp
+@@ -1193,8 +1193,6 @@ void OffScreen(VAddr address) {
+ 
+ } // namespace Rb4::Renderer
+ 
+-#ifdef RB4_RENDERER_TEST
+-Rb4::Renderer::Gpu::ImageRef Rb4::Renderer::Gpu::TestImage(const void* object) {
+-    return ImageOf(object);
++Rb4::Renderer::Gpu::ImageRef Rb4::Renderer::Gpu::EngineImage(const void* object) {
++    return Rb4::Renderer::ImageOf(object, false);
+ }
+-#endif
+diff --git a/src/rb4/renderer/gpu.cpp b/src/rb4/renderer/gpu.cpp
+index c5b3249e..b73f18ad 100644
+--- a/src/rb4/renderer/gpu.cpp
++++ b/src/rb4/renderer/gpu.cpp
+@@ -29,6 +29,7 @@
+ #include "rb4/renderer/look.h"
+ #include "rb4/renderer/programs.h"
+ #include "rb4/renderer/raytrace.h"
++#include "video_core/host_shaders/rb4_stage_comp.h"
+ 
+ namespace Rb4::Renderer::Gpu {
+ 
+@@ -1552,6 +1553,87 @@ Transient Allocate(size_t size) {
+     return result;
+ }
+ 
++ImageRef ImageOf(const Bitmap& picture, const char* name) {
++    std::vector<Pixels> pixels;
++    for (const auto& mip : picture.mips) {
++        pixels.push_back({.data = mip.data(), .mip = u32(pixels.size())});
++    }
++    return CreateImage({.name = name,
++                        .format = vk::Format::eR8G8B8A8Srgb,
++                        .width = pixels.empty() ? 1 : picture.width,
++                        .height = pixels.empty() ? 1 : picture.height,
++                        .mips = std::max(u32(pixels.size()), 1u),
++                        .opaque = true},
++                       pixels);
++}
++
++const ImageDesc& DescOf(const ImageRef& image) {
++    return image->desc;
++}
++bool CanWrite(const ImageRef& image) {
++    return image && image->storage && image->desc.layers == 1;
++}
++
++void DrawPicture(const ImageRef& from, const ImageRef& to, u32 filter, s32 mip, float seconds) {
++    struct Push {
++        s32 width, height;
++        u32 filter;
++        s32 mip;
++        float seconds;
++    };
++    struct PictureProgram {
++        vk::PipelineLayout layout;
++        vk::Pipeline pipeline;
++    };
++    constexpr auto kStage = vk::ShaderStageFlagBits::eCompute;
++    static const PictureProgram program = [] {
++        PictureProgram p;
++        const auto& device = g_device.device;
++        const std::array<vk::DescriptorSetLayoutBinding, 2> bindings{{
++            {.binding = 0, .descriptorType = vk::DescriptorType::eSampledImage, .descriptorCount = 1, .stageFlags = kStage},
++            {.binding = 1, .descriptorType = vk::DescriptorType::eStorageImage, .descriptorCount = 1, .stageFlags = kStage},
++        }};
++        const auto set = Check(device.createDescriptorSetLayout(
++                                   {.flags = vk::DescriptorSetLayoutCreateFlagBits::ePushDescriptorKHR,
++                                    .bindingCount = u32(bindings.size()),
++                                    .pBindings = bindings.data()}),
++                               "createDescriptorSetLayout");
++        const vk::PushConstantRange push{.stageFlags = kStage, .size = sizeof(Push)};
++        p.layout = Check(device.createPipelineLayout({.setLayoutCount = 1,
++                                                      .pSetLayouts = &set,
++                                                      .pushConstantRangeCount = 1,
++                                                      .pPushConstantRanges = &push}),
++                         "createPipelineLayout");
++        const auto module = Check(
++            device.createShaderModule({.codeSize = sizeof(RB4_STAGE_COMP), .pCode = RB4_STAGE_COMP}),
++            "createShaderModule");
++        p.pipeline = Check(device.createComputePipeline(
++                               {}, {.stage{.stage = kStage, .module = module, .pName = "main"},
++                                    .layout = p.layout}),
++                           "createComputePipeline");
++        device.destroyShaderModule(module);
++        return p;
++    }();
++    const auto commands = Commands();
++    EndRendering();
++    Require(*from, Use::Sampled);
++    const vk::DescriptorImageInfo source{
++        .imageView = from->View(vk::ImageViewType::e2D, vk::ImageAspectFlagBits::eColor, false, 0, 1,
++                                from->desc.mips),
++        .imageLayout = vk::ImageLayout::eShaderReadOnlyOptimal};
++    const vk::DescriptorImageInfo target{.imageView = WriteView(to), .imageLayout = vk::ImageLayout::eGeneral};
++    OrderPasses();
++    const std::array<vk::WriteDescriptorSet, 2> writes{{
++        {.dstBinding = 0, .descriptorCount = 1, .descriptorType = vk::DescriptorType::eSampledImage, .pImageInfo = &source},
++        {.dstBinding = 1, .descriptorCount = 1, .descriptorType = vk::DescriptorType::eStorageImage, .pImageInfo = &target},
++    }};
++    const Push push{s32(to->desc.width), s32(to->desc.height), filter, mip, seconds};
++    commands.bindPipeline(vk::PipelineBindPoint::eCompute, program.pipeline);
++    commands.pushDescriptorSetKHR(vk::PipelineBindPoint::eCompute, program.layout, 0, writes);
++    commands.pushConstants(program.layout, kStage, 0, sizeof(push), &push);
++    commands.dispatch((to->desc.width + 7) / 8, (to->desc.height + 7) / 8, 1);
++}
++
+ vk::ImageView WriteView(const ImageRef& image) {
+     Require(*image, Use::Storage);
+     return image->View(vk::ImageViewType::e2D, vk::ImageAspectFlagBits::eColor, true, 0, 1, 1);
+@@ -1724,7 +1806,7 @@ public:
+             return;
+         }
+         stage.textures[kEffects] = {.image = black};
+-        stage.textures[kSkin] = {.image = ImageOf(picture, black)};
++        stage.textures[kSkin] = {.image = PictureImage(picture)};
+         constexpr size_t kRegisters = 26;
+         const float* from = ConstantsData(m_constants);
+         if (!from || m_constants.range < kRegisters * 16) {
+@@ -1761,25 +1843,12 @@ public:
+ private:
+     static constexpr u32 kReflection = 3, kEffects = 6, kSkin = 7, kMaterial = 8;
+ 
+-    static ImageRef ImageOf(const std::shared_ptr<const HighwayPicture>& picture, const ImageRef& black) {
+-        static std::shared_ptr<const HighwayPicture> made;
++    static ImageRef PictureImage(const std::shared_ptr<const Bitmap>& picture) {
++        static std::shared_ptr<const Bitmap> made;
+         static ImageRef image;
+-        if (made != picture) {
++        if (!image || made != picture) {
+             made = picture;
+-            image = black;
+-            if (!picture->mips.empty()) {
+-                std::vector<Pixels> pixels;
+-                for (const auto& mip : picture->mips) {
+-                    pixels.push_back({.data = mip.data(), .mip = u32(pixels.size())});
+-                }
+-                image = CreateImage({.name = "highway picture",
+-                                     .format = vk::Format::eR8G8B8A8Srgb,
+-                                     .width = picture->width,
+-                                     .height = picture->height,
+-                                     .mips = u32(pixels.size()),
+-                                     .opaque = true},
+-                                    pixels);
+-            }
++            image = ImageOf(*picture, "highway picture");
+         }
+         return image;
+     }
+diff --git a/src/rb4/renderer/gpu.h b/src/rb4/renderer/gpu.h
+index b5501d6d..465cb94c 100644
+--- a/src/rb4/renderer/gpu.h
++++ b/src/rb4/renderer/gpu.h
+@@ -8,6 +8,7 @@
+ #include <memory>
+ #include <string>
+ #include <vector>
++#include "rb4/renderer/look.h"
+ #include "rb4/renderer/renderer.h"
+ 
+ // The Vulkan side of the renderer: resources, the state the engine sets, draws and dispatches in
+@@ -64,6 +65,15 @@ const Device& GetDevice();
+ vk::ImageView WriteView(const ImageRef& image);
+ vk::ImageView ReadView(const ImageRef& image);
+ 
++// For stage.cpp: a picture of the player's as an image, what an image is, whether our programs can write it, and one
++// drawn over all of another through a filter (host_shaders/rb4_stage.comp; `mip` -1: black).
++ImageRef ImageOf(const Bitmap& picture, const char* name);
++const ImageDesc& DescOf(const ImageRef& image);
++bool CanWrite(const ImageRef& image);
++void DrawPicture(const ImageRef& from, const ImageRef& to, u32 filter, s32 mip, float seconds);
++// A texture object of the engine's.
++ImageRef EngineImage(const void* object);
++
+ // Memory that lasts until this frame's commands are done.
+ struct Transient {
+     void* data = nullptr;
+@@ -158,8 +168,4 @@ bool Dumping();
+ void NoteLine(const std::string& line);
+ 
+ Picture PictureOf(const ImageRef& image);
+-#ifdef RB4_RENDERER_TEST
+-ImageRef TestImage(const void* object); // a texture object's
+-#endif
+-
+ } // namespace Rb4::Renderer::Gpu
+diff --git a/src/rb4/renderer/look.cpp b/src/rb4/renderer/look.cpp
+index 2f9724d4..feaaff38 100644
+--- a/src/rb4/renderer/look.cpp
++++ b/src/rb4/renderer/look.cpp
+@@ -16,9 +16,9 @@ namespace Rb4::Renderer {
+ namespace {
+ 
+ std::mutex g_highway_mutex;
+-std::shared_ptr<const HighwayPicture> g_highway;
++std::shared_ptr<const Bitmap> g_highway;
+ 
+-void Use(std::shared_ptr<const HighwayPicture> highway) {
++void Use(std::shared_ptr<const Bitmap> highway) {
+     std::scoped_lock lock{g_highway_mutex};
+     g_highway = std::move(highway);
+ }
+@@ -61,7 +61,7 @@ bool Recolor(float* rgb) {
+     return false;
+ }
+ 
+-bool UseHighway(const std::filesystem::path& file) {
++std::shared_ptr<const Bitmap> LoadPicture(const std::filesystem::path& file) {
+     // Read here: stb opens no path with letters outside the system's code page.
+     std::ifstream stream(file, std::ios::binary);
+     const std::vector<char> bytes{std::istreambuf_iterator<char>(stream), {}};
+@@ -70,13 +70,13 @@ bool UseHighway(const std::filesystem::path& file) {
+     constexpr int kLargest = 4096;
+     if (bytes.empty() || !stbi_info_from_memory(data, int(bytes.size()), &w, &h, &channels) || w < 1 || h < 1 ||
+         w > kLargest || h > kLargest) {
+-        return false;
++        return nullptr;
+     }
+     stbi_uc* pixels = stbi_load_from_memory(data, int(bytes.size()), &w, &h, &channels, 4);
+     if (!pixels) {
+-        return false;
++        return nullptr;
+     }
+-    auto picture = std::make_shared<HighwayPicture>();
++    auto picture = std::make_shared<Bitmap>();
+     picture->width = u32(w);
+     picture->height = u32(h);
+     picture->mips.emplace_back(pixels, pixels + size_t(w) * size_t(h) * 4);
+@@ -98,19 +98,27 @@ bool UseHighway(const std::filesystem::path& file) {
+         w = nw;
+         h = nh;
+     }
++    return picture;
++}
++
++bool UseHighway(const std::filesystem::path& file) {
++    auto picture = LoadPicture(file);
++    if (!picture) {
++        return false;
++    }
+     Use(std::move(picture));
+     return true;
+ }
+ 
+ void UseBlackHighway() {
+-    Use(std::make_shared<HighwayPicture>());
++    Use(std::make_shared<Bitmap>());
+ }
+ 
+ void UseShopHighway() {
+     Use(nullptr);
+ }
+ 
+-std::shared_ptr<const HighwayPicture> CurrentHighway() {
++std::shared_ptr<const Bitmap> CurrentHighway() {
+     std::scoped_lock lock{g_highway_mutex};
+     return g_highway;
+ }
+diff --git a/src/rb4/renderer/look.h b/src/rb4/renderer/look.h
+index d699a3d1..6be5bb7f 100644
+--- a/src/rb4/renderer/look.h
++++ b/src/rb4/renderer/look.h
+@@ -29,14 +29,17 @@ Look& GetLook();
+ // nothing changed, when it is none.
+ bool Recolor(float* rgb);
+ 
+-// The highway's own picture in place of the track skin's.
+-struct HighwayPicture {
++// A picture of the player's.
++struct Bitmap {
+     u32 width = 1, height = 1;
+     std::vector<std::vector<u8>> mips; // RGBA; none: black
+ };
++std::shared_ptr<const Bitmap> LoadPicture(const std::filesystem::path& file); // null: not a PNG that can be read
++
++// The highway's own picture in place of the track skin's.
+ bool UseHighway(const std::filesystem::path& file); // false: not a picture that can be read
+ void UseBlackHighway();
+ void UseShopHighway();
+-std::shared_ptr<const HighwayPicture> CurrentHighway(); // null: the track skin
++std::shared_ptr<const Bitmap> CurrentHighway(); // null: the track skin
+ 
+ } // namespace Rb4::Renderer
+diff --git a/src/rb4/renderer/stage.cpp b/src/rb4/renderer/stage.cpp
+new file mode 100644
+index 00000000..767866b1
+--- /dev/null
++++ b/src/rb4/renderer/stage.cpp
+@@ -0,0 +1,74 @@
++// SPDX-FileCopyrightText: Copyright 2026 RB4Recomp contributors
++// SPDX-License-Identifier: GPL-2.0-or-later
++
++#include "rb4/renderer/stage.h"
++
++#include "rb4/renderer/gpu.h"
++
++namespace Rb4::Renderer {
++
++namespace {
++
++Gpu::ImageRef g_kept;
++
++} // namespace
++
++bool KeepScene(const void* texture) {
++    const auto scene = Gpu::EngineImage(texture);
++    if (!Gpu::CanWrite(scene)) {
++        return false;
++    }
++    const auto& desc = Gpu::DescOf(scene);
++    const Gpu::ImageDesc shape{.name = "kept stage",
++                               .format = desc.format,
++                               .width = desc.width,
++                               .height = desc.height,
++                               .writable = true};
++    if (!g_kept || !Gpu::SameShape(g_kept, shape)) {
++        g_kept = Gpu::CreateImage(shape, {});
++    }
++    if (!Gpu::CanWrite(g_kept)) {
++        return false;
++    }
++    Gpu::DrawPicture(scene, g_kept, u32(Filter::Off), 0, 0.0f);
++    return true;
++}
++
++bool ShowKept(const void* texture, Filter filter, float seconds) {
++    const auto scene = Gpu::EngineImage(texture);
++    if (!Gpu::CanWrite(scene) || !g_kept || Gpu::DescOf(g_kept).width != Gpu::DescOf(scene).width ||
++        Gpu::DescOf(g_kept).height != Gpu::DescOf(scene).height) {
++        return false;
++    }
++    Gpu::DrawPicture(g_kept, scene, u32(filter), 0, seconds);
++    return true;
++}
++
++bool ShowPicture(const void* texture, const std::shared_ptr<const Bitmap>& picture) {
++    const auto scene = Gpu::EngineImage(texture);
++    if (!Gpu::CanWrite(scene)) {
++        return false;
++    }
++    static std::shared_ptr<const Bitmap> made;
++    static Gpu::ImageRef image;
++    if (!image || made != picture) {
++        made = picture;
++        image = Gpu::ImageOf(picture ? *picture : Bitmap{}, "menu picture");
++    }
++    s32 mip = -1;
++    if (picture && !picture->mips.empty()) {
++        // The smallest that is not smaller than what it is drawn to.
++        const auto fits = [&](s32 m) {
++            return (picture->width >> m) >= Gpu::DescOf(scene).width &&
++                   (picture->height >> m) >= Gpu::DescOf(scene).height;
++        };
++        mip = 0;
++        while (mip + 1 < s32(picture->mips.size()) && fits(mip + 1)) {
++            ++mip;
++        }
++    }
++    Gpu::DrawPicture(image, scene, u32(Filter::Off), mip, 0.0f);
++    return true;
++}
++
++} // namespace Rb4::Renderer
+diff --git a/src/rb4/renderer/stage.h b/src/rb4/renderer/stage.h
+new file mode 100644
+index 00000000..eb338164
+--- /dev/null
++++ b/src/rb4/renderer/stage.h
+@@ -0,0 +1,30 @@
++// SPDX-FileCopyrightText: Copyright 2026 RB4Recomp contributors
++// SPDX-License-Identifier: GPL-2.0-or-later
++
++#pragma once
++
++#include <memory>
++#include "common/types.h"
++#include "rb4/renderer/look.h"
++
++// The band's stage and the menus' background as whole pictures (rb4native/host/stage.cpp): kept from the frame they
++// were drawn in, shown again in frames that do not draw them, through a filter, or another picture instead. All of it
++// on the thread the engine renders on, between two of its scenes; `texture` is the engine's object of what the scenes
++// are drawn to.
++namespace Rb4::Renderer {
++
++// Their numbers are rb4_stage.comp's.
++enum class Filter : u32 {
++    Off, BlackAndWhite, Sepia, Noir, Vivid, Warm, Cold, OldFilm, Scanlines, Pixels, Posterize, Negative,
++    Red, Gold, Green, Blue, Purple,
++    Count,
++};
++
++// Keeps `texture`'s picture. False when it has none.
++bool KeepScene(const void* texture);
++// Draws the kept picture to `texture`. False, and nothing drawn, when none of its size is kept.
++bool ShowKept(const void* texture, Filter filter, float seconds);
++// Draws a picture (one without mips: black) over all of `texture`.
++bool ShowPicture(const void* texture, const std::shared_ptr<const Bitmap>& picture);
++
++} // namespace Rb4::Renderer
+diff --git a/src/rb4native/host/play_options.cpp b/src/rb4native/host/play_options.cpp
+index b93d2790..2d65222a 100644
+--- a/src/rb4native/host/play_options.cpp
++++ b/src/rb4native/host/play_options.cpp
+@@ -49,7 +49,8 @@ constexpr u32 Bit(PlayOption option) {
+ constexpr u32 kAll = Bit(PlayOption::Count) - 1;
+ constexpr u32 kDefaults = kAll & ~(Bit(PlayOption::PracticeOverdrive) | Bit(PlayOption::SameTrackSpeed) |
+                                    Bit(PlayOption::StartOnExpert) | Bit(PlayOption::PrecisionMode) |
+-                                   Bit(PlayOption::FullComboMarker));
++                                   Bit(PlayOption::FullComboMarker) | Bit(PlayOption::DrunkMode) |
++                                   Bit(PlayOption::BlackBackground));
+ 
+ template <typename F>
+ F* Game(u64 at) {
+@@ -88,6 +89,7 @@ struct Part {
+     s32 bend, bend_now;
+ };
+ std::unordered_map<const u8*, Part> g_parts;
++bool g_drunk = false;
+ 
+ void ApplyToSettings() {
+     const bool practice = g_settings[0x19] != 0 && IsOn(PlayOption::PracticeOverdrive);
+@@ -183,10 +185,23 @@ void ApplyToBeatmatcher(u8* self) {
+     // Not as we left them: the game's own.
+     if (is_new || window != part.window_now) part.window = window;
+     if (is_new || bend != part.bend_now) part.bend = bend;
+-    window = part.window_now = IsOn(PlayOption::PrecisionMode) && !Online() ? part.window * 0.5f : part.window;
++    float times = 1.0f;
++    if (!Online()) {
++        constexpr float kPrecise = 0.5f, kDrunk = 7.5f;  // from the game's 100 ms: 50, and 750
++        times = IsOn(PlayOption::DrunkMode) ? kDrunk : IsOn(PlayOption::PrecisionMode) ? kPrecise : 1.0f;
++        g_drunk |= IsOn(PlayOption::DrunkMode);
++    }
++    window = part.window_now = part.window * times;
+     bend = part.bend_now = IsOn(PlayOption::WhammyBend) ? part.bend : 0;
+ }
+ 
++bool WasDrunk() {
++    return g_drunk;
++}
++void ForgetDrunk() {
++    g_drunk = false;
++}
++
+ void PatchPlayOptions() {
+     // "mov rax, [rbx]; call [rax+0x178]", the player still in rdi: a call of MayGain.
+     constexpr u64 kMayGain = 0xA5DF43;
+diff --git a/src/rb4native/host/play_options.h b/src/rb4native/host/play_options.h
+index 5aefcca5..1aaeb970 100644
+--- a/src/rb4native/host/play_options.h
++++ b/src/rb4native/host/play_options.h
+@@ -7,7 +7,7 @@
+ 
+ namespace rb4 {
+ 
+-// The switches of the Start menu's Gameplay, Sound, HUD and Track pages. Their numbers are in the launcher's script
++// The switches of the Start menu's Gameplay, Sound, HUD, Track and Stage pages. Their numbers are in the launcher's script
+ // (character_mods.cpp, kGameplayPage and the pages after it) and in the player's file: new ones go last.
+ enum class PlayOption : u32 {
+     OverdriveGain,
+@@ -24,6 +24,8 @@ enum class PlayOption : u32 {
+     FullComboMarker,
+     SoloCallouts,
+     ShowHud,
++    DrunkMode,
++    BlackBackground,
+     Count,
+ };
+ 
+@@ -34,4 +36,7 @@ void PatchPlayOptions();
+ void ApplyPlayOptions();                  // a song starts
+ void ApplyToBeatmatcher(u8* beatmatcher);  // each poll of a part being played
+ 
++bool WasDrunk();  // a part was played in Drunk Mode since ForgetDrunk: no score of it counts
++void ForgetDrunk();
++
+ } // namespace rb4
+diff --git a/src/rb4native/host/stage.cpp b/src/rb4native/host/stage.cpp
+new file mode 100644
+index 00000000..ae1f5f16
+--- /dev/null
++++ b/src/rb4native/host/stage.cpp
+@@ -0,0 +1,411 @@
++// SPDX-FileCopyrightText: Copyright 2026 RB4Recomp
++// SPDX-License-Identifier: GPL-2.0-or-later
++
++// The stage behind a song, and the menus' background (stage.h).
++//
++//   43a997  a scene's drawing (41aa10) for the screen: called with where to put the scene's targets, its drawer,
++//           its entity, what to draw to and the targets of the scene drawn before it. Not called, the scene before it
++//           stays, so its picture can be ours.
++//   101dc29 the choice of the next song's venue (101dc90), which then is asked (101df00) whether it may be: whether the
++//           player has it and the song's band fits it.
++//
++//   an entity: +0xb0 its objects (+0x08 their list; the first the root), +0x120 its file (+0x08 the path)
++//   an object: +0x38 and +0x40 its components (24 bytes: address, class, kind) and their number
++//   a scene ("Scene" of the root): +0x150 its drawer, +0x188 its clock ("Timelines"), or null: +0x50 0 drawn every
++//            frame, 1 every second one
++//   what to draw to: +0x00 the buffers, +0x08 how many, +0x44 the first scene of the screen, +0x45 the last
++//   buffers: +0x178 the two textures the scenes are drawn to by turns
++
++#include <algorithm>
++#include <array>
++#include <cctype>
++#include <chrono>
++#include <cstring>
++#include <filesystem>
++#include <memory>
++#include <mutex>
++#include <string_view>
++#include <utility>
++#include <vector>
++
++#include "rb4/renderer/stage.h"
++#include "rb4native/host/options.h"
++#include "rb4native/host/play_options.h"
++#include "rb4native/host/redirect.h"
++#include "rb4native/host/stage.h"
++#include "rb4native/host/sysv.h"
++
++namespace rb4 {
++namespace {
++
++using Rb4::Renderer::Bitmap;
++using Rb4::Renderer::Filter;
++
++constexpr u64 kDrawScene = 0x41AA10;
++constexpr u64 kPickVenue = 0x101DC90;
++constexpr u64 kVenueAllowed = 0x101DF00;
++constexpr u64 kPracticeVenue = 0x1B4F348;  // its symbol
++constexpr u64 kMakeSymbol = 0x256FD0;
++constexpr u64 kOnlineSession = 0x1B156A0 + 0x8990;  // as the Start menu's list reads it
++
++template <typename F>
++F* Game(u64 at) {
++    return reinterpret_cast<F*>(GameImageBase() + at);
++}
++template <typename T>
++T& At(void* object, size_t offset) {
++    return *reinterpret_cast<T*>(static_cast<u8*>(object) + offset);
++}
++
++bool Online() {
++    return *Game<const u8>(kOnlineSession) != 0;
++}
++
++// ---- The choices ----
++struct Venue {
++    const char *name, *path;
++};
++constexpr Venue kVenues[] = {
++    {"Random", nullptr},  // the game's own choice
++    {"Arena", "venue/arena/arena_standard/arena_standard.scene"},
++    {"Club", "venue/big_club/big_club_standard/big_club_standard.scene"},
++    {"Arcade", "venue/big_club/big_club_arcade/big_club_arcade.scene"},
++    {"Boat", "venue/big_club/big_club_boat/big_club_boat.scene"},
++    {"Desert", "venue/big_club/big_club_desert/big_club_desert.scene"},
++    {"Gym", "venue/big_club/big_club_gym/big_club_gym.scene"},
++    {"Industrial", "venue/big_club/big_club_industrial/big_club_industrial.scene"},
++    {"Toy Club", "venue/big_club/big_club_toys/big_club_toys.scene"},
++    {"Basement", "venue/small_club/small_club_basement/small_club_basement.scene"},
++    {"Industrial (Small)", "venue/small_club/small_club_industrial/small_club_industrial.scene"},
++    {"Roadhouse", "venue/small_club/small_club_roadhouse/small_club_roadhouse.scene"},
++    {"Trashed Club", "venue/small_club/small_club_trashed/small_club_trashed.scene"},
++    {"Hall", "venue/small_club/small_club_vwhall/small_club_vwhall.scene"},
++};
++
++// 0: as the game does it, half of the frames.
++constexpr std::array<int, 6> kRates{0, 24, 30, 45, 60, 120};
++
++struct NamedFilter {
++    const char* name;
++    Filter filter;
++};
++constexpr NamedFilter kFilters[] = {
++    {"Off", Filter::Off},           {"Black & White", Filter::BlackAndWhite}, {"Sepia", Filter::Sepia},
++    {"Noir", Filter::Noir},         {"Vivid", Filter::Vivid},                 {"Warm", Filter::Warm},
++    {"Cold", Filter::Cold},         {"Old Film", Filter::OldFilm},            {"Scanlines", Filter::Scanlines},
++    {"Pixels", Filter::Pixels},     {"Posterize", Filter::Posterize},         {"Negative", Filter::Negative},
++};
++constexpr const char* kBlack = "Black";
++constexpr NamedFilter kThemes[] = {
++    {"Default", Filter::Off}, {kBlack, Filter::Off},      {"Red", Filter::Red},       {"Gold", Filter::Gold},
++    {"Green", Filter::Green}, {"Blue", Filter::Blue},     {"Purple", Filter::Purple}, {"Black & White", Filter::BlackAndWhite},
++    {"Noir", Filter::Noir},   {"Old Film", Filter::OldFilm},
++};
++
++size_t g_venue = 0, g_rate = 0, g_filter = 0;
++std::string g_theme = kThemes[0].name;  // or a picture's name, without ".png"
++std::mutex g_theme_mutex;  // for the three below
++// What the theme is: a filter over the game's background, or, when `replaced`, a picture in its place (null: black).
++Filter g_theme_filter = Filter::Off;
++bool g_theme_replaces = false;
++std::shared_ptr<const Bitmap> g_theme_picture;
++bool g_performance = false;  // off again each time the game starts
++
++std::filesystem::path PictureFolder() {
++    return ExeFolder() / "menu_backgrounds";
++}
++
++std::vector<std::string> Themes() {
++    std::vector<std::string> pictures;
++    std::error_code error;
++    for (const auto& entry : std::filesystem::directory_iterator(PictureFolder(), error)) {
++        const auto utf8 = [](const std::filesystem::path& path) {
++            const std::u8string text = path.u8string();
++            return std::string(text.begin(), text.end());
++        };
++        std::string kind = utf8(entry.path().extension());
++        std::ranges::transform(kind, kind.begin(), [](unsigned char c) { return char(std::tolower(c)); });
++        if (kind == ".png") pictures.push_back(utf8(entry.path().stem()));
++    }
++    std::ranges::sort(pictures);
++    std::vector<std::string> all;
++    for (const NamedFilter& t : kThemes) all.push_back(t.name);
++    all.insert(all.end(), pictures.begin(), pictures.end());
++    return all;
++}
++
++bool UseTheme(const std::string& name) {
++    const auto* const theme = std::ranges::find(kThemes, name, &NamedFilter::name);
++    if (theme != std::end(kThemes)) {
++        std::lock_guard lock(g_theme_mutex);
++        g_theme_filter = theme->filter;
++        g_theme_replaces = name == kBlack;
++        g_theme_picture = nullptr;
++    } else {
++        const auto file = PictureFolder() / std::filesystem::path(std::u8string(name.begin(), name.end()) + u8".png");
++        auto picture = Rb4::Renderer::LoadPicture(file);
++        if (!picture) {
++            Log("menu theme: %s.png could not be read (a PNG picture of at most 4096 x 4096)", name.c_str());
++            return false;
++        }
++        std::lock_guard lock(g_theme_mutex);
++        g_theme_filter = Filter::Off;
++        g_theme_replaces = true;
++        g_theme_picture = std::move(picture);
++    }
++    g_theme = name;
++    return true;
++}
++
++// ---- The scenes ----
++// Where a scene's picture is after it was drawn: textures of the buffers, by number.
++struct Target {
++    u64 buffers;
++    u64 drawn, next;  // of the two
++    void* result;     // another texture it is in, null
++    s32 depth;
++    s32 scattering;   // -1: none
++    bool unk_28;
++};
++static_assert(sizeof(Target) == 48);
++struct Targets {
++    Target* data;
++    u64 size, capacity;
++    Target storage[2];
++};
++struct DrawParams {
++    void* const* buffers;
++    u64 num_buffers;
++    u8 unk_10[0x34];
++    bool first, last;
++};
++static_assert(offsetof(DrawParams, first) == 0x44 && offsetof(DrawParams, last) == 0x45);
++
++using DrawScene = SYSV Targets*(Targets* result, void* drawer, u8* entity, DrawParams* params, const Targets* previous);
++
++const void* TextureOf(const DrawParams* params, u64 which) {
++    return At<void*>(params->buffers[0], 0x178 + which * 8);
++}
++
++// What drawing no scene at all would have returned.
++Targets* StayAt(Targets* result, const Targets* previous) {
++    result->data = result->storage;
++    result->size = 1;
++    result->capacity = 2;
++    result->storage[0] = previous && previous->size ? previous->data[0]
++                                                    : Target{.next = 1, .scattering = -1};
++    return result;
++}
++
++u8* SceneOf(u8* entity, const void* drawer) {
++    u8* const* objects = At<u8* const*>(At<u8*>(entity, 0xB0), 0x08);
++    u8* entry = At<u8*>(objects[0], 0x38);
++    for (u32 count = At<u32>(objects[0], 0x40); count > 0; --count, entry += 24) {
++        const char* name = At<const char*>(entry, 8);
++        u8* scene = At<u8*>(entry, 0);
++        if (name && std::strcmp(name, "Scene") == 0 && At<const void*>(scene, 0x150) == drawer) return scene;
++    }
++    return nullptr;
++}
++
++float Seconds() {
++    using Clock = std::chrono::steady_clock;
++    static const auto start = Clock::now();
++    return std::chrono::duration<float>(Clock::now() - start).count();
++}
++
++// The venue's frames, when a rate is chosen: it is drawn anew in every frame of the game's, and shown again from its
++// kept picture in those that come too early.
++struct VenueClock {
++    const void* scene = nullptr;  // whose the kept picture is
++    s32* rate = nullptr;          // its clock's own
++    s32 own_rate = 0;
++    double next = 0.0;
++
++    // Whether this frame draws it.
++    bool Due(const void* now_scene, int fps) {
++        using namespace std::chrono;
++        const double now = duration<double>(steady_clock::now().time_since_epoch()).count();
++        const double interval = 1.0 / fps;
++        constexpr double kEarly = 0.001;  // frames are not that even
++        if (scene == now_scene && now < next - kEarly) return false;
++        next = next + interval > now ? next + interval : now + interval;
++        return true;
++    }
++};
++VenueClock g_clock;
++
++void SetRate(u8* entity, const void* drawer, bool full) {
++    u8* scene = SceneOf(entity, drawer);
++    u8* timelines = scene ? At<u8*>(scene, 0x188) : nullptr;
++    s32* rate = timelines ? &At<s32>(timelines, 0x50) : nullptr;
++    if (!rate) return;
++    // Another scene's, or a new one at this address, which is not as we left it.
++    if (rate != g_clock.rate || *rate != 0) {
++        g_clock.rate = rate;
++        g_clock.own_rate = *rate;
++    }
++    *rate = full ? 0 : g_clock.own_rate;
++}
++
++Targets* DrawVenue(Targets* result, void* drawer, u8* entity, DrawParams* params, const Targets* previous) {
++    auto* draw = Game<DrawScene>(kDrawScene);
++    const int fps = kRates[g_rate];
++    const Filter filter = kFilters[g_filter].filter;
++    SetRate(entity, drawer, fps != 0);
++    const u64 before = previous && previous->size ? previous->data[0].drawn : 0;
++    if (!params->last) {
++        if (IsOn(PlayOption::BlackBackground)) {
++            g_clock.scene = nullptr;
++            if (Rb4::Renderer::ShowPicture(TextureOf(params, before), nullptr)) return StayAt(result, previous);
++        } else if (fps != 0 && !g_clock.Due(entity, fps) &&
++                   Rb4::Renderer::ShowKept(TextureOf(params, before), filter, Seconds())) {
++            return StayAt(result, previous);
++        }
++    }
++    draw(result, drawer, entity, params, previous);
++    g_clock.scene = nullptr;
++    if ((fps == 0 && filter == Filter::Off) || result->size != 1) return result;
++    const void* texture = TextureOf(params, result->data[0].drawn);
++    static bool logged = false;
++    const bool kept = Rb4::Renderer::KeepScene(texture);
++    if (!std::exchange(logged, true)) {
++        Log("stage: the venue is%s kept%s", kept ? "" : " not", result->data[0].result ? ", with a second picture" : "");
++    }
++    if (kept) {
++        g_clock.scene = entity;
++        if (filter != Filter::Off) Rb4::Renderer::ShowKept(texture, filter, Seconds());
++    }
++    return result;
++}
++
++Targets* DrawMenuBackground(Targets* result, void* drawer, u8* entity, DrawParams* params, const Targets* previous) {
++    auto* draw = Game<DrawScene>(kDrawScene);
++    std::unique_lock lock(g_theme_mutex);
++    const auto picture = g_theme_picture;
++    const Filter filter = g_theme_filter;
++    const bool replaces = g_theme_replaces;
++    lock.unlock();
++    if (replaces && params->first && !params->last) {
++        const u64 before = previous && previous->size ? previous->data[0].drawn : 0;
++        if (Rb4::Renderer::ShowPicture(TextureOf(params, before), picture)) return StayAt(result, previous);
++    }
++    draw(result, drawer, entity, params, previous);
++    if (filter == Filter::Off || result->size != 1) return result;
++    const void* texture = TextureOf(params, result->data[0].drawn);
++    g_clock.scene = nullptr;
++    if (Rb4::Renderer::KeepScene(texture)) Rb4::Renderer::ShowKept(texture, filter, Seconds());
++    return result;
++}
++
++SYSV Targets* Draw(Targets* result, void* drawer, u8* entity, DrawParams* params, const Targets* previous) {
++    u8* file = entity ? At<u8*>(entity, 0x120) : nullptr;
++    const char* path = file ? At<const char*>(file, 0x08) : nullptr;
++    if (path && params && params->num_buffers == 1 && params->buffers[0]) {
++        const std::string_view name(path);
++        if (name.starts_with("venue/") && !name.starts_with("venue/shared/")) {
++            return DrawVenue(result, drawer, entity, params, previous);
++        }
++        if (name.starts_with("ui/background")) return DrawMenuBackground(result, drawer, entity, params, previous);
++    }
++    return Game<DrawScene>(kDrawScene)(result, drawer, entity, params, previous);
++}
++
++// ---- The venue ----
++SYSV const char* PickVenue(void* select, bool* random) {
++    const char* own = Game<SYSV const char*(void*, bool*)>(kPickVenue)(select, random);
++    const Venue& venue = kVenues[g_venue];
++    if (!venue.path || own == *Game<const char*>(kPracticeVenue) || Online()) return own;
++    const char* chosen = nullptr;
++    Game<SYSV void(const char**, const char*)>(kMakeSymbol)(&chosen, venue.path);
++    if (!Game<SYSV bool(void*, const char*, bool)>(kVenueAllowed)(select, chosen, false)) {
++        Log("venue: %s is not one this song's band can play in; %s instead", venue.name, own ? own : "the game's");
++        return own;
++    }
++    *random = false;
++    Log("venue: %s", venue.name);
++    return chosen;
++}
++
++size_t Step(size_t now, s32 step, size_t count) {
++    return size_t((s64(now) + step + s64(count)) % s64(count));
++}
++
++} // namespace
++
++const char* NameOf(StageChoice choice) {
++    static constexpr const char* kNames[] = {"Venue", "Venue FPS", "Screen Filter", "Menu Theme"};
++    static_assert(std::size(kNames) == size_t(StageChoice::Count));
++    return kNames[size_t(choice)];
++}
++
++std::string ChosenName(StageChoice choice) {
++    switch (choice) {
++    case StageChoice::Venue: return kVenues[g_venue].name;
++    case StageChoice::VenueFps: return kRates[g_rate] ? std::to_string(kRates[g_rate]) + " fps" : "Default";
++    case StageChoice::Filter: return kFilters[g_filter].name;
++    default: return g_theme;
++    }
++}
++
++void Choose(StageChoice choice, s32 step) {
++    switch (choice) {
++    case StageChoice::Venue: g_venue = Step(g_venue, step, std::size(kVenues)); break;
++    // As a slider's, its ends are ends.
++    case StageChoice::VenueFps: g_rate = size_t(std::clamp(s32(g_rate) + step, 0, s32(kRates.size()) - 1)); break;
++    case StageChoice::Filter: g_filter = Step(g_filter, step, std::size(kFilters)); break;
++    default: {
++        const std::vector<std::string> all = Themes();
++        const auto now = std::ranges::find(all, g_theme);
++        size_t at = now == all.end() ? 0 : size_t(now - all.begin());
++        for (size_t i = 0; i < all.size(); ++i) {
++            at = Step(at, step, all.size());
++            if (UseTheme(all[at])) return;
++        }
++    }
++    }
++}
++
++bool PerformanceMode() {
++    return g_performance && !Online();
++}
++
++void SetPerformanceMode(bool on) {
++    g_performance = on;
++}
++
++void SaveStage(std::ofstream& file) {
++    for (u32 i = 0; i < u32(StageChoice::Count); ++i) {
++        file << "stage " << i << ' ' << ChosenName(StageChoice(i)) << '\n';
++    }
++}
++
++bool LoadStage(const std::string& what, std::ifstream& file) {
++    if (what != "stage") return false;
++    u32 number = 0;
++    std::string name;
++    if (!(file >> number) || !std::getline(file >> std::ws, name) || number >= u32(StageChoice::Count)) return true;
++    const auto choice = StageChoice(number);
++    if (choice == StageChoice::MenuTheme) {
++        UseTheme(name);
++        return true;
++    }
++    size_t& now = choice == StageChoice::Venue ? g_venue : choice == StageChoice::VenueFps ? g_rate : g_filter;
++    const size_t count = choice == StageChoice::Venue      ? std::size(kVenues)
++                         : choice == StageChoice::VenueFps ? kRates.size()
++                                                           : std::size(kFilters);
++    while (now < count && ChosenName(choice) != name) ++now;
++    if (now == count) now = 0;
++    return true;
++}
++
++void PatchStage() {
++    std::error_code error;
++    std::filesystem::create_directories(PictureFolder(), error);
++    const GameCall scenes[] = {{0x43A997, kDrawScene, reinterpret_cast<void*>(&Draw)}};
++    RedirectCalls("stage", scenes);
++    const GameCall venue[] = {{0x101DC29, kPickVenue, reinterpret_cast<void*>(&PickVenue)}};
++    RedirectCalls("venue", venue);
++}
++
++} // namespace rb4
+diff --git a/src/rb4native/host/stage.h b/src/rb4native/host/stage.h
+new file mode 100644
+index 00000000..251209b7
+--- /dev/null
++++ b/src/rb4native/host/stage.h
+@@ -0,0 +1,32 @@
++// SPDX-FileCopyrightText: Copyright 2026 RB4Recomp
++// SPDX-License-Identifier: GPL-2.0-or-later
++
++// The Start menu's Stage page (start_menu.cpp): the venue, how often it is drawn, a filter over it, black in its place,
++// and the menus' background.
++
++#pragma once
++
++#include <fstream>
++#include <string>
++
++#include "common/types.h"
++
++namespace rb4 {
++
++// The rows with a choice from a list, in the order of the launcher's script (character_mods.cpp, kStagePage).
++enum class StageChoice : u32 { Venue, VenueFps, Filter, MenuTheme, Count };
++
++const char* NameOf(StageChoice choice);
++std::string ChosenName(StageChoice choice);
++void Choose(StageChoice choice, s32 step);  // the next one (1) or the one before (-1); a venue from the next song on
++
++// Performance Mode: the band alone, without the highways and the HUD, played by autoplay. Never online.
++bool PerformanceMode();
++void SetPerformanceMode(bool on);
++
++// Their lines in the player's file of visuals.cpp. Reading: whether the line was one of these.
++void SaveStage(std::ofstream& file);
++bool LoadStage(const std::string& what, std::ifstream& file);
++void PatchStage();
++
++} // namespace rb4
+diff --git a/src/rb4native/host/start_menu.cpp b/src/rb4native/host/start_menu.cpp
+index f3ca46fa..8c66076d 100644
+--- a/src/rb4native/host/start_menu.cpp
++++ b/src/rb4native/host/start_menu.cpp
+@@ -14,16 +14,18 @@
+ //           own speed after it, and online every player has to play at the same one: 1.0 for both.
+ //   969b02, 969c54  the two ways into the game's check whether a player's score counts (969b10),
+ //           asked before a result goes to the save, the tour or the leaderboards: not that of a song
+-//           slowed down, nor of one with a note played by autoplay.
++//           slowed down, of one with a note played by autoplay, nor of one played in Drunk Mode.
+ //
+ // The rows' tokens are the words themselves: the game shows a token it has no text for as it is.
+ 
+ #include <algorithm>
+ #include <cstdio>
+ #include <string>
++#include <utility>
+ 
+ #include "rb4native/host/play_options.h"
+ #include "rb4native/host/redirect.h"
++#include "rb4native/host/stage.h"
+ #include "rb4native/host/sysv.h"
+ #include "rb4native/host/visuals.h"
+ 
+@@ -113,25 +115,35 @@ SYSV Node* SongSpeed(Node* result, Array* command) {
+     return result;
+ }
+ 
++struct AutoplayPart {
++    const char* words;  // the same in the launcher's script
++    u32 types;          // of the beatmatchers' tracks: 0 drums, 1 guitar, 2 bass
++};
++constexpr AutoplayPart kParts[] = {{"Autoplay: Off", 0},      {"Autoplay: Everyone", ~0u}, {"Autoplay: Guitar", 2},
++                                   {"Autoplay: Bass", 4},     {"Autoplay: Drums", 1}};
++constexpr size_t kEveryone = 1;
++size_t g_autoplay = 0;  // off again each time the game starts
++bool g_performance = false;
++size_t g_autoplay_before = 0;  // Performance Mode
++
++void ChooseAutoplay(size_t part) {
++    g_autoplay = part;
++    SetAutoplay(kParts[part].types);
++    Log("%s", kParts[part].words);
++}
++
+ // {rb4pc_autoplay}: who the game plays for, as its row's words. {rb4pc_autoplay 1 list}: the next one
+ // first, and the list's row (kAutoplayRow, its place in the script's list) says so.
+ SYSV Node* Autoplay(Node* result, Array* command) {
+-    struct Part {
+-        const char* words;  // the same in the launcher's script
+-        u32 types;          // of the beatmatchers' tracks: 0 drums, 1 guitar, 2 bass
+-    };
+-    static constexpr Part kParts[] = {{"Autoplay: Off", 0},      {"Autoplay: Everyone", ~0u}, {"Autoplay: Guitar", 2},
+-                                      {"Autoplay: Bass", 4},     {"Autoplay: Drums", 1}};
+     constexpr u64 kAutoplayRow = 1;
+-    static size_t part = 0;  // off again each time the game starts
+     const bool change = command->size > 2;
+     if (change) {
+-        part = (part + 1) % std::size(kParts);
+-        SetAutoplay(kParts[part].types);
+-        Log("%s", kParts[part].words);
++        ChooseAutoplay((g_autoplay + 1) % std::size(kParts));
++        // Nobody could see what to play: the highways are back.
++        if (std::exchange(g_performance, false)) SetPerformanceMode(false);
+     }
+     Node words{.bits = 0, .type = kSymbol};
+-    words.symbol = MakeSymbol(kParts[part].words);
++    words.symbol = MakeSymbol(kParts[g_autoplay].words);
+     if (change) SetRow(command, kAutoplayRow, words);
+     *result = words;
+     return result;
+@@ -143,7 +155,8 @@ SYSV Node* Option(Node* result, Array* command) {
+     static constexpr const char* kNames[] = {"Overdrive Gain", "Overdrive in Practice", "Same Track Speed",
+                                              "Start on Expert", "Precision Mode", "Mute on Miss",
+                                              "Overstrum Sound", "Whammy Bend", "Menu Crowd", "Hit Effects",
+-                                             "Track Shine", "Full Combo Marker", "Solo Callouts", "HUD"};  // the same in the launcher's script
++                                             "Track Shine", "Full Combo Marker", "Solo Callouts", "HUD",
++                                             "Drunk Mode", "Black Background"};  // the same in the launcher's script
+     static_assert(std::size(kNames) == size_t(PlayOption::Count));
+     const s32 number = command->size > 1 && command->nodes[1].type == kInt ? command->nodes[1].integer : -1;
+     *result = {.integer = 0, .type = kInt};
+@@ -152,7 +165,8 @@ SYSV Node* Option(Node* result, Array* command) {
+     const bool change = command->size > 3 && command->nodes[3].type == kInt;
+     if (change) Switch(option);
+     char text[48];
+-    std::snprintf(text, sizeof(text), "%s: %s", kNames[number], IsOn(option) ? "On" : "Off");
++    const char* on = option == PlayOption::DrunkMode ? "On (no scores)" : "On";
++    std::snprintf(text, sizeof(text), "%s: %s", kNames[number], IsOn(option) ? on : "Off");
+     if (change) Log("%s", text);
+     Node words{.bits = 0, .type = kSymbol};
+     words.symbol = MakeSymbol(text);
+@@ -303,6 +317,75 @@ SYSV Node* Highway(Node* result, Array* command) {
+     return result;
+ }
+ 
++// ---- The Stage page ----
++// {rb4pc_stage_new}: whether the page is to make its rows, {rb4pc_stage 0} to 3 the first of them: not when it comes
++// back from a row being changed, where the list is still there. {rb4pc_stage_open words list}: 1 when the row chosen is
++// one of those, which is changed next in a state of its own ({rb4pc_stage_move 1 list}: the next one, -1: the one
++// before, 0: done). At once, as the song goes; only a venue is loaded with a song.
++constexpr u32 kChoices = u32(StageChoice::Count);
++u32 g_choice = 0;
++bool g_new_stage = true;
++
++std::string StageWords(u32 row, bool changing = false) {
++    const std::string words = std::string(NameOf(StageChoice(row))) + ": " + ChosenName(StageChoice(row));
++    return changing ? "< " + words + " >" : words;
++}
++
++SYSV Node* StageNew(Node* result, Array*) {
++    *result = {.integer = std::exchange(g_new_stage, true), .type = kInt};
++    return result;
++}
++
++SYSV Node* Stage(Node* result, Array* command) {
++    const s32 row = command->size > 1 && command->nodes[1].type == kInt ? command->nodes[1].integer : 0;
++    *result = Words(StageWords(u32(std::clamp(row, 0, s32(kChoices) - 1))).c_str());
++    return result;
++}
++
++SYSV Node* StageOpen(Node* result, Array* command) {
++    const std::string words = RowWords(command);
++    *result = {.integer = 0, .type = kInt};
++    for (u32 row = 0; row < kChoices; ++row) {
++        if (words != StageWords(row)) continue;
++        g_choice = row;
++        result->integer = 1;
++        SetRow(command, row, Words(StageWords(row, true).c_str()));
++        break;
++    }
++    return result;
++}
++
++SYSV Node* StageMove(Node* result, Array* command) {
++    const s32 step = command->size > 2 && command->nodes[1].type == kInt ? command->nodes[1].integer : 0;
++    if (step == 0) {
++        g_new_stage = false;
++        SaveVisuals();
++        Log("%s", StageWords(g_choice).c_str());
++    } else {
++        Choose(StageChoice(g_choice), step);
++    }
++    SetRow(command, g_choice, Words(StageWords(g_choice, step != 0).c_str()));
++    *result = {.integer = 0, .type = kInt};
++    return result;
++}
++
++// {rb4pc_performance}: Performance Mode, as its row's words. {rb4pc_performance 1 list 5}: the other way first, and the
++// list's row 5 says so. On, the game plays for everyone; off, for whom it did before.
++SYSV Node* Performance(Node* result, Array* command) {
++    const bool change = command->size > 3 && command->nodes[3].type == kInt;
++    if (change) {
++        g_performance = !g_performance;
++        if (g_performance) g_autoplay_before = g_autoplay;
++        ChooseAutoplay(g_performance ? kEveryone : g_autoplay_before);
++        SetPerformanceMode(g_performance);
++        Log("Performance Mode: %s", g_performance ? "On" : "Off");
++    }
++    const Node words = Words(g_performance ? "Performance Mode: On" : "Performance Mode: Off");
++    if (change) SetRow(command, u64(command->nodes[3].integer), words);
++    *result = words;
++    return result;
++}
++
+ SYSV void RegisterFunctions(const char* name, void* function) {
+     auto* reg = Game<SYSV void(const char*, void*)>(kRegisterFunction);
+     reg(name, function);
+@@ -317,6 +400,11 @@ SYSV void RegisterFunctions(const char* name, void* function) {
+     reg(MakeSymbol("rb4pc_hud_move"), reinterpret_cast<void*>(static_cast<ScriptFunction*>(&HudMove)));
+     reg(MakeSymbol("rb4pc_note_color"), reinterpret_cast<void*>(static_cast<ScriptFunction*>(&NoteColor)));
+     reg(MakeSymbol("rb4pc_highway"), reinterpret_cast<void*>(static_cast<ScriptFunction*>(&Highway)));
++    reg(MakeSymbol("rb4pc_stage_new"), reinterpret_cast<void*>(static_cast<ScriptFunction*>(&StageNew)));
++    reg(MakeSymbol("rb4pc_stage"), reinterpret_cast<void*>(static_cast<ScriptFunction*>(&Stage)));
++    reg(MakeSymbol("rb4pc_stage_open"), reinterpret_cast<void*>(static_cast<ScriptFunction*>(&StageOpen)));
++    reg(MakeSymbol("rb4pc_stage_move"), reinterpret_cast<void*>(static_cast<ScriptFunction*>(&StageMove)));
++    reg(MakeSymbol("rb4pc_performance"), reinterpret_cast<void*>(static_cast<ScriptFunction*>(&Performance)));
+ }
+ 
+ SYSV u64 AddRows(void* list) {
+@@ -341,13 +429,15 @@ SYSV void SetStartSpeed(void* time_manager, float speed) {
+     }
+     g_slowed = speed < 1.0f;
+     ForgetAutoplay();
++    ForgetDrunk();
+     ApplyPlayOptions();
+     Game<SYSV void(void*, float)>(kSetSpeed)(time_manager, speed);
+ }
+ 
+ SYSV bool ScoreCounts(void* game_data, void* player, void* song) {
+-    if (g_slowed || WasAutoplayed()) {
+-        Log("this score does not count: %s", g_slowed ? "slower than normal" : "autoplay");
++    if (g_slowed || WasAutoplayed() || WasDrunk()) {
++        Log("this score does not count: %s",
++            g_slowed ? "slower than normal" : WasAutoplayed() ? "autoplay" : "Drunk Mode");
+         return false;
+     }
+     return Game<SYSV bool(void*, void*, void*)>(kScoreCounts)(game_data, player, song);
+diff --git a/src/rb4native/host/visuals.cpp b/src/rb4native/host/visuals.cpp
+index e4042fcd..49245c25 100644
+--- a/src/rb4native/host/visuals.cpp
++++ b/src/rb4native/host/visuals.cpp
+@@ -46,6 +46,7 @@
+ #include "rb4native/host/options.h"
+ #include "rb4native/host/play_options.h"
+ #include "rb4native/host/redirect.h"
++#include "rb4native/host/stage.h"
+ #include "rb4native/host/sysv.h"
+ #include "rb4native/host/visuals.h"
+ 
+@@ -81,6 +82,7 @@ enum : u8 {
+     kOtherHud = kFirstPiece + u8(HudPiece::Count),
+     kHitEffect,
+     kSoloWidget,  // a player's solo box itself: where its track is, for the full combo marker
++    kPlayScene,   // of a song's screen, the highways' and the HUD's scenes: hidden in Performance Mode
+ };
+ 
+ struct HudObject {
+@@ -108,6 +110,9 @@ constexpr HudObject kHudObjects[] = {
+     {"friend_score_gamerpic03", kOtherHud},
+ };
+ 
++constexpr std::string_view kPlayScenes[] = {"guitar_track_0", "guitar_track_1", "drums_track",
++                                            "vocals_track",   "hud",            "hud_container"};
++
+ std::string_view Text(const char* text) {
+     return text ? std::string_view(text) : std::string_view();
+ }
+@@ -132,6 +137,9 @@ u8 KindOf(u8* node) {
+         for (const HudObject& o : kHudObjects) {
+             if (name == o.name) return o.kind;
+         }
++    } else if (path == "ui/game/game.layout") {
++        const std::string_view name = Text(At<const char*>(object, 0x60));
++        return std::ranges::find(kPlayScenes, name) != std::end(kPlayScenes) ? kPlayScene : kNothing;
+     } else if (path == "ui/game/solo_percentage.entity") {
+         return Component(object, "RBPlayerData") ? kSoloWidget : kNothing;
+     } else if (path.starts_with("track/smasher/")) {
+@@ -203,7 +211,7 @@ void FindBadge(u8* node) {
+ class BadgeLayer final : public ImGui::Layer {
+ public:
+     void Draw() override {
+-        if (!IsOn(PlayOption::FullComboMarker) || !InSong()) return;
++        if (!IsOn(PlayOption::FullComboMarker) || !InSong() || PerformanceMode()) return;
+         std::array<Badge, kMaxPlayers> badges;
+         {
+             std::lock_guard lock(g_mutex);
+@@ -250,10 +258,12 @@ SYSV void Enter(u8* node) {
+ SYSV void Poll(u8* node) {
+     auto* poll = Game<SYSV void(u8*)>(kPoll);
+     const u8 kind = node[kKind];
+-    if (kind == kNothing || kind > kSoloWidget) return poll(node);
++    if (kind == kNothing || kind > kPlayScene) return poll(node);
+     bool shown = true;
+     if (kind == kHitEffect) {
+         shown = IsOn(PlayOption::HitEffects);
++    } else if (kind == kPlayScene) {
++        shown = !PerformanceMode();
+     } else if (kind == kSoloWidget) {
+         if (IsOn(PlayOption::FullComboMarker)) FindBadge(node);
+     } else {
+@@ -374,6 +384,8 @@ void LoadVisuals() {
+         } else if (what == "highway") {
+             std::string name;
+             if (std::getline(file >> std::ws, name)) UseHighway(name);
++        } else {
++            LoadStage(what, file);
+         }
+         if (!file) break;
+     }
+@@ -443,6 +455,7 @@ void SaveVisuals() {
+     }
+     for (u32 i = 0; i < kNoteLanes; ++i) file << "color " << i << ' ' << NoteColorName(i) << '\n';
+     file << "highway " << g_highway << '\n';
++    SaveStage(file);
+ }
+ 
+ void ApplyVisualSwitches() {
+@@ -465,6 +478,7 @@ void PatchVisuals() {
+             return;
+         }
+     }
++    PatchStage();
+     const GameCall calls[] = {{0xA57810, kSoloWords, reinterpret_cast<void*>(&SoloWords)},
+                               {0xA7CA16, kSoloWords, reinterpret_cast<void*>(&SoloWords)}};
+     RedirectCalls("solo callouts", calls);
+diff --git a/src/video_core/host_shaders/CMakeLists.txt b/src/video_core/host_shaders/CMakeLists.txt
+index 52719224..c7e3b0c5 100644
+--- a/src/video_core/host_shaders/CMakeLists.txt
++++ b/src/video_core/host_shaders/CMakeLists.txt
+@@ -46,6 +46,7 @@ add_host_shader(rb4_rt_learn.comp rb4_rt_learn_comp)
+ add_host_shader(rb4_rt_light.comp rb4_rt_light_comp)
+ add_host_shader(rb4_rt_resolve.comp rb4_rt_resolve_comp)
+ add_host_shader(rb4_rt_skin.comp rb4_rt_skin_comp)
++add_host_shader(rb4_stage.comp rb4_stage_comp)
+ 
+ list(REMOVE_DUPLICATES SHADER_FILES)
+ add_custom_target(host_shaders DEPENDS ${SHADER_HEADERS} SOURCES ${SHADER_FILES})
+diff --git a/src/video_core/host_shaders/rb4_stage.comp b/src/video_core/host_shaders/rb4_stage.comp
+new file mode 100644
+index 00000000..5685007e
+--- /dev/null
++++ b/src/video_core/host_shaders/rb4_stage.comp
+@@ -0,0 +1,85 @@
++// SPDX-FileCopyrightText: Copyright 2026 RB4Recomp contributors
++// SPDX-License-Identifier: GPL-2.0-or-later
++
++// The stage's picture, or one of the player's, onto the scene, through a filter (rb4/renderer/stage.h). It fills the
++// scene: what does not fit its shape is cut off.
++#version 460
++#extension GL_EXT_samplerless_texture_functions : require
++
++layout(local_size_x = 8, local_size_y = 8) in;
++
++layout(binding = 0) uniform texture2D picture;
++layout(binding = 1) uniform writeonly image2D scene;
++layout(push_constant) uniform Push {
++    ivec2 size;
++    int filter_number; // Filter
++    int mip;           // -1: no picture, black
++    float seconds;
++};
++
++vec3 Fetch(ivec2 p, ivec2 from) {
++    return texelFetch(picture, clamp(p, ivec2(0), from - 1), mip).rgb;
++}
++// At a place on the scene, in pixels.
++vec3 PictureAt(vec2 at) {
++    const ivec2 from = textureSize(picture, mip);
++    if (from == size) {
++        return Fetch(ivec2(at), from);
++    }
++    const float scale = min(float(from.x) / float(size.x), float(from.y) / float(size.y));
++    const vec2 p = (at - vec2(size) * 0.5) * scale + vec2(from) * 0.5 - 0.5;
++    const ivec2 q = ivec2(floor(p));
++    const vec2 f = p - vec2(q);
++    return mix(mix(Fetch(q, from), Fetch(q + ivec2(1, 0), from), f.x),
++               mix(Fetch(q + ivec2(0, 1), from), Fetch(q + ivec2(1, 1), from), f.x), f.y);
++}
++float Random(vec2 p) {
++    return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453);
++}
++
++void main() {
++    const ivec2 q = ivec2(gl_GlobalInvocationID.xy);
++    if (any(greaterThanEqual(q, size))) {
++        return;
++    }
++    vec3 c = vec3(0.0);
++    if (mip >= 0) {
++        vec2 at = vec2(q) + 0.5;
++        const float line = float(size.y) / 1080.0;
++        if (filter_number == 9) { // Pixels
++            const float block = 10.0 * line;
++            at = (floor(at / block) + 0.5) * block;
++        }
++        c = max(PictureAt(at), vec3(0.0));
++        const float light = dot(c, vec3(0.2126, 0.7152, 0.0722));
++        const vec2 out_from_middle = (vec2(q) + 0.5) / vec2(size) - 0.5;
++        const float edge = 1.0 - smoothstep(0.35, 0.95, length(out_from_middle) * 1.25);
++        // The curve of brightness as the eye has it, for what goes by steps or turns it round.
++        const vec3 seen = pow(min(c, vec3(1.0)), vec3(1.0 / 2.2));
++        switch (filter_number) {
++        case 1: c = vec3(light); break;                                     // Black & White
++        case 2: c = light * vec3(1.22, 0.96, 0.62); break;                  // Sepia
++        case 3: c = vec3(pow(min(light * 1.6, 1.0), 1.7)) * edge; break;    // Noir
++        case 4: c = max(mix(vec3(light), c, 1.7), vec3(0.0)); break;        // Vivid
++        case 5: c *= vec3(1.22, 1.0, 0.72); break;                          // Warm
++        case 6: c *= vec3(0.72, 0.95, 1.28); break;                         // Cold
++        case 7: {                                                           // Old Film
++            const float frame = floor(seconds * 18.0);
++            const float grain = Random(floor(vec2(q) / max(line, 1.0) / 1.5) + frame) - 0.5;
++            const float scratch = step(0.9985, Random(vec2(floor(float(q.x) / max(line, 1.0) / 2.0), frame)));
++            const float flicker = 0.92 + 0.12 * Random(vec2(frame, 3.0));
++            c = light * vec3(1.12, 1.0, 0.78) * flicker * edge * (1.0 + grain * 0.55) + scratch * 0.18;
++            break;
++        }
++        case 8: c *= mod(floor(float(q.y) / max(2.0 * line, 1.0)), 2.0) < 1.0 ? 1.2 : 0.45; break; // Scanlines
++        case 10: c = pow(floor(seen * 5.0 + 0.5) / 5.0, vec3(2.2)); break;  // Posterize
++        case 11: c = pow(1.0 - seen, vec3(2.2)); break;                     // Negative
++        case 12: c = light * vec3(1.9, 0.18, 0.14); break;                  // Red
++        case 13: c = light * vec3(1.7, 1.05, 0.2); break;                   // Gold
++        case 14: c = light * vec3(0.25, 1.35, 0.35); break;                 // Green
++        case 15: c = light * vec3(0.2, 0.75, 2.2); break;                   // Blue
++        case 16: c = light * vec3(1.15, 0.35, 2.0); break;                  // Purple
++        }
++    }
++    imageStore(scene, q, vec4(max(c, vec3(0.0)), 1.0));
++}
+-- 
+2.43.0
+

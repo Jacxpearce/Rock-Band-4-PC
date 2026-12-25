@@ -215,6 +215,7 @@ With every flag off, the client reports a failed join.
 | `ChangeSessionOptions`, and response | GUID, session options; GUID, bool ok |
 | `ClientToServerSetSessionStatus` | c32: 3 when every member is ready and there is more than one, 2 for more than one member, else 0 or 1 (40d2f670) |
 | `OvershellStateUpdate` | c64 slot on that player's screen, then the profile block below |
+| `TrackTextureUpdate` | GUID, text, c64: the skin of the player's track and its color. Sent on readying up and when it changes. The other games read them from the band state (player +0x1f0, +0x1f8; 40d324c0), and show them unless "show other players' track textures" is off (+0x8960 of the session, on at first) |
 | `ContinueToLibrary`, and response | See "Choosing songs" |
 | `DropOutToGreenRoom` | GUID. No response: that game has gone to the green room by itself. The others are told, as after `Unready` |
 

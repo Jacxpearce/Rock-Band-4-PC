@@ -1,0 +1,95 @@
+From cb4643034be0a5ccb0d6127169532410a77250d2 Mon Sep 17 00:00:00 2001
+From: x <x@x>
+Date: Thu, 24 Dec 2026 22:16:00 -0500
+Subject: [PATCH 184/184] rb4native: Venue FPS on the Start menu's first page,
+ with every frame rate of the launcher's
+
+---
+ src/rb4native/host/stage.cpp      |  2 +-
+ src/rb4native/host/stage.h        |  3 ++-
+ src/rb4native/host/start_menu.cpp | 24 +++++++++++++++---------
+ 3 files changed, 18 insertions(+), 11 deletions(-)
+
+diff --git a/src/rb4native/host/stage.cpp b/src/rb4native/host/stage.cpp
+index ae1f5f16..98770bbd 100644
+--- a/src/rb4native/host/stage.cpp
++++ b/src/rb4native/host/stage.cpp
+@@ -83,7 +83,7 @@ constexpr Venue kVenues[] = {
+ };
+ 
+ // 0: as the game does it, half of the frames.
+-constexpr std::array<int, 6> kRates{0, 24, 30, 45, 60, 120};
++constexpr std::array<int, 12> kRates{0, 24, 30, 45, 60, 75, 90, 120, 144, 160, 165, 240};
+ 
+ struct NamedFilter {
+     const char* name;
+diff --git a/src/rb4native/host/stage.h b/src/rb4native/host/stage.h
+index 251209b7..b8934127 100644
+--- a/src/rb4native/host/stage.h
++++ b/src/rb4native/host/stage.h
+@@ -13,7 +13,8 @@
+ 
+ namespace rb4 {
+ 
+-// The rows with a choice from a list, in the order of the launcher's script (character_mods.cpp, kStagePage).
++// The rows with a choice from a list, by their numbers in the launcher's script (character_mods.cpp: VenueFps on
++// kStartMenuPage, the others on kStagePage).
+ enum class StageChoice : u32 { Venue, VenueFps, Filter, MenuTheme, Count };
+ 
+ const char* NameOf(StageChoice choice);
+diff --git a/src/rb4native/host/start_menu.cpp b/src/rb4native/host/start_menu.cpp
+index 0d86ea41..00685285 100644
+--- a/src/rb4native/host/start_menu.cpp
++++ b/src/rb4native/host/start_menu.cpp
+@@ -332,11 +332,17 @@ SYSV Node* MenuLogo(Node* result, Array* command) {
+ }
+ 
+ // ---- The Stage page ----
+-// {rb4pc_stage_new}: whether the page is to make its rows, {rb4pc_stage 0} to 3 the first of them: not when it comes
+-// back from a row being changed, where the list is still there. {rb4pc_stage_open words list}: 1 when the row chosen is
+-// one of those, which is changed next in a state of its own ({rb4pc_stage_move 1 list}: the next one, -1: the one
+-// before, 0: done). At once, as the song goes; only a venue is loaded with a song.
++// {rb4pc_stage_new}: whether the page is to make its rows, {rb4pc_stage 0} to 3 among them: not when it comes back from
++// a row being changed, where the list is still there. {rb4pc_stage_open words list}: 1 when the row chosen is one of
++// those, which is changed next in a state of its own ({rb4pc_stage_move 1 list}: the next one, -1: the one before, 0:
++// done, and the state of its page is given). At once, as the song goes; only a venue is loaded with a song.
+ constexpr u32 kChoices = u32(StageChoice::Count);
++struct ChoicePlace {
++    s32 page;
++    u64 row;
++};
++constexpr ChoicePlace kChoicePlaces[] = {{94, 0}, {84, 2}, {94, 1}, {94, 2}};
++static_assert(std::size(kChoicePlaces) == kChoices);
+ u32 g_choice = 0;
+ bool g_new_stage = true;
+ 
+@@ -363,7 +369,7 @@ SYSV Node* StageOpen(Node* result, Array* command) {
+         if (words != StageWords(row)) continue;
+         g_choice = row;
+         result->integer = 1;
+-        SetRow(command, row, Words(StageWords(row, true).c_str()));
++        SetRow(command, kChoicePlaces[row].row, Words(StageWords(row, true).c_str()));
+         break;
+     }
+     return result;
+@@ -378,13 +384,13 @@ SYSV Node* StageMove(Node* result, Array* command) {
+     } else {
+         Choose(StageChoice(g_choice), step);
+     }
+-    SetRow(command, g_choice, Words(StageWords(g_choice, step != 0).c_str()));
+-    *result = {.integer = 0, .type = kInt};
++    SetRow(command, kChoicePlaces[g_choice].row, Words(StageWords(g_choice, step != 0).c_str()));
++    *result = {.integer = kChoicePlaces[g_choice].page, .type = kInt};
+     return result;
+ }
+ 
+-// {rb4pc_performance}: Performance Mode, as its row's words. {rb4pc_performance 1 list 5}: the other way first, and the
+-// list's row 5 says so. On, the game plays for everyone; off, for whom it did before.
++// {rb4pc_performance}: Performance Mode, as its row's words. {rb4pc_performance 1 list 4}: the other way first, and the
++// list's row 4 says so. On, the game plays for everyone; off, for whom it did before.
+ SYSV Node* Performance(Node* result, Array* command) {
+     const bool change = command->size > 3 && command->nodes[3].type == kInt;
+     if (change) {
+-- 
+2.43.0
+

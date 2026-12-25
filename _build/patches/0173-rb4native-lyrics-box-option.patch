@@ -1,0 +1,36 @@
+From 29b7f697aac874114767682088f0434e018eb8df Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Thu, 24 Dec 2026 13:21:09 -0500
+Subject: [PATCH] rb4native: the lyrics' box option says whether there is one
+
+---
+ src/rb4native/host/lyrics.cpp | 6 ++++--
+ 1 file changed, 4 insertions(+), 2 deletions(-)
+
+diff --git a/src/rb4native/host/lyrics.cpp b/src/rb4native/host/lyrics.cpp
+index 25cb4ea3..e0337771 100644
+--- a/src/rb4native/host/lyrics.cpp
++++ b/src/rb4native/host/lyrics.cpp
+@@ -4,7 +4,7 @@
+ // The launcher's Settings > General > Lyrics (rb4_lyrics): the song's words at the top of the screen while it is
+ // played, the line being sung with its words lit as they come, the next one under it. Drawn over the game like the
+ // quit prompt (quit_prompt.cpp), in the launcher's font or the one the game sings in (rb4_lyrics_game_font), on a
+-// dark box or without one (rb4_lyrics_no_box). Not while someone in the band sings: the game shows the words itself then.
++// dark box or without one (rb4_lyrics_box). Not while someone in the band sings: the game shows the words itself then.
+ //
+ // The words are the game's own notes of PART VOCALS, which it reads with every song, singer or not:
+ //   1aef770  the Game: +0xa0 its song (1aefce0 is the same), +0xb8 its band (+0x10 the players' list)
+@@ -236,7 +236,9 @@ void PatchLyrics() {
+     FlushInstructionCache(GetCurrentProcess(), stub, 16);
+     to = s32(s64(reinterpret_cast<u64>(stub)) - s64(reinterpret_cast<u64>(call) + 5));
+     std::memcpy(call + 1, &to, 4);
+-    g_box = Option("rb4_lyrics_no_box") != "true";
++    // An options file of 1.1.3 or before has the opposite, "no box", until the launcher writes it again.
++    const std::string box = Option("rb4_lyrics_box");
++    g_box = box.empty() ? Option("rb4_lyrics_no_box") != "true" : box != "false";
+     if (Option("rb4_lyrics_game_font") == "true") {
+         // The largest of the font its own lyrics have (track/vocals/lyric.entity).
+         const bool read = ReadGameFont(Rb4::NativeMaterials::ReadGameFile(ExeFolder() / "assets",
+-- 
+2.43.0
+

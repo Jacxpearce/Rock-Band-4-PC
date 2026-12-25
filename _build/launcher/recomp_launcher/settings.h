@@ -300,6 +300,8 @@ struct Options {
   int midi_player = 0;
   std::string midi_device;
   int midi_min_velocity = 10;
+  std::string midi_pad_velocity;  // the pads with a lightest hit of their own: "Ride=45,Hihat=30"
+  int midi_crosstalk = 0;         // percent: a hit softer than this part of another pad's, 30 ms around it, is left out
   std::string midi_notes;
   // What a pad does in the menus instead ("36=Cross,49=Up"; a note without one does nothing there). The usual kits'
   // hi-hat pedal, which plays nothing in a song, is Options (it pauses the song too).

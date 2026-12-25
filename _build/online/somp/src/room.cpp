@@ -317,6 +317,17 @@ bool Room::OnMemberMessage(std::string_view name, RakNet::BitStream& data, Membe
         }
         return true;
     }
+    if (name == "TrackTextureUpdate") {
+        TrackTextureUpdate message;
+        if (!Read(data, message) || message.user != user || message.texture.size() > kMaxTextBytes) {
+            return false;
+        }
+        member.track = message;
+        if (Player* player = PlayerOf(member)) {
+            ApplyMemberTo(*player, member);
+        }
+        return true;
+    }
     if (name == "ReadyUp") {
         ReadyUp message;
         if (!Read(data, message) || message.user != user) {
@@ -528,6 +539,8 @@ void Room::ApplyMemberTo(Player& player, const MemberEntry& member) {
     player.setting1e2 = member.settings.setting1e2;
     player.setting1e3 = member.settings.setting1e3;
     player.profile = member.profile;
+    player.track_texture.value = member.track.texture;
+    player.track_color = member.track.color;
 }
 
 // The songs that every ready player can play: the only ones the band may choose from.

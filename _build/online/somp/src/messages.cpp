@@ -422,6 +422,11 @@ bool Fields(F& f, Is<OvershellStateUpdate> auto& m) {
                p.textsc8);
 }
 
+template <class F>
+bool Fields(F& f, Is<TrackTextureUpdate> auto& m) {
+    return All(f, m.user, m.texture, m.color);
+}
+
 } // namespace
 
 template <class Message>
@@ -472,6 +477,7 @@ SOMP_MESSAGE(DifficultySelectSet)
 SOMP_MESSAGE(DifficultySelectSetResponse)
 SOMP_MESSAGE(DifficultySelectClearSelection)
 SOMP_MESSAGE(OvershellStateUpdate)
+SOMP_MESSAGE(TrackTextureUpdate)
 SOMP_MESSAGE(StartSongLoad)
 SOMP_MESSAGE(PrepareToRestart)
 SOMP_MESSAGE(NextSongResponse)

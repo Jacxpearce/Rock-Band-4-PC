@@ -55,7 +55,7 @@ void PlayerFields(F& f, auto& p) {
          p.setting44, c.numbers0, c.flags10, c.id18, c.numbers20, c.texts40, c.idc0, c.textsc8,
          p.ready_on_results, p.taunting, p.ids160, p.ids170, p.ids198, p.texts1b8, p.numbers1d0, p.flags1dc,
          p.setting1e1, p.setting1e2, p.setting1e3, p.present, p.may_choose, p.flag1e6, p.name,
-         p.account, p.flags1e7, p.text1f0, p.id1f8);
+         p.account, p.flags1e7, p.track_texture, p.track_color);
 }
 
 template <class M, class T>

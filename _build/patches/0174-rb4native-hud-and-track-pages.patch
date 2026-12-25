@@ -1,0 +1,1272 @@
+From bca0aa802aecda932ce128eb2a907e0f9031b195 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Thu, 24 Dec 2026 13:44:37 -0500
+Subject: [PATCH] rb4native: HUD and Track pages in the Start menu: the HUD
+ hidden or moved, hit effects, track shine, full combo marker, solo callouts,
+ note colors, highway pictures
+
+---
+ CMakeLists.txt                      |   4 +
+ src/rb4/native_materials.cpp        |   5 +
+ src/rb4/native_materials.h          |   3 +
+ src/rb4/renderer/backend.cpp        |  11 +
+ src/rb4/renderer/gpu.cpp            | 135 +++++++-
+ src/rb4/renderer/look.cpp           | 118 +++++++
+ src/rb4/renderer/look.h             |  42 +++
+ src/rb4native/host/play_options.cpp |   7 +-
+ src/rb4native/host/play_options.h   |   9 +-
+ src/rb4native/host/runtime.cpp      |   2 +
+ src/rb4native/host/start_menu.cpp   | 154 ++++++++-
+ src/rb4native/host/visuals.cpp      | 480 ++++++++++++++++++++++++++++
+ src/rb4native/host/visuals.h        |  42 +++
+ 13 files changed, 997 insertions(+), 15 deletions(-)
+ create mode 100644 src/rb4/renderer/look.cpp
+ create mode 100644 src/rb4/renderer/look.h
+ create mode 100644 src/rb4native/host/visuals.cpp
+ create mode 100644 src/rb4native/host/visuals.h
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 9782b1e0..dbbf70c7 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -973,6 +973,8 @@ set(SHADPS4_OBJECT_SOURCES
+     src/rb4/renderer/raytrace.cpp
+     src/rb4/renderer/raytrace.h
+     src/rb4/renderer/programs.cpp
++    src/rb4/renderer/look.cpp
++    src/rb4/renderer/look.h
+     src/rb4/trophy_list.cpp
+     src/rb4/controller_remap.cpp
+     src/rb4/controller_remap.h
+@@ -1235,6 +1237,8 @@ set(RB4NATIVE_SOURCES
+     src/rb4native/host/runtime.h
+     src/rb4native/host/sockets.h
+     src/rb4native/host/sysv.h
++    src/rb4native/host/visuals.cpp
++    src/rb4native/host/visuals.h
+ )
+ add_executable(RB4Native src/main.cpp ${RB4NATIVE_SOURCES} $<TARGET_OBJECTS:shadps4_objs>)
+ # The game's executable is RB4.exe (the target keeps its name).
+diff --git a/src/rb4/native_materials.cpp b/src/rb4/native_materials.cpp
+index 3c82617b..7a564b27 100644
+--- a/src/rb4/native_materials.cpp
++++ b/src/rb4/native_materials.cpp
+@@ -139,4 +139,9 @@ std::optional<std::vector<u32>> Compile(u64 pgm_hash, bool clip_distances) {
+     return spv;
+ }
+ 
++std::string MaterialOf(u64 pgm_hash) {
++    const Program* p = Find(pgm_hash);
++    return p ? p->material : std::string{};
++}
++
+ } // namespace Rb4::NativeMaterials
+diff --git a/src/rb4/native_materials.h b/src/rb4/native_materials.h
+index f888e2c5..807772ad 100644
+--- a/src/rb4/native_materials.h
++++ b/src/rb4/native_materials.h
+@@ -23,4 +23,7 @@ void UseGameArchives(const std::filesystem::path& game_folder);
+ // `clip_distances`: a vertex program gives its own.
+ std::optional<std::vector<u32>> Compile(u64 pgm_hash, bool clip_distances);
+ 
++// The material the PS4 program `pgm_hash` is of ("ps4/track/guitar/gem_unlit.sgraph_ps4ps4"), or "".
++std::string MaterialOf(u64 pgm_hash);
++
+ } // namespace Rb4::NativeMaterials
+diff --git a/src/rb4/renderer/backend.cpp b/src/rb4/renderer/backend.cpp
+index e4188791..2aa86ed8 100644
+--- a/src/rb4/renderer/backend.cpp
++++ b/src/rb4/renderer/backend.cpp
+@@ -23,6 +23,7 @@
+ #include "rb4/launcher_mode.h"
+ #include "rb4/renderer/gpu.h"
+ #include "rb4/renderer/install.h"
++#include "rb4/renderer/look.h"
+ #ifdef _WIN32
+ #include <windows.h>
+ #else
+@@ -451,6 +452,16 @@ void PS4_SYSV_ABI SelectConstants(void* object, void*) {
+         copy.frame = g_frames_begun;
+         At<void*>(object, 80) = copy.memory.data;
+         std::memcpy(copy.memory.data, At<void*>(object, 88), size);
++        constexpr u32 kMaterial = 8;
++        if (slot == kMaterial && GetLook().recolor) {
++            for (u64 at = 0; at + 12 <= size; at += 16) {
++                float rgb[3];
++                std::memcpy(rgb, At<const u8*>(object, 88) + at, sizeof(rgb));
++                if (Recolor(rgb)) {
++                    std::memcpy(static_cast<u8*>(copy.memory.data) + at, rgb, sizeof(rgb));
++                }
++            }
++        }
+     }
+     const auto set = [&](Gpu::StageIndex stage) {
+         Gpu::SetConstants(stage, slot, copy.memory.buffer, copy.memory.offset, size);
+diff --git a/src/rb4/renderer/gpu.cpp b/src/rb4/renderer/gpu.cpp
+index 3125d003..c5b3249e 100644
+--- a/src/rb4/renderer/gpu.cpp
++++ b/src/rb4/renderer/gpu.cpp
+@@ -25,6 +25,8 @@
+ #include "common/assert.h"
+ #include "common/logging/log.h"
+ #include "rb4/launcher_mode.h"
++#include "rb4/native_materials.h"
++#include "rb4/renderer/look.h"
+ #include "rb4/renderer/programs.h"
+ #include "rb4/renderer/raytrace.h"
+ 
+@@ -447,6 +449,7 @@ struct Program {
+     u64 hash = 0;
+     StageIndex stage = kVertex;
+     bool clip_distances = false;
++    bool highway = false; // the track skins' material (Highway, below)
+     vk::Pipeline compute;
+     vk::PipelineLayout compute_layout;
+ };
+@@ -530,6 +533,9 @@ Program* ProgramOf(u64 hash, StageIndex stage, bool clip_distances) {
+                  program->hash = hash;
+                  program->stage = stage;
+                  program->clip_distances = clip_distances;
++                 program->highway = stage == kPixel &&
++                                    NativeMaterials::MaterialOf(hash) ==
++                                        "ps4/track/shared/track_skin_swap.sgraph_ps4ps4";
+                  program->reflection = std::move(source->reflection);
+                  program->module = Check(g_device.device.createShaderModule(
+                                              {.codeSize = source->spirv.size() * 4,
+@@ -1680,6 +1686,111 @@ u32 VertexStride(u32 vertex_type) {
+     return LayoutOf(vertex_type).stride;
+ }
+ 
++namespace {
++
++// The CPU's side of constants of this frame.
++const float* ConstantsData(const vk::DescriptorBufferInfo& constants) {
++    for (const auto& block : g_current->memory) {
++        if (block->handle == constants.buffer) {
++            return reinterpret_cast<const float*>(block->mapped + constants.offset);
++        }
++    }
++    return nullptr;
++}
++
++// The player's highway, for one draw of the track skins' material (track_skin_swap.sgraph, its registers): its fake
++// reflection (t3) gone, or a picture in place of the skin's (t7) and of the effects over it (t6), which the
++// material takes as three masks, each in a color of its own and moving.
++class Highway {
++public:
++    explicit Highway(const Program* pixel) {
++        if (!pixel || !pixel->highway) {
++            return;
++        }
++        const auto picture = CurrentHighway();
++        if (!picture && !GetLook().flat_track) {
++            return;
++        }
++        static const ImageRef black =
++            CreateImage({.name = "black", .format = vk::Format::eR8G8B8A8Unorm, .opaque = true}, {});
++        auto& stage = g_stages[kPixel];
++        m_changed = true;
++        m_textures = {stage.textures[kReflection], stage.textures[kEffects], stage.textures[kSkin]};
++        m_constants = stage.constants[kMaterial];
++        if (GetLook().flat_track) {
++            stage.textures[kReflection] = {.image = black};
++        }
++        if (!picture) {
++            return;
++        }
++        stage.textures[kEffects] = {.image = black};
++        stage.textures[kSkin] = {.image = ImageOf(picture, black)};
++        constexpr size_t kRegisters = 26;
++        const float* from = ConstantsData(m_constants);
++        if (!from || m_constants.range < kRegisters * 16) {
++            return;
++        }
++        const Transient copy = Allocate(m_constants.range);
++        std::memcpy(copy.data, from, m_constants.range);
++        const auto set = [&](size_t index, std::array<float, 3> value, size_t count) {
++            std::memcpy(static_cast<u8*>(copy.data) + index * 16, value.data(), count * 4);
++        };
++        set(19, {1, 0, 0}, 3); // each mask in its own color
++        set(21, {0, 1, 0}, 3);
++        set(23, {0, 0, 1}, 3);
++        for (const size_t pan : {7, 9, 11}) {
++            set(pan, {}, 2);
++        }
++        for (const size_t rotation : {8, 10}) {
++            set(rotation, {}, 1);
++        }
++        stage.constants[kMaterial] = {copy.buffer, copy.offset, m_constants.range};
++    }
++    ~Highway() {
++        if (m_changed) {
++            auto& stage = g_stages[kPixel];
++            stage.textures[kReflection] = std::move(m_textures[0]);
++            stage.textures[kEffects] = std::move(m_textures[1]);
++            stage.textures[kSkin] = std::move(m_textures[2]);
++            stage.constants[kMaterial] = m_constants;
++        }
++    }
++    Highway(const Highway&) = delete;
++    Highway& operator=(const Highway&) = delete;
++
++private:
++    static constexpr u32 kReflection = 3, kEffects = 6, kSkin = 7, kMaterial = 8;
++
++    static ImageRef ImageOf(const std::shared_ptr<const HighwayPicture>& picture, const ImageRef& black) {
++        static std::shared_ptr<const HighwayPicture> made;
++        static ImageRef image;
++        if (made != picture) {
++            made = picture;
++            image = black;
++            if (!picture->mips.empty()) {
++                std::vector<Pixels> pixels;
++                for (const auto& mip : picture->mips) {
++                    pixels.push_back({.data = mip.data(), .mip = u32(pixels.size())});
++                }
++                image = CreateImage({.name = "highway picture",
++                                     .format = vk::Format::eR8G8B8A8Srgb,
++                                     .width = picture->width,
++                                     .height = picture->height,
++                                     .mips = u32(pixels.size()),
++                                     .opaque = true},
++                                    pixels);
++            }
++        }
++        return image;
++    }
++
++    bool m_changed = false;
++    std::array<Resource, 3> m_textures;
++    vk::DescriptorBufferInfo m_constants;
++};
++
++} // namespace
++
+ void DrawMesh(const Draw& draw) {
+     auto& t = g_state.targets;
+     Program* const vertex = g_stages[kVertex].program;
+@@ -1692,6 +1803,7 @@ void DrawMesh(const Draw& draw) {
+         return;
+     }
+     const auto commands = Commands();
++    const Highway highway(pixel);
+     if (Rt::On()) {
+         SetRays(kPixel);
+     }
+@@ -1810,6 +1922,19 @@ void DrawMesh(const Draw& draw) {
+     const Transient instances = Allocate(instance_bytes);
+     if (draw.instances) {
+         std::memcpy(instances.data, draw.instances, instance_bytes);
++        if (GetLook().recolor) {
++            // Gems, tails and lanes have their color in the instance's "extra_data" (two of four floats).
++            const auto* from = static_cast<const u8*>(draw.instances);
++            for (size_t at = 0; at < instance_bytes; at += kInstanceStride) {
++                for (const size_t extra : {88, 104}) {
++                    float rgb[3];
++                    std::memcpy(rgb, from + at + extra, sizeof(rgb));
++                    if (Recolor(rgb)) {
++                        std::memcpy(static_cast<u8*>(instances.data) + at + extra, rgb, sizeof(rgb));
++                    }
++                }
++            }
++        }
+     } else {
+         std::array<float, kInstanceStride / 4> identity{};
+         identity[0] = identity[5] = identity[10] = 1.0f;
+@@ -1855,16 +1980,6 @@ namespace {
+ constexpr u64 kLightsProgram = 0x4b5d4f31, kCullProgram = 0x313b608e;
+ u32 g_num_lights[2]; // those that add: point, spot
+ 
+-// The CPU's side of constants of this frame.
+-const float* ConstantsData(const vk::DescriptorBufferInfo& constants) {
+-    for (const auto& block : g_current->memory) {
+-        if (block->handle == constants.buffer) {
+-            return reinterpret_cast<const float*>(block->mapped + constants.offset);
+-        }
+-    }
+-    return nullptr;
+-}
+-
+ void TraceLights() {
+     auto& s = g_stages[kCompute];
+     const auto depth = s.textures[18].image, normals = s.textures[16].image, stencil = s.textures[19].image,
+diff --git a/src/rb4/renderer/look.cpp b/src/rb4/renderer/look.cpp
+new file mode 100644
+index 00000000..2f9724d4
+--- /dev/null
++++ b/src/rb4/renderer/look.cpp
+@@ -0,0 +1,118 @@
++// SPDX-FileCopyrightText: Copyright 2026 RB4Recomp contributors
++// SPDX-License-Identifier: GPL-2.0-or-later
++
++#include "rb4/renderer/look.h"
++
++#include <algorithm>
++#include <cmath>
++#include <fstream>
++#include <iterator>
++#include <mutex>
++
++#include <stb_image.h>
++
++namespace Rb4::Renderer {
++
++namespace {
++
++std::mutex g_highway_mutex;
++std::shared_ptr<const HighwayPicture> g_highway;
++
++void Use(std::shared_ptr<const HighwayPicture> highway) {
++    std::scoped_lock lock{g_highway_mutex};
++    g_highway = std::move(highway);
++}
++
++float Linear(u32 byte) {
++    const float c = float(byte & 0xFF) / 255.0f;
++    return c <= 0.04045f ? c / 12.92f : std::pow((c + 0.055f) / 1.055f, 2.4f);
++}
++
++} // namespace
++
++Look& GetLook() {
++    static Look look;
++    return look;
++}
++
++bool Recolor(float* rgb) {
++    // As the game's gems, tails, smashers and lanes have them (track\*.entity); some have a second one.
++    struct LaneColor {
++        size_t lane;
++        float r, g, b;
++    };
++    static constexpr LaneColor kLaneColors[] = {
++        {0, 0.1301f, 0.3663f, 0.0060f}, {0, 0.2423f, 0.5271f, 0.0015f}, {1, 0.8963f, 0.0168f, 0.0331f},
++        {1, 0.8963f, 0.0044f, 0.0060f}, {2, 0.7913f, 0.6445f, 0.0331f}, {3, 0.0116f, 0.3231f, 0.5457f},
++        {3, 0.0040f, 0.2086f, 0.4233f}, {4, 0.7454f, 0.1878f, 0.0176f}, {4, 0.8148f, 0.1529f, 0.0075f}};
++    constexpr float kNear = 0.0005f;
++    for (const LaneColor& c : kLaneColors) {
++        if (std::abs(rgb[0] - c.r) < kNear && std::abs(rgb[1] - c.g) < kNear && std::abs(rgb[2] - c.b) < kNear) {
++            const u32 color = GetLook().colors[c.lane];
++            if (color == kGameColor) {
++                return false;
++            }
++            rgb[0] = Linear(color >> 16);
++            rgb[1] = Linear(color >> 8);
++            rgb[2] = Linear(color);
++            return true;
++        }
++    }
++    return false;
++}
++
++bool UseHighway(const std::filesystem::path& file) {
++    // Read here: stb opens no path with letters outside the system's code page.
++    std::ifstream stream(file, std::ios::binary);
++    const std::vector<char> bytes{std::istreambuf_iterator<char>(stream), {}};
++    const auto* data = reinterpret_cast<const stbi_uc*>(bytes.data());
++    int w = 0, h = 0, channels = 0;
++    constexpr int kLargest = 4096;
++    if (bytes.empty() || !stbi_info_from_memory(data, int(bytes.size()), &w, &h, &channels) || w < 1 || h < 1 ||
++        w > kLargest || h > kLargest) {
++        return false;
++    }
++    stbi_uc* pixels = stbi_load_from_memory(data, int(bytes.size()), &w, &h, &channels, 4);
++    if (!pixels) {
++        return false;
++    }
++    auto picture = std::make_shared<HighwayPicture>();
++    picture->width = u32(w);
++    picture->height = u32(h);
++    picture->mips.emplace_back(pixels, pixels + size_t(w) * size_t(h) * 4);
++    stbi_image_free(pixels);
++    while (w > 1 || h > 1) {
++        const std::vector<u8>& from = picture->mips.back();
++        const int nw = std::max(w / 2, 1), nh = std::max(h / 2, 1);
++        std::vector<u8> to(size_t(nw) * size_t(nh) * 4);
++        for (int y = 0; y < nh; ++y) {
++            for (int x = 0; x < nw; ++x) {
++                const int x0 = x * 2, y0 = y * 2, x1 = std::min(x0 + 1, w - 1), y1 = std::min(y0 + 1, h - 1);
++                for (int c = 0; c < 4; ++c) {
++                    const auto at = [&](int px, int py) { return u32(from[(size_t(py) * w + px) * 4 + c]); };
++                    to[(size_t(y) * nw + x) * 4 + c] = u8((at(x0, y0) + at(x1, y0) + at(x0, y1) + at(x1, y1) + 2) / 4);
++                }
++            }
++        }
++        picture->mips.push_back(std::move(to));
++        w = nw;
++        h = nh;
++    }
++    Use(std::move(picture));
++    return true;
++}
++
++void UseBlackHighway() {
++    Use(std::make_shared<HighwayPicture>());
++}
++
++void UseShopHighway() {
++    Use(nullptr);
++}
++
++std::shared_ptr<const HighwayPicture> CurrentHighway() {
++    std::scoped_lock lock{g_highway_mutex};
++    return g_highway;
++}
++
++} // namespace Rb4::Renderer
+diff --git a/src/rb4/renderer/look.h b/src/rb4/renderer/look.h
+new file mode 100644
+index 00000000..d699a3d1
+--- /dev/null
++++ b/src/rb4/renderer/look.h
+@@ -0,0 +1,42 @@
++// SPDX-FileCopyrightText: Copyright 2026 RB4Recomp contributors
++// SPDX-License-Identifier: GPL-2.0-or-later
++
++#pragma once
++
++#include <array>
++#include <atomic>
++#include <filesystem>
++#include <memory>
++#include <vector>
++#include "common/types.h"
++
++// What the player changes of how a song looks, while it is played (rb4native/host/visuals.cpp sets it, the
++// renderer reads it with every draw).
++namespace Rb4::Renderer {
++
++constexpr size_t kNumLanes = 5; // green, red, yellow, blue, orange
++constexpr u32 kGameColor = ~0u;
++
++struct Look {
++    std::atomic<bool> flat_track = false; // no reflection on the highway
++    std::atomic<bool> recolor = false;    // any of `colors` is not the game's
++    std::array<std::atomic<u32>, kNumLanes> colors{kGameColor, kGameColor, kGameColor, kGameColor,
++                                                   kGameColor}; // 0xRRGGBB
++};
++Look& GetLook();
++
++// A lane's color in the game's materials and instances (three linear floats) to the player's. False, and
++// nothing changed, when it is none.
++bool Recolor(float* rgb);
++
++// The highway's own picture in place of the track skin's.
++struct HighwayPicture {
++    u32 width = 1, height = 1;
++    std::vector<std::vector<u8>> mips; // RGBA; none: black
++};
++bool UseHighway(const std::filesystem::path& file); // false: not a picture that can be read
++void UseBlackHighway();
++void UseShopHighway();
++std::shared_ptr<const HighwayPicture> CurrentHighway(); // null: the track skin
++
++} // namespace Rb4::Renderer
+diff --git a/src/rb4native/host/play_options.cpp b/src/rb4native/host/play_options.cpp
+index 6079a63f..b93d2790 100644
+--- a/src/rb4native/host/play_options.cpp
++++ b/src/rb4native/host/play_options.cpp
+@@ -26,6 +26,7 @@
+ #include "rb4native/host/play_options.h"
+ #include "rb4native/host/redirect.h"
+ #include "rb4native/host/sysv.h"
++#include "rb4native/host/visuals.h"
+ 
+ namespace rb4 {
+ namespace {
+@@ -44,10 +45,11 @@ constexpr s32 kExpert = 3;
+ constexpr u32 Bit(PlayOption option) {
+     return 1u << u32(option);
+ }
+-// On as the game is: all but the four that are ours.
++// On as the game is: all but these, that are ours.
+ constexpr u32 kAll = Bit(PlayOption::Count) - 1;
+ constexpr u32 kDefaults = kAll & ~(Bit(PlayOption::PracticeOverdrive) | Bit(PlayOption::SameTrackSpeed) |
+-                                   Bit(PlayOption::StartOnExpert) | Bit(PlayOption::PrecisionMode));
++                                   Bit(PlayOption::StartOnExpert) | Bit(PlayOption::PrecisionMode) |
++                                   Bit(PlayOption::FullComboMarker));
+ 
+ template <typename F>
+ F* Game(u64 at) {
+@@ -144,6 +146,7 @@ void Switch(PlayOption option) {
+     Switches() ^= Bit(option);
+     std::ofstream(File()) << u32(PlayOption::Count) << ' ' << Switches() << '\n';
+     ApplyPlayOptions();
++    ApplyVisualSwitches();
+ }
+ 
+ void ApplyPlayOptions() {
+diff --git a/src/rb4native/host/play_options.h b/src/rb4native/host/play_options.h
+index bdb2202f..5aefcca5 100644
+--- a/src/rb4native/host/play_options.h
++++ b/src/rb4native/host/play_options.h
+@@ -7,8 +7,8 @@
+ 
+ namespace rb4 {
+ 
+-// The switches of the Start menu's Gameplay and Sound pages. Their numbers are in the launcher's script
+-// (character_mods.cpp, kGameplayPage and kSoundPage) and in the player's file: new ones go last.
++// The switches of the Start menu's Gameplay, Sound, HUD and Track pages. Their numbers are in the launcher's script
++// (character_mods.cpp, kGameplayPage and the pages after it) and in the player's file: new ones go last.
+ enum class PlayOption : u32 {
+     OverdriveGain,
+     PracticeOverdrive,
+@@ -19,6 +19,11 @@ enum class PlayOption : u32 {
+     OverstrumSound,
+     WhammyBend,
+     MenuCrowd,
++    HitEffects,
++    TrackShine,
++    FullComboMarker,
++    SoloCallouts,
++    ShowHud,
+     Count,
+ };
+ 
+diff --git a/src/rb4native/host/runtime.cpp b/src/rb4native/host/runtime.cpp
+index 8637bf56..ebb51319 100644
+--- a/src/rb4native/host/runtime.cpp
++++ b/src/rb4native/host/runtime.cpp
+@@ -79,6 +79,7 @@ std::vector<LoadedModule>& Modules() {
+ void PatchSongSources();  // song_sources.cpp
+ void PatchStartMenu();    // start_menu.cpp
+ void PatchLyrics();       // lyrics.cpp
++void PatchVisuals();      // visuals.cpp
+ u8* GameNearMemory(size_t size, uintptr_t near_address);  // song_sources.cpp: executable, a rel32 from the game
+ 
+ const LoadedModule* ModuleAt(u64 address) {
+@@ -706,6 +707,7 @@ void PrepareImage(const fs::path& game_folder) {
+     PatchStartMenu();
+     PatchPlayOptions();
+     PatchLyrics();
++    PatchVisuals();
+     g_prepared = true;
+ }
+ 
+diff --git a/src/rb4native/host/start_menu.cpp b/src/rb4native/host/start_menu.cpp
+index 0706cb4d..f3ca46fa 100644
+--- a/src/rb4native/host/start_menu.cpp
++++ b/src/rb4native/host/start_menu.cpp
+@@ -20,10 +20,12 @@
+ 
+ #include <algorithm>
+ #include <cstdio>
++#include <string>
+ 
+ #include "rb4native/host/play_options.h"
+ #include "rb4native/host/redirect.h"
+ #include "rb4native/host/sysv.h"
++#include "rb4native/host/visuals.h"
+ 
+ namespace rb4 {
+ 
+@@ -140,7 +142,8 @@ SYSV Node* Autoplay(Node* result, Array* command) {
+ SYSV Node* Option(Node* result, Array* command) {
+     static constexpr const char* kNames[] = {"Overdrive Gain", "Overdrive in Practice", "Same Track Speed",
+                                              "Start on Expert", "Precision Mode", "Mute on Miss",
+-                                             "Overstrum Sound", "Whammy Bend", "Menu Crowd"};  // the same in the launcher's script
++                                             "Overstrum Sound", "Whammy Bend", "Menu Crowd", "Hit Effects",
++                                             "Track Shine", "Full Combo Marker", "Solo Callouts", "HUD"};  // the same in the launcher's script
+     static_assert(std::size(kNames) == size_t(PlayOption::Count));
+     const s32 number = command->size > 1 && command->nodes[1].type == kInt ? command->nodes[1].integer : -1;
+     *result = {.integer = 0, .type = kInt};
+@@ -158,6 +161,148 @@ SYSV Node* Option(Node* result, Array* command) {
+     return result;
+ }
+ 
++Node Words(const char* text) {
++    Node words{.bits = 0, .type = kSymbol};
++    words.symbol = MakeSymbol(text);
++    return words;
++}
++
++// The command's second argument, a row's words.
++const char* RowWords(Array* command) {
++    Node row{};
++    if (command->size > 2) Game<SYSV Node*(Node*, Array*, u64)>(kEvaluate)(&row, command, 1);
++    return row.type == kSymbol && row.symbol ? row.symbol : "";
++}
++
++// ---- The HUD page's pieces ----
++// {rb4pc_hud_open 0} from the page: a piece's own page is opened next, which asks {rb4pc_hud_new} whether to make its
++// rows, {rb4pc_hud_row 0} to 4: not when it comes back from a row being changed, where the list is still there.
++// {rb4pc_hud_select words list}: a row chosen: 1 when it is one that is changed with the directions, in a state of its
++// own ({rb4pc_hud_move direction list}: 0 left, 1 up, 2 right, 3 down, 4 done). All at once, as the song goes.
++HudPiece g_piece = HudPiece::CrowdMeter;
++bool g_new_piece = true;
++enum HudRow : s32 { kShown, kSideways, kUpwards, kSize, kReset, kHudRows };
++s32 g_hud_row = kShown;
++
++std::string HudRowWords(s32 row, bool changing = false) {
++    const HudPlace place = PlaceOf(g_piece);
++    char text[64] = "Reset";
++    const char *open = changing ? "< " : "", *close = changing ? " >" : "";
++    switch (row) {
++    case kShown: std::snprintf(text, sizeof(text), "%s: %s", NameOf(g_piece), place.shown ? "On" : "Off"); break;
++    case kSideways: std::snprintf(text, sizeof(text), "%sLeft / Right: %d%s", open, place.x, close); break;
++    case kUpwards: std::snprintf(text, sizeof(text), "%sUp / Down: %d%s", open, place.y, close); break;
++    case kSize: std::snprintf(text, sizeof(text), "%sSize: %d%%%s", open, place.percent, close); break;
++    }
++    return text;
++}
++
++SYSV Node* HudOpen(Node* result, Array* command) {
++    const s32 piece = command->size > 1 && command->nodes[1].type == kInt ? command->nodes[1].integer : 0;
++    if (piece >= 0 && piece < s32(HudPiece::Count)) g_piece = HudPiece(piece);
++    g_new_piece = true;
++    *result = {.integer = 0, .type = kInt};
++    return result;
++}
++
++SYSV Node* HudNew(Node* result, Array*) {
++    *result = {.integer = g_new_piece, .type = kInt};
++    g_new_piece = true;
++    return result;
++}
++
++SYSV Node* HudRowOf(Node* result, Array* command) {
++    const s32 row = command->size > 1 && command->nodes[1].type == kInt ? command->nodes[1].integer : 0;
++    *result = Words(HudRowWords(row).c_str());
++    return result;
++}
++
++SYSV Node* HudSelect(Node* result, Array* command) {
++    const std::string words = RowWords(command);
++    *result = {.integer = 0, .type = kInt};
++    for (s32 row = 0; row < kHudRows; ++row) {
++        if (words != HudRowWords(row)) continue;
++        g_hud_row = row;
++        if (row == kShown) {
++            HudPlace place = PlaceOf(g_piece);
++            place.shown = !place.shown;
++            Place(g_piece, place);
++        } else if (row == kReset) {
++            Place(g_piece, {});
++        } else {
++            result->integer = 1;
++        }
++        if (result->integer == 0) SaveVisuals();
++        for (s32 i = 0; i < kReset; ++i) SetRow(command, u64(i), Words(HudRowWords(i, result->integer && i == row).c_str()));
++        break;
++    }
++    return result;
++}
++
++SYSV Node* HudMove(Node* result, Array* command) {
++    enum : s32 { kLeft, kUp, kRight, kDown, kDone };
++    const s32 to = command->size > 2 && command->nodes[1].type == kInt ? command->nodes[1].integer : kDone;
++    *result = {.integer = 0, .type = kInt};
++    if (to == kDone) {
++        g_new_piece = false;
++        SaveVisuals();
++    } else {
++        constexpr s32 kStep = 10, kSizeStep = 5;
++        const s32 more = to == kUp || to == kRight ? 1 : -1;
++        HudPlace place = PlaceOf(g_piece);
++        // Strumming goes up and down: down is to the right in a row that goes sideways.
++        if (g_hud_row == kSideways) place.x += kStep * (to == kRight || to == kDown ? 1 : -1);
++        if (g_hud_row == kUpwards) place.y += kStep * more;
++        if (g_hud_row == kSize) place.percent += kSizeStep * more;
++        Place(g_piece, place);
++    }
++    SetRow(command, u64(g_hud_row), Words(HudRowWords(g_hud_row, to != kDone).c_str()));
++    return result;
++}
++
++// ---- The Track page's note colors and highway ----
++std::string NoteColorWords(u32 lane) {
++    return std::string(NoteLaneName(lane)) + ": " + NoteColorName(lane);
++}
++
++// {rb4pc_note_color 0}: a lane's row (0 to 4). {rb4pc_note_color words list}: the row chosen gets the next color; any
++// other row's words: all of them the game's again.
++SYSV Node* NoteColor(Node* result, Array* command) {
++    if (command->size < 3) {
++        const s32 lane = command->size > 1 && command->nodes[1].type == kInt ? command->nodes[1].integer : 0;
++        *result = Words(NoteColorWords(u32(std::clamp(lane, 0, s32(kNoteLanes) - 1))).c_str());
++        return result;
++    }
++    const std::string words = RowWords(command);
++    u32 chosen = kNoteLanes;
++    for (u32 i = 0; i < kNoteLanes; ++i) {
++        if (words == NoteColorWords(i)) chosen = i;
++    }
++    if (chosen < kNoteLanes) {
++        NextNoteColor(chosen);
++    } else {
++        ResetNoteColors();
++    }
++    SaveVisuals();
++    for (u32 i = 0; i < kNoteLanes; ++i) SetRow(command, i, Words(NoteColorWords(i).c_str()));
++    *result = {.integer = 0, .type = kInt};
++    return result;
++}
++
++// {rb4pc_highway}: the highway, as its row's words. {rb4pc_highway 1 list 5}: the next one first, and the list's row 5
++// says so.
++SYSV Node* Highway(Node* result, Array* command) {
++    const bool change = command->size > 3 && command->nodes[3].type == kInt;
++    if (change) {
++        NextHighway();
++        SaveVisuals();
++    }
++    const Node words = Words(("Highway: " + HighwayName()).c_str());
++    if (change) SetRow(command, u64(command->nodes[3].integer), words);
++    *result = words;
++    return result;
++}
++
+ SYSV void RegisterFunctions(const char* name, void* function) {
+     auto* reg = Game<SYSV void(const char*, void*)>(kRegisterFunction);
+     reg(name, function);
+@@ -165,6 +310,13 @@ SYSV void RegisterFunctions(const char* name, void* function) {
+     reg(MakeSymbol("rb4pc_song_speed"), reinterpret_cast<void*>(static_cast<ScriptFunction*>(&SongSpeed)));
+     reg(MakeSymbol("rb4pc_autoplay"), reinterpret_cast<void*>(static_cast<ScriptFunction*>(&Autoplay)));
+     reg(MakeSymbol("rb4pc_option"), reinterpret_cast<void*>(static_cast<ScriptFunction*>(&Option)));
++    reg(MakeSymbol("rb4pc_hud_open"), reinterpret_cast<void*>(static_cast<ScriptFunction*>(&HudOpen)));
++    reg(MakeSymbol("rb4pc_hud_new"), reinterpret_cast<void*>(static_cast<ScriptFunction*>(&HudNew)));
++    reg(MakeSymbol("rb4pc_hud_row"), reinterpret_cast<void*>(static_cast<ScriptFunction*>(&HudRowOf)));
++    reg(MakeSymbol("rb4pc_hud_select"), reinterpret_cast<void*>(static_cast<ScriptFunction*>(&HudSelect)));
++    reg(MakeSymbol("rb4pc_hud_move"), reinterpret_cast<void*>(static_cast<ScriptFunction*>(&HudMove)));
++    reg(MakeSymbol("rb4pc_note_color"), reinterpret_cast<void*>(static_cast<ScriptFunction*>(&NoteColor)));
++    reg(MakeSymbol("rb4pc_highway"), reinterpret_cast<void*>(static_cast<ScriptFunction*>(&Highway)));
+ }
+ 
+ SYSV u64 AddRows(void* list) {
+diff --git a/src/rb4native/host/visuals.cpp b/src/rb4native/host/visuals.cpp
+new file mode 100644
+index 00000000..e4042fcd
+--- /dev/null
++++ b/src/rb4native/host/visuals.cpp
+@@ -0,0 +1,480 @@
++// SPDX-FileCopyrightText: Copyright 2026 RB4Recomp
++// SPDX-License-Identifier: GPL-2.0-or-later
++
++// What the Start menu's HUD and Track pages change of a song's picture (visuals.h).
++//
++// The HUD and the track are entities of the game's: objects with a name and components, among them a
++// "Transform" and a "DrawNode", read from ui/game/hud.scene, track/smasher/*.entity and others. A draw node's
++// two functions here, from its table at 1937dd0:
++//
++//   +0xf8   (6c6b50) the entity starts: the node is looked up by its file's path and its name
++//   +0x108  (6c7390) every frame, after its transform: whether it and all under it are drawn
++//
++//   a component: +0x08 its object, +0x10 six flags
++//   an object: +0x00 its entity, +0x38 and +0x40 its components (24 bytes: address, class, kind) and their
++//            number, +0x60 its name
++//   an entity: +0x120 its file (+0x08 the path), +0x130 the object of another entity that shows it
++//   a draw node: +0x2c its flags (1: hidden), +0x6b a byte nothing uses, ours
++//   a transform: +0x18 scale, +0x24 rotation, +0x30 position, +0x48 1 when changed, +0x50 in the world (its
++//            position at +0x74); 1b4140 works the last out
++//
++// The HUD's units are 1080ths of the screen's height, from its middle: x right, z up (the scene's camera is
++// 1080 high).
++//
++//   1960aa0  the players' data, 0x4d0 bytes each, by an "RBPlayerData" component's +0x1c: +0x68 plays,
++//            +0x74 score, +0xb5 failed, +0xb7 no note missed
++//   a57810, a7ca16  a solo's end: the asking (a69760) for the words that go with its percentage
++
++#include <algorithm>
++#include <array>
++#include <atomic>
++#include <cctype>
++#include <cfloat>
++#include <cstring>
++#include <fstream>
++#include <mutex>
++#include <string>
++#include <string_view>
++#include <unordered_map>
++#include <vector>
++
++#include <imgui.h>
++#include <windows.h>
++
++#include "imgui/imgui_layer.h"
++#include "rb4/renderer/look.h"
++#include "rb4native/host/options.h"
++#include "rb4native/host/play_options.h"
++#include "rb4native/host/redirect.h"
++#include "rb4native/host/sysv.h"
++#include "rb4native/host/visuals.h"
++
++namespace rb4 {
++
++bool InSong();  // quit_prompt.cpp, these two
++ImFont* LauncherFont();
++
++namespace {
++
++constexpr u64 kDrawNodeTable = 0x1937DD0;
++constexpr u64 kEnter = 0x6C6B50, kPoll = 0x6C7390;
++constexpr u64 kPollTransform = 0x1B4140;
++constexpr u64 kPlayers = 0x1960AA0, kPlayerSize = 0x4D0;
++constexpr u64 kSoloWords = 0xA69760;
++constexpr u64 kMakeSymbol = 0x256FD0;
++constexpr u64 kOnlineSession = 0x1B156A0 + 0x8990;  // as the Start menu's list reads it
++
++template <typename F>
++F* Game(u64 at) {
++    return reinterpret_cast<F*>(GameImageBase() + at);
++}
++template <typename T>
++T& At(u8* object, size_t offset) {
++    return *reinterpret_cast<T*>(object + offset);
++}
++
++// ---- What a draw node is, in its byte +0x6b: 0 none of these, 1 to 5 a HudPiece, then: ----
++constexpr size_t kKind = 0x6B;
++enum : u8 {
++    kNothing = 0,
++    kFirstPiece = 1,
++    kOtherHud = kFirstPiece + u8(HudPiece::Count),
++    kHitEffect,
++    kSoloWidget,  // a player's solo box itself: where its track is, for the full combo marker
++};
++
++struct HudObject {
++    const char* name;
++    u8 kind;
++};
++constexpr u8 Kind(HudPiece piece) {
++    return u8(kFirstPiece + u8(piece));
++}
++constexpr HudObject kHudObjects[] = {
++    {"crowd_meter", Kind(HudPiece::CrowdMeter)},
++    {"score", Kind(HudPiece::Score)},  // with the stars and the band's multiplier under it
++    {"star_rating", Kind(HudPiece::Stars)},
++    {"song_artist_overlay", Kind(HudPiece::SongTitle)},
++    {"solo_percentage_01_guitar_left", Kind(HudPiece::SoloBox)},
++    {"solo_percentage_02_drum", Kind(HudPiece::SoloBox)},
++    {"solo_percentage_03_vocals", Kind(HudPiece::SoloBox)},
++    {"solo_percentage_04_guitar_right", Kind(HudPiece::SoloBox)},
++    {"stage_presence_widget_a", kOtherHud},
++    {"stage_presence_widget_b", kOtherHud},
++    {"unison_phrase_widget", kOtherHud},
++    {"friend_score_gamerpic", kOtherHud},
++    {"friend_score_gamerpic01", kOtherHud},
++    {"friend_score_gamerpic02", kOtherHud},
++    {"friend_score_gamerpic03", kOtherHud},
++};
++
++std::string_view Text(const char* text) {
++    return text ? std::string_view(text) : std::string_view();
++}
++
++// The object's component of a class, or null.
++u8* Component(u8* object, std::string_view name) {
++    u8* entry = At<u8*>(object, 0x38);
++    for (u32 count = At<u32>(object, 0x40); count > 0; --count, entry += 24) {
++        if (Text(At<const char*>(entry, 8)) == name) return At<u8*>(entry, 0);
++    }
++    return nullptr;
++}
++
++u8 KindOf(u8* node) {
++    u8* object = At<u8*>(node, 0x08);
++    u8* entity = object ? At<u8*>(object, 0) : nullptr;
++    u8* file = entity ? At<u8*>(entity, 0x120) : nullptr;
++    if (!file) return kNothing;
++    const std::string_view path = Text(At<const char*>(file, 0x08));
++    if (path == "ui/game/hud.scene") {
++        const std::string_view name = Text(At<const char*>(object, 0x60));
++        for (const HudObject& o : kHudObjects) {
++            if (name == o.name) return o.kind;
++        }
++    } else if (path == "ui/game/solo_percentage.entity") {
++        return Component(object, "RBPlayerData") ? kSoloWidget : kNothing;
++    } else if (path.starts_with("track/smasher/")) {
++        return Component(object, "PSys") ? kHitEffect : kNothing;
++    }
++    return kNothing;
++}
++
++// ---- The HUD's places ----
++std::mutex g_mutex;
++std::array<HudPlace, size_t(HudPiece::Count)> g_places;
++std::atomic<bool> g_any_moved = false;  // since the start: the game's own places need no care before
++
++// A moved piece's transform: the game's own values, and ours in their place.
++struct Moved {
++    std::array<float, 3> position, position_now, scale, scale_now;
++};
++std::unordered_map<const u8*, Moved> g_moved;
++
++void MoveNode(u8* node, const HudPlace& place) {
++    u8* object = At<u8*>(node, 0x08);
++    u8* transform = Component(object, "Transform");
++    if (!transform) return;
++    auto& position = At<std::array<float, 3>>(transform, 0x30);
++    auto& scale = At<std::array<float, 3>>(transform, 0x18);
++    const auto [it, is_new] = g_moved.try_emplace(node);
++    Moved& m = it->second;
++    // Not as we left them: the game moved it, from there it is.
++    if (is_new || position != m.position_now) m.position = position;
++    if (is_new || scale != m.scale_now) m.scale = scale;
++    m.position_now = {m.position[0] + float(place.x), m.position[1], m.position[2] + float(place.y)};
++    m.scale_now = m.scale;
++    for (float& s : m.scale_now) s *= float(place.percent) / 100.0f;
++    if (position == m.position_now && scale == m.scale_now) return;
++    position = m.position_now;
++    scale = m.scale_now;
++    At<u32>(transform, 0x48) |= 1;
++    Game<SYSV void(u8*)>(kPollTransform)(transform);
++}
++
++// ---- The full combo marker ----
++struct Badge {
++    float x = 0.0f, z = 0.0f;  // above the track, in the HUD's units
++    u64 seen_at = 0;           // GetTickCount64
++};
++constexpr size_t kMaxPlayers = 8;
++std::array<Badge, kMaxPlayers> g_badges;
++
++void FindBadge(u8* node) {
++    u8* object = At<u8*>(node, 0x08);
++    const u8* players = *Game<const u8*>(kPlayers);
++    u8* data = Component(object, "RBPlayerData");
++    const s32 player = data ? At<s32>(data, 0x1C) : -1;
++    if (!players || player < 0 || player >= s32(kMaxPlayers)) return;
++    const u8* p = players + size_t(player) * kPlayerSize;
++    s32 score = 0;
++    std::memcpy(&score, p + 0x74, 4);
++    if (!p[0x68] || p[0xB5] || !p[0xB7] || score <= 0) return;
++    // The place its box hangs from, wherever the box was moved.
++    u8* shown_by = At<u8*>(At<u8*>(object, 0), 0x130);
++    u8* transform = shown_by ? Component(shown_by, "Transform") : nullptr;
++    if (!transform) return;
++    std::lock_guard lock(g_mutex);
++    g_badges[size_t(player)] = {.x = At<float>(transform, 0x74) - At<float>(transform, 0x30),
++                                .z = At<float>(transform, 0x7C) - At<float>(transform, 0x38),
++                                .seen_at = GetTickCount64()};
++}
++
++class BadgeLayer final : public ImGui::Layer {
++public:
++    void Draw() override {
++        if (!IsOn(PlayOption::FullComboMarker) || !InSong()) return;
++        std::array<Badge, kMaxPlayers> badges;
++        {
++            std::lock_guard lock(g_mutex);
++            badges = g_badges;
++        }
++        const u64 now = GetTickCount64();
++        const ImGuiViewport* viewport = ImGui::GetMainViewport();
++        const float k = viewport->Size.y / 1080.0f;
++        ImFont* font = LauncherFont();
++        constexpr const char* kWords = "FULL COMBO";
++        const float size = 22.0f * k;
++        const ImVec2 words = font->CalcTextSizeA(size, FLT_MAX, 0.0f, kWords);
++        const ImVec2 half(words.x * 0.5f + 14.0f * k, words.y * 0.5f + 5.0f * k);
++        ImDrawList* draw = ImGui::GetForegroundDrawList();
++        for (const Badge& b : badges) {
++            if (b.seen_at == 0 || now - b.seen_at > 250) continue;
++            constexpr float kAbove = 24.0f;
++            const ImVec2 at(viewport->Pos.x + viewport->Size.x * 0.5f + b.x * k,
++                            viewport->Pos.y + viewport->Size.y * 0.5f - (b.z + kAbove) * k);
++            const ImVec2 from(at.x - half.x, at.y - half.y), to(at.x + half.x, at.y + half.y);
++            draw->AddRectFilled(from, to, IM_COL32(0, 0, 0, 170), half.y);
++            draw->AddRect(from, to, IM_COL32(255, 200, 60, 230), half.y, 0, 2.0f * k);
++            draw->AddText(font, size, ImVec2(at.x - words.x * 0.5f, at.y - words.y * 0.5f),
++                          IM_COL32(255, 214, 92, 255), kWords);
++        }
++    }
++};
++BadgeLayer g_badge_layer;
++
++// ---- The draw nodes ----
++std::atomic<bool> g_found_hud = false;
++
++SYSV void Enter(u8* node) {
++    const u8 kind = KindOf(node);
++    node[kKind] = kind;
++    if (kind == Kind(HudPiece::CrowdMeter) && !g_found_hud.exchange(true)) Log("visuals: the HUD is found");
++    if (kind >= kFirstPiece && kind < kOtherHud) {
++        std::lock_guard lock(g_mutex);
++        g_moved.erase(node);  // another one's, that was at this address
++    }
++    Game<SYSV void(u8*)>(kEnter)(node);
++}
++
++SYSV void Poll(u8* node) {
++    auto* poll = Game<SYSV void(u8*)>(kPoll);
++    const u8 kind = node[kKind];
++    if (kind == kNothing || kind > kSoloWidget) return poll(node);
++    bool shown = true;
++    if (kind == kHitEffect) {
++        shown = IsOn(PlayOption::HitEffects);
++    } else if (kind == kSoloWidget) {
++        if (IsOn(PlayOption::FullComboMarker)) FindBadge(node);
++    } else {
++        shown = IsOn(PlayOption::ShowHud);
++        if (kind != kOtherHud && g_any_moved) {
++            std::lock_guard lock(g_mutex);
++            const HudPlace& place = g_places[size_t(kind - kFirstPiece)];
++            shown = shown && place.shown;
++            MoveNode(node, place);
++        }
++    }
++    u32& flags = At<u32>(node, 0x2C);
++    const u32 own = flags;
++    if (!shown) flags = own | 1;
++    poll(node);
++    flags = own;
++}
++
++// ---- A solo's words ----
++// A symbol the game has no text for is shown as it is.
++SYSV void SoloWords(void* scoring, s32 percent, const char* part, s32* points, const char** words) {
++    Game<SYSV void(void*, s32, const char*, s32*, const char**)>(kSoloWords)(scoring, percent, part, points, words);
++    // Online the game tells the others which words they were.
++    if (!IsOn(PlayOption::SoloCallouts) || *Game<const u8>(kOnlineSession) != 0) return;
++    const char* ours = percent == 69 ? "Nice" : percent == 98 || percent == 99 ? "You Choked lol" : nullptr;
++    if (ours) Game<SYSV void(const char**, const char*)>(kMakeSymbol)(words, ours);
++}
++
++// ---- The notes' colors ----
++struct NoteColor {
++    const char* name;
++    u32 rgb;
++};
++constexpr NoteColor kNoteColors[] = {
++    {"Default", Rb4::Renderer::kGameColor}, {"Red", 0xE81C1C},  {"Orange", 0xF07A10}, {"Yellow", 0xF0D818},
++    {"Lime", 0x9CE81C},                     {"Green", 0x1CA82C}, {"Teal", 0x10A890},   {"Cyan", 0x20D4F0},
++    {"Blue", 0x2464E8},                     {"Purple", 0x8830E0}, {"Pink", 0xF050B0},  {"White", 0xF0F0F0},
++    {"Black", 0x101010},
++};
++std::array<size_t, kNoteLanes> g_note_colors{};
++static_assert(kNoteLanes == Rb4::Renderer::kNumLanes);
++
++void ApplyNoteColors() {
++    auto& look = Rb4::Renderer::GetLook();
++    bool any = false;
++    for (size_t i = 0; i < kNoteLanes; ++i) {
++        look.colors[i] = kNoteColors[g_note_colors[i]].rgb;
++        any |= g_note_colors[i] != 0;
++    }
++    look.recolor = any;
++}
++
++// ---- The highway ----
++constexpr const char* kShopSkin = "Shop Skin";
++constexpr const char* kBlack = "Black";
++std::string g_highway = kShopSkin;  // or a picture's name, without ".png"
++
++std::filesystem::path HighwayFolder() {
++    return ExeFolder() / "highways";
++}
++std::string Utf8(const std::filesystem::path& path) {
++    const std::u8string text = path.u8string();
++    return {text.begin(), text.end()};
++}
++std::filesystem::path HighwayFile(const std::string& name) {
++    return HighwayFolder() / std::filesystem::path(std::u8string(name.begin(), name.end()) + u8".png");
++}
++
++std::vector<std::string> Highways() {
++    std::vector<std::string> pictures;
++    std::error_code error;
++    for (const auto& entry : std::filesystem::directory_iterator(HighwayFolder(), error)) {
++        std::string kind = Utf8(entry.path().extension());
++        std::ranges::transform(kind, kind.begin(), [](unsigned char c) { return char(std::tolower(c)); });
++        if (kind == ".png") pictures.push_back(Utf8(entry.path().stem()));
++    }
++    std::ranges::sort(pictures);
++    pictures.insert(pictures.begin(), {kShopSkin, kBlack});
++    return pictures;
++}
++
++bool UseHighway(const std::string& name) {
++    if (name == kShopSkin) {
++        Rb4::Renderer::UseShopHighway();
++    } else if (name == kBlack) {
++        Rb4::Renderer::UseBlackHighway();
++    } else if (!Rb4::Renderer::UseHighway(HighwayFile(name))) {
++        Log("highway: %s.png could not be read (a PNG picture of at most 4096 x 4096)", name.c_str());
++        return false;
++    }
++    g_highway = name;
++    return true;
++}
++
++// ---- The player's file, beside player 1's save: a line for each thing ----
++std::filesystem::path File() {
++    return HomeFolder() / "1000" / "visuals.txt";
++}
++
++void LoadVisuals() {
++    std::ifstream file(File());
++    std::string what;
++    while (file >> what) {
++        if (what == "piece") {
++            size_t piece = 0;
++            HudPlace place;
++            if (file >> piece >> place.shown >> place.x >> place.y >> place.percent && piece < g_places.size()) {
++                Place(HudPiece(piece), place);
++            }
++        } else if (what == "color") {
++            size_t lane = 0;
++            std::string name;
++            if (file >> lane >> name && lane < kNoteLanes) {
++                for (size_t i = 0; i < std::size(kNoteColors); ++i) {
++                    if (name == kNoteColors[i].name) g_note_colors[lane] = i;
++                }
++            }
++        } else if (what == "highway") {
++            std::string name;
++            if (std::getline(file >> std::ws, name)) UseHighway(name);
++        }
++        if (!file) break;
++    }
++    ApplyNoteColors();
++}
++
++} // namespace
++
++const char* NameOf(HudPiece piece) {
++    static constexpr const char* kNames[] = {"Crowd Meter", "Score", "Stars", "Song Title", "Solo Box"};
++    static_assert(std::size(kNames) == size_t(HudPiece::Count));
++    return kNames[size_t(piece)];
++}
++
++HudPlace PlaceOf(HudPiece piece) {
++    std::lock_guard lock(g_mutex);
++    return g_places[size_t(piece)];
++}
++
++void Place(HudPiece piece, const HudPlace& place) {
++    std::lock_guard lock(g_mutex);
++    g_places[size_t(piece)] = {.shown = place.shown,
++                               .x = std::clamp(place.x, -1900, 1900),
++                               .y = std::clamp(place.y, -1080, 1080),
++                               .percent = std::clamp(place.percent, 25, 250)};
++    const HudPlace& now = g_places[size_t(piece)];
++    if (!now.shown || now.x || now.y || now.percent != 100) g_any_moved = true;
++}
++
++const char* NoteLaneName(u32 lane) {
++    static constexpr const char* kLanes[kNoteLanes] = {"Green", "Red", "Yellow", "Blue", "Orange"};
++    return kLanes[lane];
++}
++
++const char* NoteColorName(u32 lane) {
++    return kNoteColors[g_note_colors[lane]].name;
++}
++
++void NextNoteColor(u32 lane) {
++    g_note_colors[lane] = (g_note_colors[lane] + 1) % std::size(kNoteColors);
++    ApplyNoteColors();
++}
++
++void ResetNoteColors() {
++    g_note_colors = {};
++    ApplyNoteColors();
++}
++
++std::string HighwayName() {
++    return g_highway;
++}
++
++void NextHighway() {
++    const std::vector<std::string> all = Highways();
++    const auto now = std::ranges::find(all, g_highway);
++    const size_t from = now == all.end() ? 0 : size_t(now - all.begin());
++    for (size_t i = 1; i <= all.size(); ++i) {
++        if (UseHighway(all[(from + i) % all.size()])) return;
++    }
++}
++
++void SaveVisuals() {
++    std::ofstream file(File());
++    for (size_t i = 0; i < size_t(HudPiece::Count); ++i) {
++        const HudPlace place = PlaceOf(HudPiece(i));
++        file << "piece " << i << ' ' << place.shown << ' ' << place.x << ' ' << place.y << ' ' << place.percent << '\n';
++    }
++    for (u32 i = 0; i < kNoteLanes; ++i) file << "color " << i << ' ' << NoteColorName(i) << '\n';
++    file << "highway " << g_highway << '\n';
++}
++
++void ApplyVisualSwitches() {
++    Rb4::Renderer::GetLook().flat_track = !IsOn(PlayOption::TrackShine);
++}
++
++void PatchVisuals() {
++    const u64 base = GameImageBase();
++    struct Entry {
++        size_t at;
++        u64 game;
++        void* host;
++    };
++    const Entry entries[] = {{0xF8, kEnter, reinterpret_cast<void*>(&Enter)},
++                             {0x108, kPoll, reinterpret_cast<void*>(&Poll)}};
++    u8* table = Game<u8>(kDrawNodeTable);
++    for (const Entry& e : entries) {
++        if (At<u64>(table, e.at) != base + e.game) {
++            Log("visuals: not where version 2.21 has them; left out");
++            return;
++        }
++    }
++    const GameCall calls[] = {{0xA57810, kSoloWords, reinterpret_cast<void*>(&SoloWords)},
++                              {0xA7CA16, kSoloWords, reinterpret_cast<void*>(&SoloWords)}};
++    RedirectCalls("solo callouts", calls);
++    for (const Entry& e : entries) At<u64>(table, e.at) = reinterpret_cast<u64>(e.host);
++    std::error_code error;
++    std::filesystem::create_directories(HighwayFolder(), error);
++    LoadVisuals();
++    ApplyVisualSwitches();
++    ImGui::Layer::AddLayer(&g_badge_layer);
++    Log("visuals: the highway is %s", g_highway.c_str());
++}
++
++} // namespace rb4
+diff --git a/src/rb4native/host/visuals.h b/src/rb4native/host/visuals.h
+new file mode 100644
+index 00000000..901c0c1b
+--- /dev/null
++++ b/src/rb4native/host/visuals.h
+@@ -0,0 +1,42 @@
++// SPDX-FileCopyrightText: Copyright 2026 RB4Recomp
++// SPDX-License-Identifier: GPL-2.0-or-later
++
++// How a song looks, from the Start menu's HUD and Track pages (start_menu.cpp), changed while it is played.
++
++#pragma once
++
++#include <string>
++
++#include "common/types.h"
++
++namespace rb4 {
++
++// The parts of the HUD, in the order of the launcher's script (character_mods.cpp, kHudPage) and of the
++// player's file.
++enum class HudPiece : u32 { CrowdMeter, Score, Stars, SongTitle, SoloBox, Count };
++
++struct HudPlace {
++    bool shown = true;
++    s32 x = 0, y = 0;   // moved right and up, in 1080ths of the screen's height
++    s32 percent = 100;  // its size
++};
++const char* NameOf(HudPiece piece);
++HudPlace PlaceOf(HudPiece piece);
++void Place(HudPiece piece, const HudPlace& place);  // at once; kept by SaveVisuals
++
++// The notes' colors: a lane's (green, red, yellow, blue, orange) by its name, "Default" the game's.
++constexpr u32 kNoteLanes = 5;
++const char* NoteLaneName(u32 lane);
++const char* NoteColorName(u32 lane);
++void NextNoteColor(u32 lane);
++void ResetNoteColors();
++
++// The highway: the track skin of the Rock Shop, black, or a PNG picture of the folder highways beside RB4.exe.
++std::string HighwayName();
++void NextHighway();
++
++void SaveVisuals();
++void ApplyVisualSwitches();  // of play_options.h: one was changed
++void PatchVisuals();
++
++} // namespace rb4
+-- 
+2.43.0
+

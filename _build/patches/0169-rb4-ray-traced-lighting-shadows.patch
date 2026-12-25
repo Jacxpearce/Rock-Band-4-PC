@@ -1,0 +1,1175 @@
+From b6bc2ec0c63725375b0bdedd5f51ed39697c8dcc Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 23 Dec 2026 23:57:42 -0500
+Subject: [PATCH] rb4 renderer: ray traced lighting, first part: the stage
+ lights' shadows and open space by ray queries (rb4_ray_tracing)
+
+---
+ CMakeLists.txt                                |   2 +
+ src/rb4/launcher_mode.cpp                     |   1 +
+ src/rb4/launcher_mode.h                       |   3 +
+ src/rb4/native_materials.cpp                  |   3 +
+ src/rb4/renderer/backend.cpp                  |   2 +
+ src/rb4/renderer/gpu.cpp                      | 100 ++++
+ src/rb4/renderer/gpu.h                        |  13 +-
+ src/rb4/renderer/raytrace.cpp                 | 464 ++++++++++++++++++
+ src/rb4/renderer/raytrace.h                   |  44 ++
+ src/rb4/renderer/renderer.h                   |   1 +
+ src/video_core/host_shaders/CMakeLists.txt    |   2 +
+ src/video_core/host_shaders/rb4_rt_light.comp | 169 +++++++
+ src/video_core/host_shaders/rb4_rt_skin.comp  |  52 ++
+ .../renderer_vulkan/vk_instance.cpp           |  23 +-
+ src/video_core/renderer_vulkan/vk_instance.h  |   6 +
+ .../renderer_vulkan/vk_presenter.cpp          |   1 +
+ 16 files changed, 884 insertions(+), 2 deletions(-)
+ create mode 100644 src/rb4/renderer/raytrace.cpp
+ create mode 100644 src/rb4/renderer/raytrace.h
+ create mode 100644 src/video_core/host_shaders/rb4_rt_light.comp
+ create mode 100644 src/video_core/host_shaders/rb4_rt_skin.comp
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 657d5cb2..ff91e7ca 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -970,6 +970,8 @@ set(SHADPS4_OBJECT_SOURCES
+     src/rb4/game_image_build.h
+     src/rb4/renderer/backend.cpp
+     src/rb4/renderer/gpu.cpp
++    src/rb4/renderer/raytrace.cpp
++    src/rb4/renderer/raytrace.h
+     src/rb4/renderer/programs.cpp
+     src/rb4/trophy_list.cpp
+     src/rb4/controller_remap.cpp
+diff --git a/src/rb4/launcher_mode.cpp b/src/rb4/launcher_mode.cpp
+index 609927a6..9fc587f6 100644
+--- a/src/rb4/launcher_mode.cpp
++++ b/src/rb4/launcher_mode.cpp
+@@ -553,6 +553,7 @@ void ApplyLauncherOptions() {
+                                                       : 0;
+         g.ambient_occlusion = !is("rb4_ambient_occlusion", "off");
+         g.volumetric_fog = !is("rb4_volumetric_fog", "off");
++        g.ray_tracing = is("rb4_ray_tracing", "on");
+         g.bloom = !is("rb4_bloom", "off");
+         g.depth_of_field = !is("rb4_depth_of_field", "off");
+         using Antialiasing = LauncherGraphics::Antialiasing;
+diff --git a/src/rb4/launcher_mode.h b/src/rb4/launcher_mode.h
+index 6189739e..032f9c1e 100644
+--- a/src/rb4/launcher_mode.h
++++ b/src/rb4/launcher_mode.h
+@@ -82,6 +82,9 @@ struct LauncherGraphics {
+     // rb4_ambient_occlusion, rb4_volumetric_fog, rb4_bloom, rb4_depth_of_field.
+     bool ambient_occlusion = true;
+     bool volumetric_fog = true;
++    // rb4_ray_tracing: the stage lights' shadows and the open space around things by rays
++    // (rb4/renderer/raytrace.h).
++    bool ray_tracing = false;
+     bool bloom = true;
+     bool depth_of_field = true;
+     // rb4_antialiasing: the game's CMAA, at every size; FXAA in its place; or none.
+diff --git a/src/rb4/native_materials.cpp b/src/rb4/native_materials.cpp
+index f372a973..e5f4d70e 100644
+--- a/src/rb4/native_materials.cpp
++++ b/src/rb4/native_materials.cpp
+@@ -18,6 +18,7 @@
+ #include "rb4/launcher_mode.h"
+ #include "rb4/native_materials.h"
+ #include "rb4/native_materials_source.h"
++#include "rb4/renderer/raytrace.h"
+ 
+ namespace Rb4::NativeMaterials {
+ namespace {
+@@ -57,6 +58,8 @@ void Load() {
+             source.defines += "#define FXAA 1\n";
+         } else if (source.engine == "ssaogen.hlsl" && !picture.ambient_occlusion) {
+             source.defines += "#define NO_OCCLUSION 1\n";
++        } else if (source.engine == "tiledlightsapplication.hlsl" && Renderer::Rt::On()) {
++            source.defines += "#define RAY_TRACING 1\n";
+         }
+     }
+     programs.merge(std::move(engine));
+diff --git a/src/rb4/renderer/backend.cpp b/src/rb4/renderer/backend.cpp
+index 90ab0be6..e1f926cf 100644
+--- a/src/rb4/renderer/backend.cpp
++++ b/src/rb4/renderer/backend.cpp
+@@ -561,6 +561,8 @@ void PS4_SYSV_ABI DrawMesh(void* object, void*, const Instances* instances,
+                    .instance_count = u32(instances->count)};
+     if (mesh.indices) {
+         draw.indices = Gpu::HandleOf(mesh.indices);
++        draw.mesh_vertices = &mesh.vertices;
++        draw.mesh_indices = &mesh.indices;
+         draw.wide_indices = mesh.wide_indices;
+         const u64 faces = range->count == ~0ULL ? At<u64>(object, 64) : range->count;
+         draw.first_index = u32(std::min(range->first * 3, mesh.index_count));
+diff --git a/src/rb4/renderer/gpu.cpp b/src/rb4/renderer/gpu.cpp
+index 0dd8cf13..de8c6561 100644
+--- a/src/rb4/renderer/gpu.cpp
++++ b/src/rb4/renderer/gpu.cpp
+@@ -26,6 +26,7 @@
+ #include "common/logging/log.h"
+ #include "rb4/launcher_mode.h"
+ #include "rb4/renderer/programs.h"
++#include "rb4/renderer/raytrace.h"
+ 
+ namespace Rb4::Renderer::Gpu {
+ 
+@@ -287,6 +288,13 @@ void Queue(Upload upload) {
+ BufferRef NewBuffer(size_t size, vk::BufferUsageFlags usage, bool mapped, bool in_vram) {
+     auto buffer = std::make_shared<Buffer>();
+     buffer->size = std::max<size_t>(size, 16);
++    if (g_device.ray_tracing) { // read by address, and what the scene is built from
++        using U = vk::BufferUsageFlagBits;
++        if (usage & (U::eVertexBuffer | U::eIndexBuffer | U::eStorageBuffer)) {
++            usage |= U::eShaderDeviceAddress | U::eStorageBuffer |
++                     U::eAccelerationStructureBuildInputReadOnlyKHR;
++        }
++    }
+     const VkBufferCreateInfo info = vk::BufferCreateInfo{.size = buffer->size, .usage = usage};
+     VmaAllocationCreateInfo allocation{};
+     allocation.usage =
+@@ -402,6 +410,24 @@ BufferRef CreateBuffer(BufferUse use, const void* data, size_t size) {
+     return buffer;
+ }
+ 
++BufferRef CreateMemory(BufferUse use, size_t size) {
++    using U = vk::BufferUsageFlagBits;
++    return NewBuffer(size,
++                     use == BufferUse::Structure
++                         ? U::eAccelerationStructureStorageKHR | U::eShaderDeviceAddress
++                         : vk::BufferUsageFlags{U::eStorageBuffer},
++                     false, true);
++}
++u64 AddressOf(const BufferRef& buffer) {
++    return g_device.device.getBufferAddress({.buffer = buffer->handle});
++}
++void Later(std::function<void()> destroy) {
++    Bury(std::move(destroy));
++}
++const Device& GetDevice() {
++    return g_device;
++}
++
+ void UpdateBuffer(const BufferRef& buffer, const void* data, size_t size) {
+     Upload upload{.buffer = buffer, .size = std::min(size, buffer->size)};
+     if (data) {
+@@ -1772,11 +1798,81 @@ void DrawMesh(const Draw& draw) {
+                                  draw.wide_indices ? vk::IndexType::eUint32
+                                                    : vk::IndexType::eUint16);
+         commands.drawIndexed(draw.index_count, draw.instance_count, draw.first_index, 0, 0);
++        if (Rt::On() && draw.mesh_vertices && draw.instances && WritesDepth() &&
++            (draw.vertex_type & 3) >= 2 && std::ranges::any_of(t.colors, [](const Target& c) {
++                return c.image && c.image->desc.name == "GBuffer Pixel Normals";
++            })) {
++            Rt::Capture({.vertices = *draw.mesh_vertices,
++                         .indices = *draw.mesh_indices,
++                         .vertex_type = draw.vertex_type,
++                         .vertex_count = draw.vertex_count,
++                         .first_index = draw.first_index,
++                         .index_count = draw.index_count,
++                         .wide_indices = draw.wide_indices,
++                         .instances = static_cast<const u8*>(draw.instances),
++                         .instance_count = draw.instance_count,
++                         .bones = g_stages[kVertex].constants[4]});
++        }
+     } else {
+         commands.draw(draw.vertex_count, draw.instance_count, 0, 0);
+     }
+ }
+ 
++namespace {
++
++// Ray traced lighting: the rays of the deferred lights' program (tiledlightsapplication.hlsl), sent before it runs with
++// what it is about to read. Theirs is its texture 20.
++constexpr u64 kLightsProgram = 0x4b5d4f31;
++constexpr u32 kRays = 20;
++void TraceLights() {
++    auto& s = g_stages[kCompute];
++    s.textures[kRays] = {};
++    const auto depth = s.textures[18].image, normals = s.textures[16].image, stencil = s.textures[19].image;
++    const auto view = [](const ImageRef& image, vk::ImageAspectFlagBits aspect) {
++        return image->View(vk::ImageViewType::e2D, aspect, false, 0, 1, image->desc.mips);
++    };
++    const auto buffer = [&](u32 slot) {
++        const auto& b = s.textures[slot].buffer;
++        return vk::DescriptorBufferInfo{.buffer = b ? b->handle : vk::Buffer{}, .range = vk::WholeSize};
++    };
++    Rt::TraceInputs in{.points = buffer(8),
++                       .spots = buffer(9),
++                       .light_ids = buffer(12),
++                       .ranges = buffer(13),
++                       .camera = s.constants[2],
++                       .lights = s.constants[8],
++                       .open_space = LauncherPicture().ambient_occlusion};
++    if (!depth || !normals || !stencil || !in.points.buffer || !in.spots.buffer ||
++        !in.light_ids.buffer || !in.ranges.buffer || !in.camera.buffer || !in.lights.buffer) {
++        return;
++    }
++    in.width = (normals->desc.width + 1) / 2;
++    in.height = (normals->desc.height + 1) / 2;
++    static ImageRef rays;
++    const ImageDesc desc{.name = "Ray Traced Lights",
++                         .format = vk::Format::eR32G32B32A32Uint,
++                         .width = in.width,
++                         .height = in.height,
++                         .writable = true};
++    if (!rays || !SameShape(rays, desc)) {
++        rays = CreateImage(desc, {});
++    }
++    for (const auto& image : {depth, normals, stencil}) {
++        Require(*image, Use::Sampled);
++    }
++    Require(*rays, Use::Storage);
++    in.linear_depth = view(depth, vk::ImageAspectFlagBits::eColor);
++    in.normals = view(normals, vk::ImageAspectFlagBits::eColor);
++    in.stencil = view(stencil, vk::ImageAspectFlagBits::eStencil);
++    in.depth_layout = in.normals_layout = in.stencil_layout = Info(Use::Sampled).layout;
++    in.result = rays->View(vk::ImageViewType::e2D, vk::ImageAspectFlagBits::eColor, true, 0, 1, 1);
++    if (Rt::Trace(Commands(), in)) {
++        s.textures[kRays].image = rays;
++    }
++}
++
++} // namespace
++
+ void Dispatch(u32 x, u32 y, u32 z) {
+     Program* const program = g_stages[kCompute].program;
+     if (!program || x == 0 || y == 0 || z == 0) {
+@@ -1784,6 +1880,9 @@ void Dispatch(u32 x, u32 y, u32 z) {
+     }
+     const auto commands = Commands();
+     EndRendering();
++    if (program->hash == kLightsProgram && Rt::On()) {
++        TraceLights();
++    }
+     RequireResources(kCompute, false);
+     OrderPasses();
+     commands.bindPipeline(vk::PipelineBindPoint::eCompute, program->compute);
+@@ -1848,6 +1947,7 @@ void BeginFrame() {
+ void EndFrame(const ImageRef& picture) {
+     Commands();
+     EndRendering();
++    Rt::Pose(g_current->commands); // the bones are this frame's
+     Frame& frame = *g_current;
+     if (picture) {
+         Require(*picture, Use::Sampled);
+diff --git a/src/rb4/renderer/gpu.h b/src/rb4/renderer/gpu.h
+index f9591121..ea56b5d5 100644
+--- a/src/rb4/renderer/gpu.h
++++ b/src/rb4/renderer/gpu.h
+@@ -4,6 +4,7 @@
+ #pragma once
+ 
+ #include <array>
++#include <functional>
+ #include <memory>
+ #include <string>
+ #include <vector>
+@@ -47,12 +48,19 @@ bool IsDepth(vk::Format format);
+ // The bytes of a mip of an image of this format.
+ size_t MipBytes(vk::Format format, u32 width, u32 height, u32 depth, u32 mip);
+ 
+-enum class BufferUse { Vertex, Index, Storage };
++enum class BufferUse { Vertex, Index, Storage, Structure };
+ vk::Buffer HandleOf(const BufferRef& buffer);
+ BufferRef CreateBuffer(BufferUse use, const void* data, size_t size);
+ // Replaces a storage buffer's contents, for the commands of this frame and later ones.
+ void UpdateBuffer(const BufferRef& buffer, const void* data, size_t size);
+ 
++// For ray tracing: memory only the GPU writes, a buffer's address, and something to destroy once the
++// GPU is done with this frame.
++BufferRef CreateMemory(BufferUse use, size_t size);
++u64 AddressOf(const BufferRef& buffer);
++void Later(std::function<void()> destroy);
++const Device& GetDevice();
++
+ // Memory that lasts until this frame's commands are done.
+ struct Transient {
+     void* data = nullptr;
+@@ -127,6 +135,9 @@ struct Draw {
+     u32 first_index = 0, index_count = 0;
+     const void* instances = nullptr; // 120 bytes each
+     u32 instance_count = 1;
++    // A mesh's own buffers (vertices and indices above): kept for the ray traced scene.
++    const BufferRef* mesh_vertices = nullptr;
++    const BufferRef* mesh_indices = nullptr;
+ };
+ void DrawMesh(const Draw& draw);
+ void Dispatch(u32 x, u32 y, u32 z);
+diff --git a/src/rb4/renderer/raytrace.cpp b/src/rb4/renderer/raytrace.cpp
+new file mode 100644
+index 00000000..a3c56eb1
+--- /dev/null
++++ b/src/rb4/renderer/raytrace.cpp
+@@ -0,0 +1,464 @@
++// SPDX-FileCopyrightText: Copyright 2026 RB4Recomp contributors
++// SPDX-License-Identifier: GPL-2.0-or-later
++
++#include <algorithm>
++#include <cstring>
++#include <map>
++#include <tuple>
++
++#include "common/assert.h"
++#include "common/logging/log.h"
++#include "rb4/launcher_mode.h"
++#include "rb4/renderer/raytrace.h"
++#include "video_core/host_shaders/rb4_rt_light_comp.h"
++#include "video_core/host_shaders/rb4_rt_skin_comp.h"
++
++namespace Rb4::Renderer::Rt {
++
++namespace {
++
++using Stage2 = vk::PipelineStageFlagBits2;
++using Access2 = vk::AccessFlagBits2;
++
++constexpr u32 kInstanceStride = 120;
++constexpr u32 kMaxInstances = 4096;
++constexpr u32 kMaxNewMeshes = 96; // built a frame: a venue's come over a few
++constexpr u64 kScratchAlignment = 256; // no GPU asks for more
++
++template <typename T>
++T Check(vk::ResultValue<T> result, const char* what) {
++    ASSERT_MSG(result.result == vk::Result::eSuccess, "rb4 ray tracing: {}: {}", what,
++               vk::to_string(result.result));
++    return std::move(result.value);
++}
++
++vk::Device Device() {
++    return Gpu::GetDevice().device;
++}
++
++struct Structure {
++    vk::AccelerationStructureKHR handle;
++    Gpu::BufferRef memory;
++    u64 address = 0;
++    ~Structure() {
++        if (handle) {
++            Gpu::Later([handle = handle, memory = memory] {
++                Device().destroyAccelerationStructureKHR(handle);
++            });
++        }
++    }
++};
++using StructureRef = std::shared_ptr<Structure>;
++
++StructureRef NewStructure(vk::AccelerationStructureTypeKHR type, u64 size) {
++    auto s = std::make_shared<Structure>();
++    s->memory = Gpu::CreateMemory(Gpu::BufferUse::Structure, size);
++    s->handle = Check(Device().createAccelerationStructureKHR(
++                          {.buffer = Gpu::HandleOf(s->memory), .size = size, .type = type}),
++                      "createAccelerationStructure");
++    s->address = Device().getAccelerationStructureAddressKHR({.accelerationStructure = s->handle});
++    return s;
++}
++
++// What a structure is built from, kept until its build is recorded.
++struct Build {
++    StructureRef structure;
++    vk::AccelerationStructureGeometryKHR geometry;
++    vk::BuildAccelerationStructureFlagsKHR flags;
++    vk::AccelerationStructureTypeKHR type;
++    u32 count = 0;
++    u64 scratch = 0;
++};
++
++vk::AccelerationStructureBuildGeometryInfoKHR InfoOf(const Build& b) {
++    return {.type = b.type,
++            .flags = b.flags,
++            .mode = vk::BuildAccelerationStructureModeKHR::eBuild,
++            .geometryCount = 1,
++            .pGeometries = &b.geometry};
++}
++vk::AccelerationStructureBuildSizesInfoKHR SizesOf(const Build& b) {
++    const auto info = InfoOf(b);
++    vk::AccelerationStructureBuildSizesInfoKHR sizes;
++    Device().getAccelerationStructureBuildSizesKHR(
++        vk::AccelerationStructureBuildTypeKHR::eDevice, &info, &b.count, &sizes);
++    return sizes;
++}
++
++// The builds of a list, all at once.
++void Record(vk::CommandBuffer commands, std::vector<Build>& builds) {
++    if (builds.empty()) {
++        return;
++    }
++    u64 needed = 0;
++    for (const auto& b : builds) {
++        needed += (b.scratch + kScratchAlignment - 1) & ~(kScratchAlignment - 1);
++    }
++    static Gpu::BufferRef scratch;
++    static u64 scratch_size = 0;
++    if (scratch_size < needed + kScratchAlignment) {
++        scratch_size = (needed + kScratchAlignment) * 3 / 2;
++        scratch = Gpu::CreateMemory(Gpu::BufferUse::Storage, scratch_size);
++    }
++    u64 at = (Gpu::AddressOf(scratch) + kScratchAlignment - 1) & ~(kScratchAlignment - 1);
++    std::vector<vk::AccelerationStructureBuildGeometryInfoKHR> infos;
++    std::vector<vk::AccelerationStructureBuildRangeInfoKHR> ranges(builds.size());
++    std::vector<const vk::AccelerationStructureBuildRangeInfoKHR*> pointers;
++    for (size_t i = 0; i < builds.size(); ++i) {
++        auto info = InfoOf(builds[i]);
++        info.dstAccelerationStructure = builds[i].structure->handle;
++        info.scratchData.deviceAddress = at;
++        at += (builds[i].scratch + kScratchAlignment - 1) & ~(kScratchAlignment - 1);
++        infos.push_back(info);
++        ranges[i].primitiveCount = builds[i].count;
++        pointers.push_back(&ranges[i]);
++    }
++    commands.buildAccelerationStructuresKHR(infos, pointers);
++}
++
++void Barrier(vk::CommandBuffer commands, vk::PipelineStageFlags2 from, vk::AccessFlags2 wrote,
++             vk::PipelineStageFlags2 to, vk::AccessFlags2 reads) {
++    const vk::MemoryBarrier2 barrier{.srcStageMask = from,
++                                     .srcAccessMask = wrote,
++                                     .dstStageMask = to,
++                                     .dstAccessMask = reads};
++    commands.pipelineBarrier2({.memoryBarrierCount = 1, .pMemoryBarriers = &barrier});
++}
++
++// --- The scene ---
++
++struct Skin { // a skinned draw's vertices as posed, and their structure, made anew each scene
++    Gpu::BufferRef positions;
++    u32 capacity = 0;
++    StructureRef structure;
++    u64 structure_size = 0;
++};
++struct Captured {
++    SceneDraw draw;
++    std::vector<std::array<float, 12>> transforms;
++    s32 skin = -1; // which of g_skins
++    bool posed = false;
++};
++std::vector<Captured> g_scene;
++bool g_traced = false; // the next draw begins another scene
++std::vector<Skin> g_skins;
++u32 g_num_skins = 0;
++
++// The structures of the meshes that do not move, by their buffers and the part of them drawn.
++struct Mesh {
++    std::weak_ptr<Gpu::Buffer> vertices, indices;
++    StructureRef structure;
++};
++std::map<std::tuple<const void*, const void*, u32, u32>, Mesh> g_meshes;
++
++bool Skinned(u32 vertex_type) {
++    return vertex_type == 3 || vertex_type == 7;
++}
++
++Build MeshBuild(const SceneDraw& d, u64 positions, u32 stride, bool moves) {
++    Build b{};
++    b.type = vk::AccelerationStructureTypeKHR::eBottomLevel;
++    b.flags = moves ? vk::BuildAccelerationStructureFlagBitsKHR::ePreferFastBuild
++                    : vk::BuildAccelerationStructureFlagBitsKHR::ePreferFastTrace;
++    vk::AccelerationStructureGeometryTrianglesDataKHR triangles{
++        .vertexFormat = vk::Format::eR32G32B32Sfloat,
++        .vertexStride = stride,
++        .maxVertex = d.vertex_count - 1,
++        .indexType = d.wide_indices ? vk::IndexType::eUint32 : vk::IndexType::eUint16};
++    triangles.vertexData.deviceAddress = positions;
++    triangles.indexData.deviceAddress =
++        Gpu::AddressOf(d.indices) + u64(d.first_index) * (d.wide_indices ? 4 : 2);
++    b.geometry.geometryType = vk::GeometryTypeKHR::eTriangles;
++    b.geometry.geometry.triangles = triangles;
++    b.geometry.flags = vk::GeometryFlagBitsKHR::eOpaque;
++    b.count = d.index_count / 3;
++    return b;
++}
++
++// --- The programs ---
++
++struct Programs {
++    vk::Pipeline skin, light;
++    vk::PipelineLayout skin_layout, light_layout;
++};
++struct SkinPush {
++    u64 vertices, bones, positions;
++    u32 count, stride, compressed, num_bones;
++};
++
++template <size_t N>
++vk::Pipeline MakeProgram(const u32 (&code)[N], vk::PipelineLayout layout) {
++    const auto module = Check(Device().createShaderModule({.codeSize = N * 4, .pCode = code}),
++                              "createShaderModule");
++    const auto pipeline =
++        Check(Device().createComputePipeline(
++                  {}, {.stage{.stage = vk::ShaderStageFlagBits::eCompute, .module = module, .pName = "main"},
++                       .layout = layout}),
++              "createComputePipeline");
++    Device().destroyShaderModule(module);
++    return pipeline;
++}
++
++const Programs& ThePrograms() {
++    static const Programs programs = [] {
++        Programs p;
++        constexpr auto compute = vk::ShaderStageFlagBits::eCompute;
++        const vk::PushConstantRange skin_push{.stageFlags = compute, .size = sizeof(SkinPush)};
++        p.skin_layout = Check(Device().createPipelineLayout(
++                                  {.pushConstantRangeCount = 1, .pPushConstantRanges = &skin_push}),
++                              "createPipelineLayout");
++        using T = vk::DescriptorType;
++        constexpr T types[] = {T::eAccelerationStructureKHR, T::eSampledImage,  T::eSampledImage,
++                               T::eSampledImage,             T::eStorageBuffer, T::eStorageBuffer,
++                               T::eStorageBuffer,            T::eStorageBuffer, T::eUniformBuffer,
++                               T::eUniformBuffer,            T::eStorageImage};
++        std::vector<vk::DescriptorSetLayoutBinding> bindings;
++        for (u32 i = 0; i < std::size(types); ++i) {
++            bindings.push_back({.binding = i,
++                                .descriptorType = types[i],
++                                .descriptorCount = 1,
++                                .stageFlags = compute});
++        }
++        const auto set = Check(
++            Device().createDescriptorSetLayout(
++                {.flags = vk::DescriptorSetLayoutCreateFlagBits::ePushDescriptorKHR,
++                 .bindingCount = u32(bindings.size()),
++                 .pBindings = bindings.data()}),
++            "createDescriptorSetLayout");
++        const vk::PushConstantRange light_push{.stageFlags = compute, .size = sizeof(float)};
++        p.light_layout = Check(Device().createPipelineLayout({.setLayoutCount = 1,
++                                                              .pSetLayouts = &set,
++                                                              .pushConstantRangeCount = 1,
++                                                              .pPushConstantRanges = &light_push}),
++                               "createPipelineLayout");
++        p.skin = MakeProgram(RB4_RT_SKIN_COMP, p.skin_layout);
++        p.light = MakeProgram(RB4_RT_LIGHT_COMP, p.light_layout);
++        return p;
++    }();
++    return programs;
++}
++
++} // namespace
++
++bool On() {
++    if (!Gpu::GetDevice().device) {
++        return false;
++    }
++    static const bool on = [] {
++        const bool wanted = LauncherPicture().ray_tracing;
++        const bool can = Gpu::GetDevice().ray_tracing;
++        if (wanted) {
++            LOG_INFO(Render_Vulkan, "rb4 ray tracing: {}",
++                     can ? "on" : "this graphics card or its driver has none; left off");
++        }
++        return wanted && can;
++    }();
++    return on;
++}
++
++void Capture(const SceneDraw& draw) {
++    if (g_traced) {
++        g_scene.clear();
++        g_num_skins = 0;
++        g_traced = false;
++    }
++    if (!draw.vertices || !draw.indices || draw.index_count < 3 || draw.vertex_count == 0 ||
++        g_scene.size() >= kMaxInstances) {
++        return;
++    }
++    Captured c{.draw = draw};
++    c.transforms.resize(draw.instance_count);
++    for (u32 i = 0; i < draw.instance_count; ++i) {
++        std::memcpy(c.transforms[i].data(), draw.instances + size_t(i) * kInstanceStride, 48);
++    }
++    c.draw.instances = nullptr;
++    if (Skinned(draw.vertex_type)) {
++        if (!draw.bones.buffer || draw.bones.range < 48) {
++            return;
++        }
++        c.skin = s32(g_num_skins++);
++    }
++    g_scene.push_back(std::move(c));
++}
++
++void Pose(vk::CommandBuffer commands) {
++    bool bound = false;
++    for (auto& c : g_scene) {
++        if (c.skin < 0 || c.posed) {
++            continue;
++        }
++        c.posed = true;
++        if (g_skins.size() <= size_t(c.skin)) {
++            g_skins.resize(size_t(c.skin) + 1);
++        }
++        Skin& skin = g_skins[size_t(c.skin)];
++        if (skin.capacity < c.draw.vertex_count) {
++            skin.capacity = c.draw.vertex_count * 5 / 4;
++            skin.positions = Gpu::CreateMemory(Gpu::BufferUse::Storage, u64(skin.capacity) * 12);
++        }
++        const auto& programs = ThePrograms();
++        if (!bound) {
++            bound = true;
++            Barrier(commands, Stage2::eAllCommands, Access2::eMemoryWrite, Stage2::eComputeShader,
++                    Access2::eShaderRead | Access2::eShaderWrite);
++            commands.bindPipeline(vk::PipelineBindPoint::eCompute, programs.skin);
++        }
++        const SkinPush push{
++            .vertices = Gpu::AddressOf(c.draw.vertices),
++            .bones = Device().getBufferAddress({.buffer = c.draw.bones.buffer}) + c.draw.bones.offset,
++            .positions = Gpu::AddressOf(skin.positions),
++            .count = c.draw.vertex_count,
++            .stride = Gpu::VertexStride(c.draw.vertex_type) / 4,
++            .compressed = c.draw.vertex_type == 7,
++            .num_bones = u32(std::min<u64>(c.draw.bones.range / 48, 256))};
++        commands.pushConstants(programs.skin_layout, vk::ShaderStageFlagBits::eCompute, 0,
++                               sizeof(push), &push);
++        commands.dispatch((c.draw.vertex_count + 63) / 64, 1, 1);
++    }
++}
++
++bool Trace(vk::CommandBuffer commands, const TraceInputs& inputs) {
++    g_traced = true;
++    if (g_scene.empty()) {
++        return false;
++    }
++    Pose(commands);
++    // What is gone takes its structure with it.
++    std::erase_if(g_meshes, [](const auto& entry) {
++        return entry.second.vertices.expired() || entry.second.indices.expired();
++    });
++
++    std::vector<Build> builds;
++    std::vector<vk::AccelerationStructureInstanceKHR> instances;
++    size_t new_meshes = 0;
++    for (const auto& c : g_scene) {
++        const auto& d = c.draw;
++        StructureRef structure;
++        if (c.skin >= 0) {
++            Skin& skin = g_skins[size_t(c.skin)];
++            Build b = MeshBuild(d, Gpu::AddressOf(skin.positions), 12, true);
++            const auto sizes = SizesOf(b);
++            if (!skin.structure || skin.structure_size < sizes.accelerationStructureSize) {
++                skin.structure_size = sizes.accelerationStructureSize * 5 / 4;
++                skin.structure =
++                    NewStructure(vk::AccelerationStructureTypeKHR::eBottomLevel, skin.structure_size);
++            }
++            b.structure = structure = skin.structure;
++            b.scratch = sizes.buildScratchSize;
++            builds.push_back(std::move(b));
++        } else {
++            auto& mesh = g_meshes[{d.vertices.get(), d.indices.get(), d.first_index, d.index_count}];
++            if (!mesh.structure) {
++                if (new_meshes++ >= kMaxNewMeshes) {
++                    continue;
++                }
++                mesh.vertices = d.vertices;
++                mesh.indices = d.indices;
++                Build b = MeshBuild(d, Gpu::AddressOf(d.vertices), Gpu::VertexStride(d.vertex_type), false);
++                const auto sizes = SizesOf(b);
++                b.structure = mesh.structure = NewStructure(
++                    vk::AccelerationStructureTypeKHR::eBottomLevel, sizes.accelerationStructureSize);
++                b.scratch = sizes.buildScratchSize;
++                builds.push_back(std::move(b));
++            }
++            structure = mesh.structure;
++        }
++        for (const auto& t : c.transforms) {
++            if (instances.size() == kMaxInstances) {
++                break;
++            }
++            vk::AccelerationStructureInstanceKHR instance{};
++            std::memcpy(&instance.transform, t.data(), 48);
++            instance.mask = 0xFF;
++            instance.flags = VkGeometryInstanceFlagsKHR(
++                VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR);
++            instance.accelerationStructureReference = structure->address;
++            instances.push_back(instance);
++        }
++    }
++    // A mesh left for the next scenes has no buffers written down: not one that is gone.
++    std::erase_if(g_meshes, [](const auto& entry) { return !entry.second.structure; });
++
++    constexpr auto kBuild = Stage2::eAccelerationStructureBuildKHR;
++    constexpr auto kReads = Access2::eAccelerationStructureReadKHR | Access2::eShaderRead;
++    constexpr auto kWrites = Access2::eAccelerationStructureWriteKHR;
++    Barrier(commands, Stage2::eAllCommands, Access2::eMemoryWrite, kBuild, kReads | kWrites);
++    Record(commands, builds);
++    Barrier(commands, kBuild, kWrites, kBuild, kReads | kWrites);
++
++    const size_t bytes = std::max<size_t>(instances.size(), 1) * sizeof(instances[0]);
++    const auto memory = Gpu::Allocate(bytes);
++    std::memcpy(memory.data, instances.data(), instances.size() * sizeof(instances[0]));
++    static StructureRef top;
++    static u64 top_size = 0;
++    std::vector<Build> top_build(1);
++    {
++        Build& b = top_build[0];
++        b.type = vk::AccelerationStructureTypeKHR::eTopLevel;
++        b.flags = vk::BuildAccelerationStructureFlagBitsKHR::ePreferFastTrace;
++        vk::AccelerationStructureGeometryInstancesDataKHR data{};
++        data.data.deviceAddress = Device().getBufferAddress({.buffer = memory.buffer}) + memory.offset;
++        b.geometry.geometryType = vk::GeometryTypeKHR::eInstances;
++        b.geometry.geometry.instances = data;
++        b.count = u32(instances.size());
++        const auto sizes = SizesOf(b);
++        if (!top || top_size < sizes.accelerationStructureSize) {
++            top_size = sizes.accelerationStructureSize * 3 / 2;
++            top = NewStructure(vk::AccelerationStructureTypeKHR::eTopLevel, top_size);
++        }
++        b.structure = top;
++        b.scratch = sizes.buildScratchSize;
++    }
++    // Its scratch memory is the others'.
++    Record(commands, top_build);
++    Barrier(commands, kBuild, kWrites, Stage2::eComputeShader, kReads);
++
++    const auto& programs = ThePrograms();
++    commands.bindPipeline(vk::PipelineBindPoint::eCompute, programs.light);
++    const vk::WriteDescriptorSetAccelerationStructureKHR scene{
++        .accelerationStructureCount = 1, .pAccelerationStructures = &top->handle};
++    const std::array images{
++        vk::DescriptorImageInfo{.imageView = inputs.linear_depth, .imageLayout = inputs.depth_layout},
++        vk::DescriptorImageInfo{.imageView = inputs.normals, .imageLayout = inputs.normals_layout},
++        vk::DescriptorImageInfo{.imageView = inputs.stencil, .imageLayout = inputs.stencil_layout},
++        vk::DescriptorImageInfo{.imageView = inputs.result, .imageLayout = vk::ImageLayout::eGeneral}};
++    const std::array buffers{inputs.points, inputs.spots,  inputs.light_ids,
++                             inputs.ranges, inputs.camera, inputs.lights};
++    using T = vk::DescriptorType;
++    std::vector<vk::WriteDescriptorSet> writes;
++    writes.push_back({.pNext = &scene,
++                      .dstBinding = 0,
++                      .descriptorCount = 1,
++                      .descriptorType = T::eAccelerationStructureKHR});
++    for (u32 i = 0; i < 3; ++i) {
++        writes.push_back({.dstBinding = 1 + i,
++                          .descriptorCount = 1,
++                          .descriptorType = T::eSampledImage,
++                          .pImageInfo = &images[i]});
++    }
++    for (u32 i = 0; i < 6; ++i) {
++        writes.push_back({.dstBinding = 4 + i,
++                          .descriptorCount = 1,
++                          .descriptorType = i < 4 ? T::eStorageBuffer : T::eUniformBuffer,
++                          .pBufferInfo = &buffers[i]});
++    }
++    writes.push_back({.dstBinding = 10,
++                      .descriptorCount = 1,
++                      .descriptorType = T::eStorageImage,
++                      .pImageInfo = &images[3]});
++    commands.pushDescriptorSetKHR(vk::PipelineBindPoint::eCompute, programs.light_layout, 0, writes);
++    const float reach = inputs.open_space ? 1.0f : 0.0f;
++    commands.pushConstants(programs.light_layout, vk::ShaderStageFlagBits::eCompute, 0, sizeof(reach),
++                           &reach);
++    commands.dispatch((inputs.width + 7) / 8, (inputs.height + 7) / 8, 1);
++
++    static u32 logged = 0;
++    if (logged < 3) {
++        ++logged;
++        LOG_INFO(Render_Vulkan, "rb4 ray tracing: a scene of {} draws, {} skinned; {} instances, {} built",
++                 g_scene.size(), g_num_skins, instances.size(), builds.size());
++    }
++    return true;
++}
++
++} // namespace Rb4::Renderer::Rt
+diff --git a/src/rb4/renderer/raytrace.h b/src/rb4/renderer/raytrace.h
+new file mode 100644
+index 00000000..52468917
+--- /dev/null
++++ b/src/rb4/renderer/raytrace.h
+@@ -0,0 +1,44 @@
++// SPDX-FileCopyrightText: Copyright 2026 RB4Recomp contributors
++// SPDX-License-Identifier: GPL-2.0-or-later
++
++#pragma once
++
++#include "rb4/renderer/gpu.h"
++
++// Ray traced lighting (rb4_ray_tracing, NativeRenderer/notes/ray_tracing.md): the meshes drawn to the
++// G-buffer, with their skeletons, as a scene the GPU can send rays through, and the rays the engine's
++// deferred lights ask for (host_shaders/rb4_rt_light.comp). gpu.cpp calls all of it, on the thread the
++// engine renders on.
++namespace Rb4::Renderer::Rt {
++
++// Whether it is on and this GPU can: known once the device is.
++bool On();
++
++// A draw that is part of the scene. The first after `Trace` begins the next scene.
++struct SceneDraw {
++    Gpu::BufferRef vertices, indices;
++    u32 vertex_type = 0; // unskinned 2, 6; skinned 3, 7
++    u32 vertex_count = 0;
++    u32 first_index = 0, index_count = 0;
++    bool wide_indices = false;
++    const u8* instances = nullptr; // 120 bytes each, a transform's three rows first
++    u32 instance_count = 0;
++    vk::DescriptorBufferInfo bones; // of this frame
++};
++void Capture(const SceneDraw& draw);
++
++// Poses the skinned meshes captured so far, whose bones last until the frame's end.
++void Pose(vk::CommandBuffer commands);
++
++struct TraceInputs {
++    vk::ImageView linear_depth, normals, stencil; // to be read by a compute program
++    vk::ImageLayout stencil_layout, depth_layout, normals_layout;
++    vk::DescriptorBufferInfo points, spots, light_ids, ranges, camera, lights;
++    vk::ImageView result; // in eGeneral
++    u32 width = 0, height = 0; // the result's
++    bool open_space = true;
++};
++// Builds the scene and sends the rays. False without a scene.
++bool Trace(vk::CommandBuffer commands, const TraceInputs& inputs);
++
++} // namespace Rb4::Renderer::Rt
+diff --git a/src/rb4/renderer/renderer.h b/src/rb4/renderer/renderer.h
+index 1fe145de..b3ad2ead 100644
+--- a/src/rb4/renderer/renderer.h
++++ b/src/rb4/renderer/renderer.h
+@@ -31,6 +31,7 @@ struct Device {
+     std::mutex* submit_mutex = nullptr;
+     float max_anisotropy = 1.0f;
+     std::filesystem::path pipeline_cache; // the driver's compiled pipelines, kept between runs
++    bool ray_tracing = false;             // ray queries and acceleration structures are on
+     std::filesystem::path known_pipelines; // the release's list of the pipelines the game uses
+ };
+ void SetDevice(const Device& device);
+diff --git a/src/video_core/host_shaders/CMakeLists.txt b/src/video_core/host_shaders/CMakeLists.txt
+index 7bfb392a..a3ecdbb0 100644
+--- a/src/video_core/host_shaders/CMakeLists.txt
++++ b/src/video_core/host_shaders/CMakeLists.txt
+@@ -42,6 +42,8 @@ add_host_shader(fs_tri.vert fs_tri_vert)
+ add_host_shader(fsr.comp fsr_easu_comp SAMPLE_EASU=1)
+ add_host_shader(fsr.comp fsr_rcas_comp SAMPLE_RCAS=1)
+ add_host_shader(post_process.frag post_process_frag)
++add_host_shader(rb4_rt_light.comp rb4_rt_light_comp)
++add_host_shader(rb4_rt_skin.comp rb4_rt_skin_comp)
+ 
+ list(REMOVE_DUPLICATES SHADER_FILES)
+ add_custom_target(host_shaders DEPENDS ${SHADER_HEADERS} SOURCES ${SHADER_FILES})
+diff --git a/src/video_core/host_shaders/rb4_rt_light.comp b/src/video_core/host_shaders/rb4_rt_light.comp
+new file mode 100644
+index 00000000..b6067dd7
+--- /dev/null
++++ b/src/video_core/host_shaders/rb4_rt_light.comp
+@@ -0,0 +1,169 @@
++// SPDX-FileCopyrightText: Copyright 2026 RB4Recomp contributors
++// SPDX-License-Identifier: GPL-2.0-or-later
++
++// Rays for the deferred lights (rb4/renderer/raytrace.cpp), one pixel in four: which lights of its tile's list it
++// sees, and how open the space around it is. engine/tiledlightsapplication.hlsl reads 4x4 of them together, so each
++// of 16 neighbours looks at its own point of a light's bulb, and its own directions around.
++#version 460
++#extension GL_EXT_ray_query : require
++#extension GL_EXT_samplerless_texture_functions : require
++
++layout(local_size_x = 8, local_size_y = 8) in;
++
++layout(binding = 0) uniform accelerationStructureEXT scene;
++layout(binding = 1) uniform texture2D linear_depth;
++layout(binding = 2) uniform texture2D normals;   // x and z, smoothness, the sign of y
++layout(binding = 3) uniform utexture2D stencil;  // & 7: the environment, from 2
++layout(binding = 4, std430) readonly buffer Points { uint points[]; };
++layout(binding = 5, std430) readonly buffer Spots { uint spots[]; };
++layout(binding = 6, std430) readonly buffer LightIds { uint light_ids[]; };
++struct Range {
++    uint num_lights[4]; // point, multiplying point, spot, multiplying spot
++    uint num_probes;
++    uint start;
++    vec2 unused;
++};
++layout(binding = 7, std430) readonly buffer Ranges { Range ranges[]; };
++layout(binding = 8, std140) uniform Camera {
++    vec4 near_far; // near, far, and w: the range
++    vec4 misc;
++    vec4 extents[4]; // the view's corners (xy near, zw far): top left, right, bottom
++    vec4 view_projection[4];
++    vec4 to_world[3]; // rows
++};
++layout(binding = 9, std140) uniform Lights {
++    vec4 dimensions; // zw: a pixel's size
++    vec4 tile_counts;
++};
++// xy: a bit for each light; z: the normal, the depth slice and the openness; w: the depth, 0 for none.
++layout(binding = 10, rgba32ui) uniform writeonly uimage2D result;
++
++layout(push_constant) uniform Push {
++    float reach; // how far what hides the open space counts, in meters; 0: not looked at
++};
++
++const uint kSlices = 8;
++const float kPi = 3.14159265;
++
++vec3 ToWorld(vec3 v, float w) {
++    return vec3(dot(to_world[0], vec4(v, w)), dot(to_world[1], vec4(v, w)), dot(to_world[2], vec4(v, w)));
++}
++
++bool Blocked(vec3 from, vec3 direction, float far) {
++    rayQueryEXT ray;
++    rayQueryInitializeEXT(ray, scene, gl_RayFlagsOpaqueEXT | gl_RayFlagsTerminateOnFirstHitEXT, 0xFF, from, 0.0,
++                          direction, far);
++    rayQueryProceedEXT(ray);
++    return rayQueryGetIntersectionTypeEXT(ray, true) != gl_RayQueryCommittedIntersectionNoneEXT;
++}
++
++void Axes(vec3 n, out vec3 a, out vec3 b) {
++    a = normalize(abs(n.z) < 0.9 ? cross(n, vec3(0.0, 0.0, 1.0)) : cross(n, vec3(1.0, 0.0, 0.0)));
++    b = cross(n, a);
++}
++
++// A point of a disc of radius 1: 16 spread over it.
++vec2 Disc(uint i, float turn) {
++    const float angle = float(i) * 2.39996323 + turn;
++    return sqrt((float(i) + 0.5) / 16.0) * vec2(cos(angle), sin(angle));
++}
++
++void main() {
++    const uvec2 q = gl_GlobalInvocationID.xy;
++    if (any(greaterThanEqual(q, uvec2(imageSize(result))))) {
++        return;
++    }
++    imageStore(result, ivec2(q), uvec4(0));
++    const uvec2 p = q * 2 + 1;
++    if (any(greaterThanEqual(p, uvec2(dimensions.xy)))) {
++        return;
++    }
++    const uint environment = texelFetch(stencil, ivec2(p), 0).x & 7;
++    if (environment < 2) {
++        return;
++    }
++    const uint environ = 1u << (environment - 2);
++    const float depth = texelFetch(linear_depth, ivec2(p), 0).x;
++    const vec2 uv = dimensions.zw * (vec2(p) + 0.5);
++    const vec4 e = mix(mix(extents[0], extents[1], uv.x), mix(extents[2], extents[3], uv.x), uv.y);
++    const vec3 view = vec3(mix(e.xy, e.zw, depth), near_far.y * depth).xzy;
++    const vec4 g = texelFetch(normals, ivec2(p), 0);
++    const vec2 xz = g.xy * 2.0 - 1.0;
++    const vec3 view_normal = vec3(xz.x, sqrt(clamp(1.0 - dot(xz, xz), 0.0, 1.0)) * (g.w * 2.0 - 1.0), xz.y);
++    const vec3 normal = normalize(ToWorld(view_normal, 0.0));
++    // Off the surface by more than the depth's steps, and toward the eye, where nothing is in the way.
++    const vec3 toward_eye = normalize(ToWorld(-view, 0.0));
++    const float off = 0.004 + 0.0012 * view.y;
++    const vec3 from = ToWorld(view, 1.0) + (normal + toward_eye) * off;
++
++    // The pattern of 4x4: any 4x4 pixels together have each number once.
++    const uint x = q.x & 3, y = q.y & 3;
++    const uint turn = ((x ^ y) & 1) << 3 | (y & 1) << 2 | ((x ^ y) >> 1 & 1) << 1 | (y >> 1 & 1);
++
++    const uint slice = min(kSlices - 1, uint(float(kSlices) *
++                                             clamp((view.y - near_far.x) / near_far.w, 0.0, 1.0)));
++    const uvec2 tile = p / 32;
++    const Range range = ranges[tile.x + uint(tile_counts.x) * (tile.y + uint(tile_counts.y) * slice)];
++    const uint first = range.start + range.num_probes;
++    const uint num_points = range.num_lights[0];
++    const uint count = min(num_points + range.num_lights[2], 64);
++    uvec2 seen = uvec2(~0u);
++    for (uint i = 0; i < count; ++i) {
++        const uint id = light_ids[(first + i) >> 1] >> (((first + i) & 1) * 16) & 0xFFFF;
++        vec3 position;
++        float bulb;
++        vec4 sphere;
++        if (i < num_points) {
++            const uint at = id * 52;
++            if ((points[at + 15] & environ) == 0 || int(points[at + 11]) != -1) {
++                continue; // not lit by it, or it has a shadow map
++            }
++            position = uintBitsToFloat(uvec3(points[at + 12], points[at + 13], points[at + 14]));
++            bulb = uintBitsToFloat(points[at + 44]);
++            sphere = uintBitsToFloat(uvec4(points[at + 48], points[at + 49], points[at + 50], points[at + 51]));
++        } else {
++            const uint at = id * 88;
++            if ((spots[at + 11] & environ) == 0 || ((spots[at + 55] & 2) != 0 && int(spots[at + 54]) != -1)) {
++                continue;
++            }
++            position = uintBitsToFloat(uvec3(spots[at + 8], spots[at + 9], spots[at + 10]));
++            bulb = uintBitsToFloat(spots[at + 64]);
++            sphere = uintBitsToFloat(uvec4(spots[at + 68], spots[at + 69], spots[at + 70], spots[at + 71]));
++        }
++        if (distance(from, sphere.xyz) > sphere.w + 0.1) {
++            continue;
++        }
++        const vec3 light = ToWorld(position, 1.0);
++        const vec3 centre = normalize(light - from);
++        vec3 a, b;
++        Axes(centre, a, b);
++        const vec2 on_bulb = Disc(turn, float(id)) * bulb;
++        const vec3 to = light + a * on_bulb.x + b * on_bulb.y - from;
++        const float far = length(to);
++        // A light hangs in its lamp, which would hide it: the last fifth, at least half a meter, is not looked at.
++        const float until = far - max(max(0.5, bulb), 0.2 * far);
++        if (until > 0.0 && Blocked(from, to / far, until)) {
++            seen[i >> 5] &= ~(1u << (i & 31));
++        }
++    }
++
++    float open = 1.0;
++    if (reach > 0.0) {
++        vec3 a, b;
++        Axes(normal, a, b);
++        for (uint k = 0; k < 2; ++k) {
++            const vec2 d = Disc(turn, float(k) * 1.2);
++            const vec3 direction = a * d.x + b * d.y + normal * sqrt(max(0.0, 1.0 - dot(d, d)));
++            rayQueryEXT ray;
++            rayQueryInitializeEXT(ray, scene, gl_RayFlagsOpaqueEXT, 0xFF, from, 0.0, direction, reach);
++            rayQueryProceedEXT(ray);
++            if (rayQueryGetIntersectionTypeEXT(ray, true) != gl_RayQueryCommittedIntersectionNoneEXT) {
++                const float share = rayQueryGetIntersectionTEXT(ray, true) / reach;
++                open -= 0.5 * (1.0 - share * share);
++            }
++        }
++    }
++    const uint packed_normal = packUnorm4x8(vec4(xz * 0.5 + 0.5, 0.0, clamp(open, 0.0, 1.0)));
++    imageStore(result, ivec2(q),
++               uvec4(seen, packed_normal | slice << 16 | uint(g.w * 2.0 - 1.0 >= 0.0) << 19, floatBitsToUint(depth)));
++}
+diff --git a/src/video_core/host_shaders/rb4_rt_skin.comp b/src/video_core/host_shaders/rb4_rt_skin.comp
+new file mode 100644
+index 00000000..5a2ea59f
+--- /dev/null
++++ b/src/video_core/host_shaders/rb4_rt_skin.comp
+@@ -0,0 +1,52 @@
++// SPDX-FileCopyrightText: Copyright 2026 RB4Recomp contributors
++// SPDX-License-Identifier: GPL-2.0-or-later
++
++// A skinned mesh's vertices where its skeleton puts them, for the ray traced scene (rb4/renderer/raytrace.cpp):
++// what the engine's vertex programs do before the instance's transform.
++#version 460
++#extension GL_EXT_buffer_reference : require
++#extension GL_EXT_buffer_reference_uvec2 : require
++#extension GL_EXT_scalar_block_layout : require
++
++layout(local_size_x = 64) in;
++
++layout(buffer_reference, scalar) readonly buffer Words { uint w[]; };
++layout(buffer_reference, scalar) readonly buffer Bones { vec4 row[]; };
++layout(buffer_reference, scalar) writeonly buffer Positions { vec3 p[]; };
++
++layout(push_constant, scalar) uniform Push {
++    Words vertices;
++    Bones bones;
++    Positions positions;
++    uint count;
++    uint stride;     // of a vertex, in words
++    uint compressed; // its weights: 4 floats at 80 and the bones at 96, or 4 half-words at 52 and 60
++    uint num_bones;
++};
++
++void main() {
++    const uint i = gl_GlobalInvocationID.x;
++    if (i >= count) {
++        return;
++    }
++    const uint at = i * stride;
++    const vec4 p = vec4(uintBitsToFloat(vertices.w[at]), uintBitsToFloat(vertices.w[at + 1]),
++                        uintBitsToFloat(vertices.w[at + 2]), 1.0);
++    vec4 weights;
++    uint indices;
++    if (compressed != 0) {
++        weights = vec4(unpackUnorm2x16(vertices.w[at + 13]), unpackUnorm2x16(vertices.w[at + 14]));
++        indices = vertices.w[at + 15];
++    } else {
++        weights = vec4(uintBitsToFloat(vertices.w[at + 20]), uintBitsToFloat(vertices.w[at + 21]),
++                       uintBitsToFloat(vertices.w[at + 22]), uintBitsToFloat(vertices.w[at + 23]));
++        indices = vertices.w[at + 24];
++    }
++    vec3 result = vec3(0.0);
++    for (uint k = 0; k < 4; ++k) {
++        const uint bone = min(indices >> (k * 8) & 0xFF, num_bones - 1) * 3;
++        result += weights[k] * vec3(dot(bones.row[bone], p), dot(bones.row[bone + 1], p),
++                                    dot(bones.row[bone + 2], p));
++    }
++    positions.p[i] = result;
++}
+diff --git a/src/video_core/renderer_vulkan/vk_instance.cpp b/src/video_core/renderer_vulkan/vk_instance.cpp
+index fe6b1fd2..51ea1955 100644
+--- a/src/video_core/renderer_vulkan/vk_instance.cpp
++++ b/src/video_core/renderer_vulkan/vk_instance.cpp
+@@ -9,6 +9,7 @@
+ #include "common/debug.h"
+ #include "common/types.h"
+ #include "imgui/renderer/imgui_core.h"
++#include "rb4/launcher_mode.h"
+ #include "sdl_window.h"
+ #include "video_core/renderer_vulkan/vk_instance.h"
+ #include "video_core/renderer_vulkan/vk_platform.h"
+@@ -197,7 +198,8 @@ bool Instance::CreateDevice() {
+         vk::PhysicalDeviceShaderAtomicFloat2FeaturesEXT,
+         vk::PhysicalDeviceWorkgroupMemoryExplicitLayoutFeaturesKHR,
+         vk::PhysicalDeviceImage2DViewOf3DFeaturesEXT, vk::PhysicalDeviceShaderClockFeaturesKHR,
+-        vk::PhysicalDevicePresentIdFeaturesKHR, vk::PhysicalDevicePresentWaitFeaturesKHR>();
++        vk::PhysicalDevicePresentIdFeaturesKHR, vk::PhysicalDevicePresentWaitFeaturesKHR,
++        vk::PhysicalDeviceAccelerationStructureFeaturesKHR, vk::PhysicalDeviceRayQueryFeaturesKHR>();
+     features = feature_chain.get().features;
+ 
+     const vk::StructureChain properties_chain = physical_device.getProperties2<
+@@ -346,6 +348,15 @@ bool Instance::CreateDevice() {
+                    feature_chain.get<vk::PhysicalDevicePresentWaitFeaturesKHR>().presentWait &&
+                    add_extension(VK_KHR_PRESENT_ID_EXTENSION_NAME) &&
+                    add_extension(VK_KHR_PRESENT_WAIT_EXTENSION_NAME);
++    // rb4: ray traced lighting (rb4/renderer/raytrace.h), only when the launcher asks for it.
++    const auto structures = feature_chain.get<vk::PhysicalDeviceAccelerationStructureFeaturesKHR>();
++    ray_tracing =
++        Rb4::LauncherPicture().ray_tracing && structures.accelerationStructure &&
++        feature_chain.get<vk::PhysicalDeviceRayQueryFeaturesKHR>().rayQuery &&
++        feature_chain.get<vk::PhysicalDeviceVulkan12Features>().bufferDeviceAddress &&
++        add_extension(VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME) &&
++        add_extension(VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME) &&
++        add_extension(VK_KHR_RAY_QUERY_EXTENSION_NAME);
+     const bool calibrated_timestamps =
+         TRACY_GPU_ENABLED ? add_extension(VK_EXT_CALIBRATED_TIMESTAMPS_EXTENSION_NAME) : false;
+ 
+@@ -531,6 +542,12 @@ bool Instance::CreateDevice() {
+         vk::PhysicalDevicePresentWaitFeaturesKHR{
+             .presentWait = true,
+         },
++        vk::PhysicalDeviceAccelerationStructureFeaturesKHR{
++            .accelerationStructure = true,
++        },
++        vk::PhysicalDeviceRayQueryFeaturesKHR{
++            .rayQuery = true,
++        },
+     };
+ 
+     if (!custom_border_color) {
+@@ -589,6 +606,10 @@ bool Instance::CreateDevice() {
+         device_chain.unlink<vk::PhysicalDevicePresentIdFeaturesKHR>();
+         device_chain.unlink<vk::PhysicalDevicePresentWaitFeaturesKHR>();
+     }
++    if (!ray_tracing) {
++        device_chain.unlink<vk::PhysicalDeviceAccelerationStructureFeaturesKHR>();
++        device_chain.unlink<vk::PhysicalDeviceRayQueryFeaturesKHR>();
++    }
+ 
+     auto [device_result, dev] = physical_device.createDeviceUnique(device_chain.get());
+     if (device_result != vk::Result::eSuccess) {
+diff --git a/src/video_core/renderer_vulkan/vk_instance.h b/src/video_core/renderer_vulkan/vk_instance.h
+index 63fb4e64..e1846fd8 100644
+--- a/src/video_core/renderer_vulkan/vk_instance.h
++++ b/src/video_core/renderer_vulkan/vk_instance.h
+@@ -268,6 +268,11 @@ public:
+         return features.tessellationShader;
+     }
+ 
++    // rb4: ray queries and acceleration structures are on (the launcher's Ray tracing).
++    bool IsRayTracingEnabled() const {
++        return ray_tracing;
++    }
++
+     /// Returns true when VK_KHR_present_id and VK_KHR_present_wait are supported.
+     bool IsPresentWaitSupported() const {
+         return present_wait;
+@@ -548,6 +553,7 @@ private:
+     bool image_view_min_lod{};
+     bool shader_clock{};
+     bool present_wait{};
++    bool ray_tracing{};
+     bool supports_memory_budget{};
+     bool supports_block_texel_view{};
+     u64 total_memory_budget{};
+diff --git a/src/video_core/renderer_vulkan/vk_presenter.cpp b/src/video_core/renderer_vulkan/vk_presenter.cpp
+index f862396b..ad4e6057 100644
+--- a/src/video_core/renderer_vulkan/vk_presenter.cpp
++++ b/src/video_core/renderer_vulkan/vk_presenter.cpp
+@@ -510,6 +510,7 @@ Presenter::Presenter(Frontend::WindowSDL& window_)
+             instance.IsAnisotropicFilteringSupported() ? instance.MaxSamplerAnisotropy() : 1.0f,
+         .pipeline_cache = Common::FS::GetUserPath(Common::FS::PathType::CacheDir) /
+                           "native_pipelines.bin",
++        .ray_tracing = instance.IsRayTracingEnabled(),
+         .known_pipelines = Common::FS::GetUserPath(Common::FS::PathType::UserDir).parent_path() /
+                            "native_shaders" / "include" / "pipelines.txt",
+     });
+-- 
+2.43.0
+

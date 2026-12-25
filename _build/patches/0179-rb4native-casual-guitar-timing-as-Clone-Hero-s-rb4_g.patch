@@ -1,0 +1,358 @@
+From 4a634f78b43d2318ed82bc95031b7a653ab94890 Mon Sep 17 00:00:00 2001
+From: Xyberlix <Xyberlix@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 02:59:20 +0100
+Subject: [PATCH 179/184] rb4native: casual guitar timing, as Clone Hero's
+ (rb4_guitar_timing), from the launcher
+
+The game allows 100 ms on each side of a note, but only half way to the next note in a run of notes, spoils a HOPO by a wrong fret, and wants its fret pressed inside the window. With "casual", guitar and bass notes keep at least 70 ms on each side (Clone Hero's 140 ms) and are played in order, a HOPO's fret can be pressed any time after the note before it (infinite front end), there is no anti-ghosting, and a strum waits 70 ms for its frets. Only the guitar's own class is changed; drums, keys and vocals are not. Online each game judges only its own player, so players may have different timings.
+---
+ CMakeLists.txt                       |   1 +
+ src/rb4native/host/guitar_timing.cpp | 302 +++++++++++++++++++++++++++
+ src/rb4native/host/runtime.cpp       |   3 +
+ 3 files changed, 306 insertions(+)
+ create mode 100644 src/rb4native/host/guitar_timing.cpp
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index be17ebe8..1a185e0d 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -1213,6 +1213,7 @@ set(RB4NATIVE_SOURCES
+     src/rb4native/host/game.h
+     src/rb4native/host/imports.cpp
+     src/rb4native/host/imports.h
++    src/rb4native/host/guitar_timing.cpp
+     src/rb4native/host/lib_appcontent.cpp
+     src/rb4native/host/lib_audio.cpp
+     src/rb4native/host/lib_audioin.cpp
+diff --git a/src/rb4native/host/guitar_timing.cpp b/src/rb4native/host/guitar_timing.cpp
+new file mode 100644
+index 00000000..4ddbff1f
+--- /dev/null
++++ b/src/rb4native/host/guitar_timing.cpp
+@@ -0,0 +1,302 @@
++// SPDX-FileCopyrightText: Copyright 2026 RB4Recomp
++// SPDX-License-Identifier: GPL-2.0-or-later
++
++// The launcher's Settings > General > Guitar timing (rb4_guitar_timing): "game", as Rock Band 4 judges
++// guitar and bass, or "casual", as Clone Hero does. The game allows 100 ms before and after a note, but
++// in a run of notes only half way to the next one (40 ms at 80 ms apart), drops a HOPO once a wrong
++// fret is pressed, and wants its fret pressed inside the window. With "casual":
++//  - a note keeps at least 70 ms on each side (Clone Hero's 140 ms) however near the next one is, and
++//    a strum or a fret is for the first note not played yet. Slow notes keep the game's own 100 ms;
++//  - infinite front end: a HOPO's fret can be pressed any time after the note before it was hit. The
++//    note is hit when it comes within 70 ms;
++//  - no anti-ghosting: a wrong fret does not spoil the next HOPO;
++//  - a strum waits 70 ms for its frets (the game: 60, and a wrong one ends the wait).
++// The strum of a HOPO already hit costs nothing in the game either.
++//
++// Only the entries of the guitar's own class (GuitarTrackWatcherImpl, its table at 0x19A7A28) are
++// changed, and one call in its Swing: drums, keys and vocals are left alone. Online each game judges its
++// own player alone and tells the others what was hit (rb4/replacements/online_song.cpp), so players may
++// have different timings. The others' notes, and the bot's, are played by the autoplay: not judged here.
++
++#include <array>
++#include <cmath>
++#include <cstddef>
++#include <cstring>
++#include <iterator>
++#include <string>
++
++#include <windows.h>
++
++#include "rb4native/host/log.h"
++#include "rb4native/host/options.h"
++#include "rb4native/host/sysv.h"
++
++namespace rb4 {
++
++u8* GameNearMemory(size_t size, uintptr_t near_address); // song_sources.cpp
++
++namespace {
++
++constexpr float kWindow = 70;           // ms: Clone Hero's, on each side of a note
++constexpr float kStrumLeniency = 70;    // ms: a strum's wait for its frets
++constexpr float kGameStrumLeniency = 60;
++
++constexpr u64 kTable = 0x19A7A28;       // GuitarTrackWatcherImpl's virtual functions
++constexpr u64 kNearestCall = 0x1234FBE; // Swing's call for the note nearest to the strum
++constexpr u64 kNearest = 0x121A9B0;
++constexpr u64 kNext = 0x121A160;
++constexpr u64 kPrevious = 0x121A1B0;
++constexpr u64 kPlayable = 0x1230E20;
++constexpr u64 kFretsMatch = 0x1234350;
++constexpr u64 kTryHopo = 0x1235330;
++
++u64 g_base = 0;
++
++template <class T>
++T At(u64 address) {
++    return reinterpret_cast<T>(g_base + address);
++}
++
++struct Gem {
++    float ms;
++    s32 tick;
++    u16 length_ms;
++    u16 length_ticks;
++    u32 unknown;
++    u32 slots; // a bit for each fret
++    u16 flags; // 1: hit; 2: a HOPO
++};
++struct GemNode {
++    u8 unknown[0x18];
++    Gem* gem;
++};
++static_assert(offsetof(Gem, slots) == 0x10 && offsetof(Gem, flags) == 0x14);
++static_assert(offsetof(GemNode, gem) == 0x18);
++
++struct Watcher {
++    u8 unknown00[0x28];
++    void* gems; // the track's list
++    u8 unknown30[0x10];
++    GemNode* last_hit; // 0x40
++    u8 unknown48[0x28];
++    float offset;     // 0x70: added to the song's time
++    bool in_a_row;    // 0x74: nothing missed since the last hit
++    u8 unknown75[0x5B];
++    GemNode* given_up; // 0xD0: the last note whose time is over
++    u8 unknownD8[0xC];
++    bool autoplay; // 0xE4
++    u8 unknownE5[0x97];
++    float strum_leniency; // 0x17C
++    u8 unknown180[8];
++    GemNode* strummed; // 0x188: the note whose strum waits for its frets
++    u8 unknown190[0xC];
++    u32 frets; // 0x19C: the frets held
++};
++static_assert(offsetof(Watcher, gems) == 0x28 && offsetof(Watcher, last_hit) == 0x40);
++static_assert(offsetof(Watcher, offset) == 0x70 && offsetof(Watcher, in_a_row) == 0x74);
++static_assert(offsetof(Watcher, given_up) == 0xD0 && offsetof(Watcher, autoplay) == 0xE4);
++static_assert(offsetof(Watcher, strum_leniency) == 0x17C && offsetof(Watcher, strummed) == 0x188);
++static_assert(offsetof(Watcher, frets) == 0x19C);
++
++SYSV bool (*g_swing)(Watcher*, s32 slot, s32, s32, s32) = nullptr;
++SYSV void (*g_poll)(Watcher*, float ms) = nullptr;
++SYSV void (*g_was_hit)(Watcher*, float ms, GemNode*, u32 how) = nullptr;
++SYSV GemNode* (*g_next_note)(Watcher*, GemNode*, bool) = nullptr;
++SYSV float (*g_time_after)(Watcher*, GemNode*) = nullptr;
++SYSV GemNode* (*g_fretted_note)(Watcher*, float ms, s32 slot) = nullptr;
++SYSV bool (*g_no_wrong_fret)(Watcher*, GemNode*) = nullptr;
++SYSV bool (*g_fret_in_note)(Watcher*, s32 slot, Gem*) = nullptr;
++
++bool Casual(const Watcher* watcher) {
++    return !watcher->autoplay;
++}
++
++GemNode* Next(Watcher* watcher, GemNode* node) {
++    return At<SYSV GemNode* (*)(void*, GemNode*)>(kNext)(watcher->gems, node);
++}
++GemNode* Previous(Watcher* watcher, GemNode* node) {
++    return At<SYSV GemNode* (*)(void*, GemNode*)>(kPrevious)(watcher->gems, node);
++}
++bool Open(Watcher* watcher, GemNode* node) {
++    return !(node->gem->flags & 1) && At<SYSV bool (*)(Watcher*, GemNode*)>(kPlayable)(watcher, node);
++}
++bool FretsMatch(Watcher* watcher, GemNode* node) {
++    return At<SYSV bool (*)(Watcher*, GemNode*, bool, bool)>(kFretsMatch)(watcher, node, true, false);
++}
++
++// The first note not played yet that can still be hit at `ms`, not past `nearest`; or null.
++GemNode* FirstOpen(Watcher* watcher, GemNode* nearest, float ms) {
++    GemNode* first = nullptr;
++    for (GemNode* it = nearest; it && it->gem; it = Previous(watcher, it)) {
++        if (it == watcher->last_hit || it == watcher->given_up || ms - it->gem->ms > kWindow) break;
++        if (Open(watcher, it)) first = it;
++    }
++    return first;
++}
++
++Watcher* g_swinging = nullptr; // the one whose Swing runs (the game's main thread)
++
++SYSV bool Swing(Watcher* watcher, s32 slot, s32 a, s32 b, s32 flags) {
++    g_swinging = Casual(watcher) ? watcher : nullptr;
++    const bool result = g_swing(watcher, slot, a, b, flags);
++    g_swinging = nullptr;
++    return result;
++}
++
++// Swing's note for the strum: the first one not played yet, not the nearest, unless only the nearest
++// one's frets are held.
++SYSV GemNode* NearestForSwing(void* gems, float ms) {
++    GemNode* const nearest = At<SYSV GemNode* (*)(void*, float)>(kNearest)(gems, ms);
++    Watcher* const watcher = g_swinging;
++    if (!watcher || watcher->gems != gems || !nearest || !nearest->gem) return nearest;
++    GemNode* const first = FirstOpen(watcher, nearest, ms);
++    if (!first || first == nearest) return nearest;
++    return !FretsMatch(watcher, first) && FretsMatch(watcher, nearest) ? nearest : first;
++}
++
++// The note a fret pressed or released at `ms` may hit as a HOPO.
++SYSV GemNode* FrettedNote(Watcher* watcher, float ms, s32 slot) {
++    if (Casual(watcher)) {
++        ms += watcher->offset;
++        GemNode* const nearest = At<SYSV GemNode* (*)(void*, float)>(kNearest)(watcher->gems, ms);
++        if (GemNode* const first = FirstOpen(watcher, nearest, ms)) return first;
++        ms -= watcher->offset;
++    }
++    return g_fretted_note(watcher, ms, slot);
++}
++
++// Whether the game would give the note up, half way to the next one, before Clone Hero does.
++bool Crowded(Watcher* watcher, GemNode* node) {
++    if (!Casual(watcher) || !node || !node->gem) return false;
++    const GemNode* const next = Next(watcher, node);
++    return next && next->gem && (next->gem->ms - node->gem->ms) / 2 < kWindow;
++}
++
++// How long after a note's time it is given up, and the next note, for the half way to it.
++SYSV float TimeAfter(Watcher* watcher, GemNode* node) {
++    return Crowded(watcher, node) ? kWindow - watcher->offset : g_time_after(watcher, node);
++}
++SYSV GemNode* NextNote(Watcher* watcher, GemNode* node, bool after_miss) {
++    if (!after_miss && Crowded(watcher, node)) return nullptr;
++    return g_next_note(watcher, node, after_miss);
++}
++
++// Asked while a strum waits for its frets: false ends the wait.
++SYSV bool NoWrongFret(Watcher* watcher, GemNode* node) {
++    return Casual(watcher) || g_no_wrong_fret(watcher, node);
++}
++// Asked when a fret does not hit the next HOPO: false spoils it (the game's anti-ghosting).
++SYSV bool FretInNote(Watcher* watcher, s32 slot, Gem* gem) {
++    return Casual(watcher) || g_fret_in_note(watcher, slot, gem);
++}
++
++// For the infinite front end: whether the frets have moved since the last hit, so that a HOPO is not
++// played by a hand that does nothing. After a strum the frets may be there already.
++struct Hand {
++    Watcher* watcher = nullptr;
++    u32 frets = 0;
++    bool moved = false;
++};
++std::array<Hand, 8> g_hands{};
++size_t g_next_hand = 0;
++
++Hand& HandOf(Watcher* watcher) {
++    for (Hand& hand : g_hands) {
++        if (hand.watcher == watcher) return hand;
++    }
++    Hand& hand = g_hands[g_next_hand++ % g_hands.size()];
++    hand = {watcher, watcher->frets, false};
++    return hand;
++}
++
++constexpr u32 kAsHopo = 1; // `how`: hit without a strum
++
++SYSV void WasHit(Watcher* watcher, float ms, GemNode* node, u32 how) {
++    g_was_hit(watcher, ms, node, how);
++    Hand& hand = HandOf(watcher);
++    hand.frets = watcher->frets;
++    hand.moved = !(how & kAsHopo);
++}
++
++// Each frame.
++SYSV void Poll(Watcher* watcher, float ms) {
++    const bool casual = Casual(watcher);
++    watcher->strum_leniency = casual ? kStrumLeniency : kGameStrumLeniency;
++    g_poll(watcher, ms);
++    Hand& hand = HandOf(watcher);
++    if (watcher->frets != hand.frets) hand.moved = true;
++    if (!casual || !hand.moved || !watcher->in_a_row || !watcher->last_hit || watcher->strummed) return;
++    GemNode* const node = Next(watcher, watcher->last_hit);
++    if (!node || !node->gem || !(node->gem->flags & 2)) return;
++    if (std::fabs(ms + watcher->offset - node->gem->ms) > kWindow) return;
++    if (!Open(watcher, node) || !FretsMatch(watcher, node)) return;
++    s32 slot = 31;
++    while (slot > 0 && !(watcher->frets >> slot & 1)) --slot;
++    At<SYSV void (*)(Watcher*, float, s32, bool, bool)>(kTryHopo)(watcher, ms, slot, false, false);
++}
++
++} // namespace
++
++// Called while the game's code is mapped and still writable (runtime.cpp, PrepareImage).
++void PatchGuitarTiming(u64 base) {
++    if (Option("rb4_guitar_timing") != "casual") return;
++    g_base = base;
++    struct Entry {
++        u64 at, game;
++        void* host;
++        void** original;
++    };
++    const Entry entries[] = {
++        {0x078, 0x1234E60, reinterpret_cast<void*>(&Swing), reinterpret_cast<void**>(&g_swing)},
++        {0x150, 0x1234BD0, reinterpret_cast<void*>(&Poll), reinterpret_cast<void**>(&g_poll)},
++        {0x168, 0x12357D0, reinterpret_cast<void*>(&WasHit), reinterpret_cast<void**>(&g_was_hit)},
++        {0x188, 0x1230D90, reinterpret_cast<void*>(&NextNote), reinterpret_cast<void**>(&g_next_note)},
++        {0x190, 0x1235890, reinterpret_cast<void*>(&TimeAfter), reinterpret_cast<void**>(&g_time_after)},
++        {0x198, 0x1230DA0, reinterpret_cast<void*>(&FrettedNote), reinterpret_cast<void**>(&g_fretted_note)},
++        {0x1E0, 0x12343A0, reinterpret_cast<void*>(&NoWrongFret), reinterpret_cast<void**>(&g_no_wrong_fret)},
++        {0x1F0, 0x12343E0, reinterpret_cast<void*>(&FretInNote), reinterpret_cast<void**>(&g_fret_in_note)},
++    };
++    // Update 2.21's functions, or nothing is changed.
++    u64* const table = At<u64*>(kTable);
++    bool known = true;
++    for (const Entry& e : entries) known = known && table[e.at / 8] == base + e.game;
++    constexpr u8 kNextCode[] = {0x48, 0x8B, 0x46, 0x08, 0x48, 0x8B, 0x08, 0x31, 0xC0};
++    constexpr u8 kPreviousCode[] = {0x48, 0x8B, 0x46, 0x10, 0x48, 0x8B, 0x08, 0x31, 0xC0};
++    constexpr u8 kPlayableCode[] = {0x48, 0x8B, 0x46, 0x18, 0x48, 0x8B, 0x77, 0x20};
++    constexpr u8 kFretsMatchCode[] = {0x55, 0x48, 0x89, 0xE5, 0x41, 0x56, 0x53, 0x48, 0x8B, 0x5E, 0x18};
++    constexpr u8 kTryHopoCode[] = {0x55, 0x48, 0x89, 0xE5, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54};
++    const auto is = [](u64 address, const auto& code) {
++        return std::memcmp(At<u8*>(address), code, sizeof(code)) == 0;
++    };
++    known = known && is(kNext, kNextCode) && is(kPrevious, kPreviousCode) && is(kPlayable, kPlayableCode) &&
++            is(kFretsMatch, kFretsMatchCode) && is(kTryHopo, kTryHopoCode) && is(kNearest, kTryHopoCode);
++    u8* const call = At<u8*>(kNearestCall);
++    s32 rel = 0;
++    std::memcpy(&rel, call + 1, 4);
++    known = known && call[0] == 0xE8 && s64(kNearestCall) + 5 + rel == s64(kNearest);
++    if (!known) {
++        Log("guitar timing: not where version 2.21 has it; the game's own");
++        return;
++    }
++    u8* const stub = GameNearMemory(16, uintptr_t(call));
++    if (!stub) {
++        Log("guitar timing: no memory near the game's code; the game's own");
++        return;
++    }
++    const u64 host = reinterpret_cast<u64>(&NearestForSwing); // mov rax, host; jmp rax
++    stub[0] = 0x48, stub[1] = 0xB8;
++    std::memcpy(stub + 2, &host, 8);
++    stub[10] = 0xFF, stub[11] = 0xE0;
++    FlushInstructionCache(GetCurrentProcess(), stub, 12);
++    rel = s32(s64(reinterpret_cast<u64>(stub)) - s64(reinterpret_cast<u64>(call) + 5));
++    std::memcpy(call + 1, &rel, 4);
++    for (const Entry& e : entries) {
++        *e.original = reinterpret_cast<void*>(table[e.at / 8]);
++        table[e.at / 8] = reinterpret_cast<u64>(e.host);
++    }
++    Log("guitar timing: casual (Clone Hero's: at least %.0f ms on each side, infinite front end, no "
++        "anti-ghosting, %.0f ms of strum leniency)",
++        kWindow, kStrumLeniency);
++}
++
++} // namespace rb4
+diff --git a/src/rb4native/host/runtime.cpp b/src/rb4native/host/runtime.cpp
+index 5cd5fe17..d937ce8d 100644
+--- a/src/rb4native/host/runtime.cpp
++++ b/src/rb4native/host/runtime.cpp
+@@ -71,6 +71,8 @@ void RegisterAllImports() {
+     RegisterDiscordPresence();
+ }
+ 
++void PatchGuitarTiming(u64 base);  // guitar_timing.cpp
++
+ std::vector<LoadedModule>& Modules() {
+     static std::vector<LoadedModule> modules;
+     return modules;
+@@ -688,6 +690,7 @@ void PrepareImage(const fs::path& game_folder) {
+     std::memcpy(memory, g_image.memory.data(), g_image.memory.size());
+     GrowGpuHeap();
+     PatchSongSources();
++    PatchGuitarTiming(g_image.base);
+     // The launcher's "Rock Shop: everything unlocked": the game's own Rock Shop cheat (its flag,
+     // toggled by a developer key on the real game: 0x1b33ba8, read by 0xe5c120), so any piece,
+     // locked or not, can be taken free (the shop marks it "CHEAT! (UNLOCKED)").
+-- 
+2.43.0
+

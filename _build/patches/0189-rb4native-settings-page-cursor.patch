@@ -1,0 +1,200 @@
+From 3a0c36c1dfaf036de5ec83e3d07544ec0643af0f Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 25 Dec 2026 00:09:17 -0500
+Subject: [PATCH] rb4native: RB4PC Settings: the cursor goes past headers and
+ stops at either end; Brightness with its value
+
+---
+ src/rb4native/host/settings_page.cpp | 84 +++++++++++++++++++---------
+ 1 file changed, 59 insertions(+), 25 deletions(-)
+
+diff --git a/src/rb4native/host/settings_page.cpp b/src/rb4native/host/settings_page.cpp
+index 7b4a95ab..837c4c7c 100644
+--- a/src/rb4native/host/settings_page.cpp
++++ b/src/rb4native/host/settings_page.cpp
+@@ -11,6 +11,9 @@
+ //                     a row being chosen. On our two pages they are ours, on practice's own the game's.
+ //   1978118           RBUIInputCom's OnMsg(ButtonDownMsg&): left and right change the row, and a slider being moved
+ //                     has all the directions, so the list stands still meanwhile.
++//                     Up and down go past the headers, and stay where they are at either end, where the list
++//                     would bounce.
++//   19780d8           its _Poll: the cursor begins on the first row that is not a header.
+ //   bc4c9a            whether a page has the menu's stage behind it (META_BACKGROUND_LAYOUTS): ours do too.
+ //
+ // None of the game's own settings are touched: its checkboxes and sliders that write into its save are not on the
+@@ -38,18 +41,18 @@ namespace {
+ constexpr u64 kEnterSlot = 0x1973900, kEnter = 0xC41BA0;
+ constexpr u64 kHandleSlot = 0x1973818, kHandle = 0xC41FB0;
+ constexpr u64 kButtonSlot = 0x1978118, kButton = 0xCB2DE0;
++constexpr u64 kPollSlot = 0x19780D8, kPoll = 0xCB2150;
+ 
+ constexpr u64 kHasStageCall = 0xBC4C9A, kHasStage = 0xBB15A0;
+ 
+ constexpr u64 kMakeSymbol = 0x256FD0;
+-constexpr u64 kMakeString = 0x237ED0;    // a node of a text
+ constexpr u64 kClearRows = 0x8C36E0;     // UIListData's: rows and columns
+ constexpr u64 kStartColumns = 0xBF7BD0;  // the Start menu's columns, added to a UIListData
+-constexpr u64 kAddColumn = 0x8C40E0;
+ constexpr u64 kAddRow = 0x8C39D0;
+ constexpr u64 kSetCell = 0x8C4470;
+ constexpr u64 kSetData = 0x8B7450;     // UIListCom's
+ constexpr u64 kFocusedRow = 0x8B7E40;  // UIListCom's
++constexpr u64 kFocusRow = 0x8B80D0;    // UIListCom's: to the row with this number
+ constexpr u64 kGoto = 0xBB5D40;        // RBMetaState's: layout, whether to say so
+ constexpr u64 kMetaState = 0x1AFF588;  // +0x18 the layout shown, +0x1c the one being gone to
+ constexpr u64 kListClass = 0x1AC9038;  // UIListCom's id
+@@ -73,7 +76,7 @@ constexpr s32 kInt = 0, kFloat = 1, kSymbol = 5, kUnhandled = 6;
+ 
+ // The Start menu's row kinds, and the numbers of its columns that are set here.
+ enum Widget : s32 { kText, kHeader, kCheckbox, kCombo, kSlider, kTextOff, kCheckboxOff, kTextSlider, kValueText, kComboOff };
+-enum Column : u64 { kToken = 0, kWidget = 2, kChecked = 3, kSliderValue = 4, kValue = 11 };
++enum Column : u64 { kToken = 0, kWidget = 2, kChecked = 3, kSliderValue = 4 };
+ 
+ template <typename F>
+ F* Game(u64 at) {
+@@ -158,14 +161,14 @@ const std::vector<Category>& Categories() {
+                  {Row::Toggle, "AMD FSR 1 Upscaling", "rb4_fsr", kFalseTrue, "false"},
+                  {Row::Header, "Quality"},
+                  {Row::Choice, "Detail Level", "rb4_quality_level",
+-                  {{"game", "Game Default"}, {"low", "Low"}, {"medium", "Medium"}, {"high", "High"}}, "game"},
++                  {{"game", "Default"}, {"low", "Low"}, {"medium", "Medium"}, {"high", "High"}}, "game"},
+                  {Row::Toggle, "Volumetric Fog", "rb4_volumetric_fog", kOffOn, "on"},
+                  {Row::Toggle, "Bloom", "rb4_bloom", kOffOn, "on"},
+                  {Row::Toggle, "Depth of Field", "rb4_depth_of_field", kOffOn, "on"},
+-                 {Row::Choice, "Texture Sharpness", "rb4_texture_sharpness",
+-                  {{"game", "Game Default"}, {"sharper", "Sharper"}, {"sharpest", "Sharpest"}}, "game"},
+-                 {Row::Choice, "Texture Filtering", "rb4_texture_filtering",
+-                  {{"game", "Game Default"}, {"trilinear", "Trilinear"}}, "game"},
++                 {Row::Choice, "Textures", "rb4_texture_sharpness",
++                  {{"game", "Default"}, {"sharper", "Sharper"}, {"sharpest", "Sharpest"}}, "game"},
++                 {Row::Choice, "Filtering", "rb4_texture_filtering",
++                  {{"game", "Default"}, {"trilinear", "Trilinear"}}, "game"},
+                  {Row::Choice, "Venue FPS", .now = [] { return ChosenName(StageChoice::VenueFps); },
+                   .change =
+                       [](int step) {
+@@ -235,11 +238,7 @@ void Cell(u64 row, u64 column, const Node& value) {
+     Game<SYSV void(void*, u64, u64, const Node*)>(kSetCell)(g_page.data, row, column, &value);
+ }
+ 
+-void Text(u64 row, u64 column, const std::string& text) {
+-    Node n{};
+-    Game<SYSV void(Node*, const char*)>(kMakeString)(&n, text.c_str());
+-    Cell(row, column, n);
+-}
++s64 Focused();
+ 
+ void Show(u64 at) {
+     const auto& categories = Categories();
+@@ -263,12 +262,12 @@ void Show(u64 at) {
+         label += ": " + (row.now ? row.now() : std::string(row.values[Chosen(row)].shown));
+         break;
+     case Row::Slider: {
+-        Cell(at, kWidget, Int(on ? kTextSlider : kTextOff));
++        // As the Start menu's volumes: its value in words, and a bar while it is moved.
++        Cell(at, kWidget, Int(!on ? kComboOff : g_sliding && Focused() == s64(at) ? kSlider : kCombo));
+         Node share{.bits = 0, .type = kFloat};
+         share.number = float(Chosen(row)) / float(std::max<size_t>(row.values.size() - 1, 1));
+         Cell(at, kSliderValue, share);
+-        const std::string value = row.values[Chosen(row)].shown;
+-        Text(at, kValue, g_sliding ? "< " + value + " >" : value);
++        label += std::string(": ") + row.values[Chosen(row)].shown;
+         break;
+     }
+     }
+@@ -363,9 +362,6 @@ SYSV void Enter(void* provider) {
+     AddTitle();
+     Game<SYSV void(void*)>(kClearRows)(g_page.data);
+     Game<SYSV void(void*)>(kStartColumns)(g_page.data);
+-    Node none{};
+-    Game<SYSV void(Node*, const char*)>(kMakeString)(&none, "");
+-    Game<SYSV void(void*, const char*, const Node*)>(kAddColumn)(g_page.data, MakeSymbol("value_text"), &none);
+     for (size_t i = 0; i < Rows(); ++i) Game<SYSV u64(void*)>(kAddRow)(g_page.data);
+     ShowAll();
+     Game<SYSV void(void*, void*)>(kSetData)(g_page.list, g_page.data);
+@@ -421,25 +417,54 @@ SYSV Node* Handle(Node* result, void* provider, Message* message) {
+     return result;
+ }
+ 
++bool IsHeader(s64 row) {
++    return g_page.layout == kCategory && Categories()[g_category].rows[size_t(row)].kind == Row::Header;
++}
++// The next row from there that is not a header; -1 for none.
++s64 NextRow(s64 from, int step) {
++    const s64 count = s64(Rows());
++    for (from += step; from >= 0 && from < count; from += step) {
++        if (!IsHeader(from)) return from;
++    }
++    return -1;
++}
++void Focus(s64 row) {
++    Game<SYSV bool(void*, u64)>(kFocusRow)(g_page.list, u64(row));
++}
++
++// Whether a scene's input is that of our page, and it is on the screen: not the Start menu's, over the page.
++bool OnPage(void* input) {
++    const s32* state = Game<const s32>(kMetaState);
++    return g_page.list && Ours(g_page.layout) && state[0x18 / 4] == g_page.layout && state[0x1C / 4] < 0 &&
++           EntityOf(input) == EntityOf(g_page.provider);
++}
++
+ // The message's nodes: 2 whose, 3 the button (12 to 15: up, right, down, left), 4 what it does (1 confirms, 2 goes back).
+ SYSV Node* ButtonDown(Node* result, void* input, void* message) {
+     const auto pass = [&] {
+         return Game<SYSV Node*(Node*, void*, void*)>(kButton)(result, input, message);
+     };
+-    const s32* state = Game<const s32>(kMetaState);
+-    if (!g_page.list || g_page.layout != kCategory || state[0x18 / 4] != kCategory || state[0x1C / 4] >= 0) return pass();
+-    if (EntityOf(input) != EntityOf(g_page.provider)) return pass();  // the Start menu, over the page
++    if (!OnPage(input)) return pass();
+     const Node* nodes = (*reinterpret_cast<Message**>(static_cast<u8*>(message) + 8))->nodes;
+     const s32 button = nodes[3].integer, action = nodes[4].integer;
+     const s64 at = Focused();
+     if (at < 0) return pass();
+-    const Row& row = Categories()[g_category].rows[size_t(at)];
+     enum : s32 { kUp = 12, kRight, kDown, kLeft };
+-    const bool sideways = button == kLeft || button == kRight;
++    const bool sideways = button == kLeft || button == kRight, along = button == kUp || button == kDown;
++    if (!g_sliding && along) {
++        const int step = button == kDown ? 1 : -1;
++        const s64 next = NextRow(at, step);
++        if (next == at + step) return pass();
++        if (next >= 0) Focus(next);
++        *result = Int(0);
++        return result;
++    }
++    if (g_page.layout != kCategory) return pass();
++    const Row& row = Categories()[g_category].rows[size_t(at)];
+     if (g_sliding) {
+         if (action == 1 || action == 2) {
+             g_sliding = false;
+-        } else if (sideways || button == kUp || button == kDown) {
++        } else if (sideways || along) {
+             Change(row, button == kRight || button == kUp ? 1 : -1, false);
+         }
+     } else if (sideways && row.kind != Row::Header && row.kind != Row::Reset) {
+@@ -452,6 +477,14 @@ SYSV Node* ButtonDown(Node* result, void* input, void* message) {
+     return result;
+ }
+ 
++SYSV void Poll(void* input) {
++    Game<SYSV void(void*)>(kPoll)(input);
++    if (!OnPage(input)) return;
++    const s64 at = Focused();
++    if (at < 0 || !IsHeader(at)) return;
++    if (const s64 next = NextRow(at, 1); next >= 0) Focus(next);
++}
++
+ SYSV bool HasStage(s32 layout) {
+     return Ours(layout) || Game<SYSV bool(s32)>(kHasStage)(layout);
+ }
+@@ -472,6 +505,7 @@ void PatchSettingsPage() {
+         {kEnterSlot, kEnter, reinterpret_cast<void*>(&Enter)},
+         {kHandleSlot, kHandle, reinterpret_cast<void*>(&Handle)},
+         {kButtonSlot, kButton, reinterpret_cast<void*>(&ButtonDown)},
++        {kPollSlot, kPoll, reinterpret_cast<void*>(&Poll)},
+     };
+     for (const auto& s : slots) {
+         if (*reinterpret_cast<const u64*>(base + s.slot) != base + s.function) {
+-- 
+2.43.0
+

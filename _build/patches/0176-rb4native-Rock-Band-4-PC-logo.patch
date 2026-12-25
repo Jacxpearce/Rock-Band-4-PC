@@ -1,0 +1,488 @@
+From 0a4b574df4f64ea2b1f913f19ec1e342926d231b Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Thu, 24 Dec 2026 22:01:19 -0500
+Subject: [PATCH] rb4native: Rock Band 4 PC's logo on the title screen and the
+ main menu, chosen in the Start menu
+
+---
+ src/rb4/renderer/backend.cpp       |  70 ++++++++++++++++++-
+ src/rb4/renderer/look.cpp          | 105 ++++++++++++++++++++++++++---
+ src/rb4/renderer/look.h            |   6 ++
+ src/rb4native/host/options.cpp     |  10 +++
+ src/rb4native/host/options.h       |   6 ++
+ src/rb4native/host/quit_prompt.cpp |  15 ++---
+ src/rb4native/host/start_menu.cpp  |  15 +++++
+ src/rb4native/host/visuals.cpp     |  34 ++++++++++
+ src/rb4native/host/visuals.h       |   4 ++
+ 9 files changed, 243 insertions(+), 22 deletions(-)
+
+diff --git a/src/rb4/renderer/backend.cpp b/src/rb4/renderer/backend.cpp
+index 63718f74..fa6fbb1c 100644
+--- a/src/rb4/renderer/backend.cpp
++++ b/src/rb4/renderer/backend.cpp
+@@ -8,7 +8,9 @@
+ 
+ #include <chrono>
+ #include <cmath>
++#include <array>
+ #include <bit>
++#include <memory>
+ #include <algorithm>
+ #include <condition_variable>
+ #include <cstring>
+@@ -133,6 +135,7 @@ vk::Format FormatOf(s32 format) {
+ struct Texture {
+     Gpu::ImageRef banks[2]; // the second: a dynamic texture's or the window's other buffer
+     const void* memory = nullptr; // what a picture drawn or written to is known by
++    LogoPlace logo = LogoPlace::None; // the game's logo, for which ours is drawn (look.h)
+ };
+ struct Mesh {
+     Gpu::BufferRef vertices, indices;
+@@ -198,6 +201,66 @@ float ShadowScale(const TextureObject& t) {
+                : 1.0f;
+ }
+ 
++// Which of the game's logos a texture is, known by its pixels: the title screen's (rb4_logo_temp), or one of
++// the main menu's (rb4_logo_ui, and with the Rivals expansion rivals_logo_ui).
++LogoPlace LogoOf(const TextureObject& t, Kind kind) {
++    struct Logo {
++        u32 width, height;
++        size_t bytes;
++        u64 hash;
++        LogoPlace place;
++    };
++    static constexpr Logo kLogos[] = {{1024, 256, 262144, 0x7c0a00e57a3d1c1d, LogoPlace::Title},
++                                      {724, 240, 695040, 0x6ff5add9a9d445e2, LogoPlace::MainMenu},
++                                      {724, 240, 173760, 0xaf336320a6a9cfa4, LogoPlace::MainMenu}};
++    if (kind != Kind::Texture2D || !t.Data()->buffer) {
++        return LogoPlace::None;
++    }
++    for (const Logo& logo : kLogos) {
++        if (t.Width() != logo.width || t.Height() != logo.height || t.Data()->buffer_size < logo.bytes) {
++            continue;
++        }
++        const u8* bytes = static_cast<const u8*>(t.Data()->buffer);
++        u64 hash = 0xcbf29ce484222325; // FNV-1a
++        for (size_t i = 0; i < logo.bytes; ++i) {
++            hash = (hash ^ bytes[i]) * 0x100000001b3;
++        }
++        if (hash == logo.hash) {
++            LOG_INFO(Render_Vulkan, "rb4 renderer: {} is the game's logo", t.Name() ? t.Name() : "");
++            return logo.place;
++        }
++    }
++    return LogoPlace::None;
++}
++
++// Ours for it, null when there is none.
++Gpu::ImageRef LogoImage(LogoPlace place) {
++    struct Made {
++        std::shared_ptr<const Bitmap> picture;
++        Gpu::ImageRef image;
++    };
++    static std::array<Made, size_t(LogoPlace::Count)> all;
++    auto picture = CurrentLogo(place);
++    if (!picture) {
++        return nullptr;
++    }
++    Made& made = all[size_t(place)];
++    if (made.picture != picture) {
++        std::vector<Gpu::Pixels> pixels;
++        for (const auto& mip : picture->mips) {
++            pixels.push_back({.data = mip.data(), .mip = u32(pixels.size())});
++        }
++        made.image = Gpu::CreateImage({.name = "logo",
++                                       .format = vk::Format::eR8G8B8A8Srgb,
++                                       .width = picture->width,
++                                       .height = picture->height,
++                                       .mips = u32(pixels.size())},
++                                      pixels);
++        made.picture = std::move(picture);
++    }
++    return made.image;
++}
++
+ void MakeTexture(const void* object, Kind kind) {
+     const TextureObject t{object};
+     // Each layer's pixels: arrays keep them in a vector, cubes six in a row.
+@@ -271,7 +334,7 @@ void MakeTexture(const void* object, Kind kind) {
+             AddPixels(pixels, layers[layer], layer, desc.mips, desc.format, name);
+         }
+     }
+-    Texture texture{.memory = memory};
++    Texture texture{.memory = memory, .logo = LogoOf(t, kind)};
+     texture.banks[0] = Gpu::CreateImage(desc, pixels);
+     if (kind == Kind::Texture2D && (t.Flags() & kFormatDynamic)) {
+         texture.banks[1] = Gpu::CreateImage(desc, pixels);
+@@ -315,6 +378,11 @@ Gpu::ImageRef ImageOf(const void* object, bool stencil = false) {
+         it = g_textures.emplace(object, MakeBackBuffer(object)).first;
+     }
+     const Texture& texture = it->second;
++    if (texture.logo != LogoPlace::None) {
++        if (const auto logo = LogoImage(texture.logo)) {
++            return logo;
++        }
++    }
+     if (!texture.banks[1] || stencil) {
+         return texture.banks[0];
+     }
+diff --git a/src/rb4/renderer/look.cpp b/src/rb4/renderer/look.cpp
+index feaaff38..85db7d5a 100644
+--- a/src/rb4/renderer/look.cpp
++++ b/src/rb4/renderer/look.cpp
+@@ -17,6 +17,66 @@ namespace {
+ 
+ std::mutex g_highway_mutex;
+ std::shared_ptr<const Bitmap> g_highway;
++std::mutex g_logos_mutex;
++std::array<std::shared_ptr<const Bitmap>, size_t(LogoPlace::Count)> g_logos;
++
++struct Rgba {
++    int w = 0, h = 0;
++    std::vector<u8> pixels;
++};
++bool Decode(std::span<const u8> file, Rgba& picture) {
++    int channels = 0;
++    constexpr int kLargest = 4096;
++    int& w = picture.w;
++    int& h = picture.h;
++    if (file.empty() || !stbi_info_from_memory(file.data(), int(file.size()), &w, &h, &channels) || w < 1 || h < 1 ||
++        w > kLargest || h > kLargest) {
++        return false;
++    }
++    stbi_uc* pixels = stbi_load_from_memory(file.data(), int(file.size()), &w, &h, &channels, 4);
++    if (!pixels) {
++        return false;
++    }
++    picture.pixels.assign(pixels, pixels + size_t(w) * size_t(h) * 4);
++    stbi_image_free(pixels);
++    return true;
++}
++
++// `logo` in a clear picture of w x h, as large as it goes in, its middle at `middle` of the height. Each pixel is the
++// average of what it covers, weighted by how much of it there is.
++std::vector<u8> Fit(const Rgba& logo, int w, int h, double middle) {
++    std::vector<u8> out(size_t(w) * size_t(h) * 4);
++    constexpr double kShare = 0.985;
++    const double step = std::max(logo.w / (w * kShare), logo.h / (h * kShare));
++    const double left = (logo.w - w * step) / 2, top = logo.h / 2.0 - h * step * middle;
++    for (int y = 0; y < h; ++y) {
++        const double y0 = top + y * step, y1 = std::min(y0 + step, double(logo.h));
++        for (int x = 0; x < w; ++x) {
++            const double x0 = left + x * step, x1 = std::min(x0 + step, double(logo.w));
++            double sum[4]{};
++            for (int py = std::max(int(std::floor(y0)), 0); py < y1; ++py) {
++                const double high = std::min(py + 1.0, y1) - std::max(double(py), y0);
++                for (int px = std::max(int(std::floor(x0)), 0); px < x1; ++px) {
++                    const u8* c = &logo.pixels[(size_t(py) * logo.w + px) * 4];
++                    const double part = high * (std::min(px + 1.0, x1) - std::max(double(px), x0)) * c[3];
++                    for (int i = 0; i < 3; ++i) {
++                        sum[i] += c[i] * part;
++                    }
++                    sum[3] += part;
++                }
++            }
++            if (sum[3] <= 0) {
++                continue;
++            }
++            u8* to = &out[(size_t(y) * w + x) * 4];
++            for (int i = 0; i < 3; ++i) {
++                to[i] = u8(std::min(sum[i] / sum[3] + 0.5, 255.0));
++            }
++            to[3] = u8(std::min(sum[3] / (step * step) + 0.5, 255.0));
++        }
++    }
++    return out;
++}
+ 
+ void Use(std::shared_ptr<const Bitmap> highway) {
+     std::scoped_lock lock{g_highway_mutex};
+@@ -65,22 +125,15 @@ std::shared_ptr<const Bitmap> LoadPicture(const std::filesystem::path& file) {
+     // Read here: stb opens no path with letters outside the system's code page.
+     std::ifstream stream(file, std::ios::binary);
+     const std::vector<char> bytes{std::istreambuf_iterator<char>(stream), {}};
+-    const auto* data = reinterpret_cast<const stbi_uc*>(bytes.data());
+-    int w = 0, h = 0, channels = 0;
+-    constexpr int kLargest = 4096;
+-    if (bytes.empty() || !stbi_info_from_memory(data, int(bytes.size()), &w, &h, &channels) || w < 1 || h < 1 ||
+-        w > kLargest || h > kLargest) {
+-        return nullptr;
+-    }
+-    stbi_uc* pixels = stbi_load_from_memory(data, int(bytes.size()), &w, &h, &channels, 4);
+-    if (!pixels) {
++    Rgba read;
++    if (!Decode({reinterpret_cast<const u8*>(bytes.data()), bytes.size()}, read)) {
+         return nullptr;
+     }
++    int w = read.w, h = read.h;
+     auto picture = std::make_shared<Bitmap>();
+     picture->width = u32(w);
+     picture->height = u32(h);
+-    picture->mips.emplace_back(pixels, pixels + size_t(w) * size_t(h) * 4);
+-    stbi_image_free(pixels);
++    picture->mips.push_back(std::move(read.pixels));
+     while (w > 1 || h > 1) {
+         const std::vector<u8>& from = picture->mips.back();
+         const int nw = std::max(w / 2, 1), nh = std::max(h / 2, 1);
+@@ -123,4 +176,34 @@ std::shared_ptr<const Bitmap> CurrentHighway() {
+     return g_highway;
+ }
+ 
++bool UseLogo(LogoPlace place, std::span<const u8> png) {
++    // The shapes of the game's own, at twice their size, and where the logo's middle is in them.
++    struct Shape {
++        int width, height;
++        double middle;
++    };
++    static constexpr Shape kShapes[] = {{2048, 512, 0.5}, {1448, 480, 0.42}};
++    static_assert(std::size(kShapes) == size_t(LogoPlace::Count));
++    Rgba logo;
++    if (!Decode(png, logo)) {
++        return false;
++    }
++    const Shape& shape = kShapes[size_t(place)];
++    auto picture = std::make_shared<Bitmap>();
++    picture->width = u32(shape.width);
++    picture->height = u32(shape.height);
++    constexpr int kMips = 4;
++    for (int mip = 0; mip < kMips; ++mip) {
++        picture->mips.push_back(Fit(logo, shape.width >> mip, shape.height >> mip, shape.middle));
++    }
++    std::scoped_lock lock{g_logos_mutex};
++    g_logos[size_t(place)] = std::move(picture);
++    return true;
++}
++
++std::shared_ptr<const Bitmap> CurrentLogo(LogoPlace place) {
++    std::scoped_lock lock{g_logos_mutex};
++    return g_logos[size_t(place)];
++}
++
+ } // namespace Rb4::Renderer
+diff --git a/src/rb4/renderer/look.h b/src/rb4/renderer/look.h
+index 6be5bb7f..46592b03 100644
+--- a/src/rb4/renderer/look.h
++++ b/src/rb4/renderer/look.h
+@@ -7,6 +7,7 @@
+ #include <atomic>
+ #include <filesystem>
+ #include <memory>
++#include <span>
+ #include <vector>
+ #include "common/types.h"
+ 
+@@ -42,4 +43,9 @@ void UseBlackHighway();
+ void UseShopHighway();
+ std::shared_ptr<const Bitmap> CurrentHighway(); // null: the track skin
+ 
++// Our logo in the place of the game's (its textures: backend.cpp's LogoOf).
++enum class LogoPlace { Title, MainMenu, Count, None = Count };
++bool UseLogo(LogoPlace place, std::span<const u8> png);       // false: cannot be read, and the logo stays
++std::shared_ptr<const Bitmap> CurrentLogo(LogoPlace place);   // null: the game's
++
+ } // namespace Rb4::Renderer
+diff --git a/src/rb4native/host/options.cpp b/src/rb4native/host/options.cpp
+index 6b74b46f..6af8a79b 100644
+--- a/src/rb4native/host/options.cpp
++++ b/src/rb4native/host/options.cpp
+@@ -23,6 +23,16 @@ fs::path ExeFolder() {
+     return folder;
+ }
+ 
++std::span<const std::uint8_t> LauncherResource(int id) {
++    // Opened for its resources only, none of its code runs; kept open, they are read there.
++    static const HMODULE launcher = LoadLibraryExW((ExeFolder() / "gxnova.dll").c_str(), nullptr,
++                                                   LOAD_LIBRARY_AS_IMAGE_RESOURCE | LOAD_LIBRARY_AS_DATAFILE);
++    const HRSRC info = launcher ? FindResourceW(launcher, MAKEINTRESOURCEW(id), MAKEINTRESOURCEW(10)) : nullptr;
++    const HGLOBAL data = info ? LoadResource(launcher, info) : nullptr;
++    if (!data) return {};
++    return {static_cast<const std::uint8_t*>(LockResource(data)), SizeofResource(launcher, info)};
++}
++
+ namespace {
+ 
+ std::string Trim(const std::string& s) {
+diff --git a/src/rb4native/host/options.h b/src/rb4native/host/options.h
+index 403808b4..80820051 100644
+--- a/src/rb4native/host/options.h
++++ b/src/rb4native/host/options.h
+@@ -4,7 +4,9 @@
+ 
+ #pragma once
+ 
++#include <cstdint>
+ #include <filesystem>
++#include <span>
+ #include <string>
+ 
+ namespace rb4 {
+@@ -15,6 +17,10 @@ std::filesystem::path ExeFolder();
+ /// rb4_options.toml's value for `key` ("" when it is not there), quotes and \ escapes removed.
+ std::string Option(const char* key);
+ 
++/// A file inside the launcher's gxnova.dll, next to the executable, by its number (its recomp_launcher/resources.h);
++/// empty when it is not there.
++std::span<const std::uint8_t> LauncherResource(int id);
++
+ /// user\ (or where the emulator's settings put it): home\<user>\savedata, trophy\ ...
+ std::filesystem::path UserFolder();
+ 
+diff --git a/src/rb4native/host/quit_prompt.cpp b/src/rb4native/host/quit_prompt.cpp
+index 5bd5cf37..a8338c58 100644
+--- a/src/rb4native/host/quit_prompt.cpp
++++ b/src/rb4native/host/quit_prompt.cpp
+@@ -15,6 +15,7 @@
+ #include <cstring>
+ #include <map>
+ #include <mutex>
++#include <span>
+ #include <string>
+ 
+ #include <imgui.h>
+@@ -192,18 +193,12 @@ bool g_fonts_tried = false;
+ void LoadFonts() {
+     g_fonts_tried = true;
+     ImFontAtlas* atlas = ImGui::GetIO().Fonts;
+-    // Opened for its resources only, none of its code runs; kept open, the atlas reads them there.
+-    const HMODULE launcher = LoadLibraryExW((ExeFolder() / "gxnova.dll").c_str(), nullptr,
+-                                            LOAD_LIBRARY_AS_IMAGE_RESOURCE | LOAD_LIBRARY_AS_DATAFILE);
+-    const auto load = [atlas, launcher](int id) -> ImFont* {
+-        const HRSRC info =
+-            launcher ? FindResourceW(launcher, MAKEINTRESOURCEW(id), MAKEINTRESOURCEW(10)) : nullptr;
+-        const HGLOBAL data = info ? LoadResource(launcher, info) : nullptr;
+-        if (!data) return nullptr;
++    const auto load = [atlas](int id) -> ImFont* {
++        const std::span<const u8> font = LauncherResource(id);
++        if (font.empty()) return nullptr;
+         ImFontConfig config;
+         config.FontDataOwnedByAtlas = false;
+-        return atlas->AddFontFromMemoryTTF(LockResource(data), static_cast<int>(SizeofResource(launcher, info)),
+-                                           32.0f, &config);
++        return atlas->AddFontFromMemoryTTF(const_cast<u8*>(font.data()), static_cast<int>(font.size()), 32.0f, &config);
+     };
+     // Its recomp_launcher/resources.h.
+     g_title_font = load(206);  // IDR_FONT_DISPLAY_SEMIBOLD: Oswald
+diff --git a/src/rb4native/host/start_menu.cpp b/src/rb4native/host/start_menu.cpp
+index 8c66076d..0d86ea41 100644
+--- a/src/rb4native/host/start_menu.cpp
++++ b/src/rb4native/host/start_menu.cpp
+@@ -317,6 +317,20 @@ SYSV Node* Highway(Node* result, Array* command) {
+     return result;
+ }
+ 
++// {rb4pc_menu_logo}: the main menu's logo, as its row's words. {rb4pc_menu_logo 1 list 3}: the next one first, and the
++// list's row 3 says so.
++SYSV Node* MenuLogo(Node* result, Array* command) {
++    const bool change = command->size > 3 && command->nodes[3].type == kInt;
++    if (change) {
++        NextMenuLogo();
++        SaveVisuals();
++    }
++    const Node words = Words(("Menu Logo: " + MenuLogoName()).c_str());
++    if (change) SetRow(command, u64(command->nodes[3].integer), words);
++    *result = words;
++    return result;
++}
++
+ // ---- The Stage page ----
+ // {rb4pc_stage_new}: whether the page is to make its rows, {rb4pc_stage 0} to 3 the first of them: not when it comes
+ // back from a row being changed, where the list is still there. {rb4pc_stage_open words list}: 1 when the row chosen is
+@@ -404,6 +418,7 @@ SYSV void RegisterFunctions(const char* name, void* function) {
+     reg(MakeSymbol("rb4pc_stage"), reinterpret_cast<void*>(static_cast<ScriptFunction*>(&Stage)));
+     reg(MakeSymbol("rb4pc_stage_open"), reinterpret_cast<void*>(static_cast<ScriptFunction*>(&StageOpen)));
+     reg(MakeSymbol("rb4pc_stage_move"), reinterpret_cast<void*>(static_cast<ScriptFunction*>(&StageMove)));
++    reg(MakeSymbol("rb4pc_menu_logo"), reinterpret_cast<void*>(static_cast<ScriptFunction*>(&MenuLogo)));
+     reg(MakeSymbol("rb4pc_performance"), reinterpret_cast<void*>(static_cast<ScriptFunction*>(&Performance)));
+ }
+ 
+diff --git a/src/rb4native/host/visuals.cpp b/src/rb4native/host/visuals.cpp
+index 49245c25..9db6f4c2 100644
+--- a/src/rb4native/host/visuals.cpp
++++ b/src/rb4native/host/visuals.cpp
+@@ -358,6 +358,25 @@ bool UseHighway(const std::string& name) {
+     return true;
+ }
+ 
++// ---- The logo ----
++struct Logo {
++    const char* name;
++    int resource;  // of the launcher (its resources.h, IDR_LOGO_)
++};
++constexpr Logo kLogos[] = {{"Color", 231},
++                           {"Color Outlined", 232},
++                           {"Black Outlined", 233},
++                           {"Black, White Text", 234},
++                           {"Black", 235}};
++constexpr size_t kTitleLogo = 2;
++size_t g_menu_logo = 0;
++
++void ShowLogo(Rb4::Renderer::LogoPlace place, size_t logo) {
++    if (!Rb4::Renderer::UseLogo(place, LauncherResource(kLogos[logo].resource))) {
++        Log("logo: %s could not be read (gxnova.dll next to the game)", kLogos[logo].name);
++    }
++}
++
+ // ---- The player's file, beside player 1's save: a line for each thing ----
+ std::filesystem::path File() {
+     return HomeFolder() / "1000" / "visuals.txt";
+@@ -384,6 +403,9 @@ void LoadVisuals() {
+         } else if (what == "highway") {
+             std::string name;
+             if (std::getline(file >> std::ws, name)) UseHighway(name);
++        } else if (what == "menu_logo") {
++            size_t logo = 0;
++            if (file >> logo && logo < std::size(kLogos)) g_menu_logo = logo;
+         } else {
+             LoadStage(what, file);
+         }
+@@ -447,6 +469,15 @@ void NextHighway() {
+     }
+ }
+ 
++std::string MenuLogoName() {
++    return kLogos[g_menu_logo].name;
++}
++
++void NextMenuLogo() {
++    g_menu_logo = (g_menu_logo + 1) % std::size(kLogos);
++    ShowLogo(Rb4::Renderer::LogoPlace::MainMenu, g_menu_logo);
++}
++
+ void SaveVisuals() {
+     std::ofstream file(File());
+     for (size_t i = 0; i < size_t(HudPiece::Count); ++i) {
+@@ -455,6 +486,7 @@ void SaveVisuals() {
+     }
+     for (u32 i = 0; i < kNoteLanes; ++i) file << "color " << i << ' ' << NoteColorName(i) << '\n';
+     file << "highway " << g_highway << '\n';
++    file << "menu_logo " << g_menu_logo << '\n';
+     SaveStage(file);
+ }
+ 
+@@ -486,6 +518,8 @@ void PatchVisuals() {
+     std::error_code error;
+     std::filesystem::create_directories(HighwayFolder(), error);
+     LoadVisuals();
++    ShowLogo(Rb4::Renderer::LogoPlace::Title, kTitleLogo);
++    ShowLogo(Rb4::Renderer::LogoPlace::MainMenu, g_menu_logo);
+     ApplyVisualSwitches();
+     ImGui::Layer::AddLayer(&g_badge_layer);
+     Log("visuals: the highway is %s", g_highway.c_str());
+diff --git a/src/rb4native/host/visuals.h b/src/rb4native/host/visuals.h
+index 901c0c1b..420e2a31 100644
+--- a/src/rb4native/host/visuals.h
++++ b/src/rb4native/host/visuals.h
+@@ -35,6 +35,10 @@ void ResetNoteColors();
+ std::string HighwayName();
+ void NextHighway();
+ 
++// Our logo on the main menu, in the place of the game's. (The title screen's is always "Black Outlined".)
++std::string MenuLogoName();
++void NextMenuLogo();
++
+ void SaveVisuals();
+ void ApplyVisualSwitches();  // of play_options.h: one was changed
+ void PatchVisuals();
+-- 
+2.43.0
+

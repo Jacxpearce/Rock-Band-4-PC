@@ -193,6 +193,9 @@ float3 Rb4Cookie2D(int cookieIndex, float2 uv)
 #if defined(HX_USE_TEXTURE_gShadowMaps) && defined(HX_USE_TEXTURE_gAmbientOcclusion)
 #define RB4_FWD_OPAQUE 1
 #define RB4_FWD_NAME Rb4TiledFwdLightingOpaque
+#if RAY_TRACING
+#include "RayTraced.hlsl"
+#endif
 #include "TiledFwdLightingBody.hlsl"
 #undef RB4_FWD_OPAQUE
 #undef RB4_FWD_NAME

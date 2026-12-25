@@ -39,7 +39,7 @@ std::optional<Rgba> Decode(IWICBitmapDecoder* decoder) {
   UINT width = 0, height = 0;
   if (SUCCEEDED(decoder->GetFrame(0, &frame)) &&
       SUCCEEDED(WICConvertBitmapSource(GUID_WICPixelFormat32bppRGBA, frame, &converted)) &&
-      SUCCEEDED(converted->GetSize(&width, &height)) && width > 0 && height > 0 && width <= 1024 && height <= 1024) {
+      SUCCEEDED(converted->GetSize(&width, &height)) && width > 0 && height > 0 && width <= 4096 && height <= 4096) {
     Rgba picture;
     picture.width = int(width);
     picture.height = int(height);

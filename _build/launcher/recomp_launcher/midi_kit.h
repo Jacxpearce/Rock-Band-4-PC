@@ -23,6 +23,7 @@ void Listen(const std::string& device);
 bool Open();      // listening
 bool Blocked();   // an input that another program holds
 Hit LastHit();
+std::vector<Hit> Together();  // the last hit and those within 30 ms before it: what one stroke set off, in order
 void EndFrame(bool game_running);  // stops listening once the rows are gone or the game runs
 
 }  // namespace launcher::midi_kit

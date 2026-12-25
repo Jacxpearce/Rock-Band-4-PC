@@ -44,7 +44,8 @@ extern HWND SDL_HelperWindow;
 
 // local variables
 static bool coinitialized = false;
-static LPDIRECTINPUT8 dinput = NULL;
+static bool dinput_enabled = false;
+static LPDIRECTINPUT8 dinput = NULL; // made when a controller is opened
 static bool has_broken_EZFRD64DLL = false;
 
 // Taken from Wine - Thanks!
@@ -264,37 +265,6 @@ static bool SDL_IsXInputDevice(Uint16 vendor_id, Uint16 product_id, const char *
     return false;
 }
 
-static bool QueryDeviceName(LPDIRECTINPUTDEVICE8 device, Uint16 vendor_id, Uint16 product_id, char **manufacturer_string, char **product_string)
-{
-    DIPROPSTRING dipstr;
-
-    if (!device || !manufacturer_string || !product_string) {
-        return false;
-    }
-
-#ifdef SDL_JOYSTICK_HIDAPI
-    *manufacturer_string = HIDAPI_GetDeviceManufacturerName(vendor_id, product_id);
-    *product_string = HIDAPI_GetDeviceProductName(vendor_id, product_id);
-    if (*product_string) {
-        return true;
-    }
-#endif
-
-    dipstr.diph.dwSize = sizeof(dipstr);
-    dipstr.diph.dwHeaderSize = sizeof(dipstr.diph);
-    dipstr.diph.dwObj = 0;
-    dipstr.diph.dwHow = DIPH_DEVICE;
-
-    if (FAILED(IDirectInputDevice8_GetProperty(device, DIPROP_PRODUCTNAME, &dipstr.diph))) {
-        return false;
-    }
-
-    *manufacturer_string = NULL;
-    *product_string = WIN_StringToUTF8W(dipstr.wsz);
-
-    return true;
-}
-
 static bool QueryDevicePath(LPDIRECTINPUTDEVICE8 device, char **device_path)
 {
     DIPROPGUIDANDPATH dippath;
@@ -399,14 +369,42 @@ DIEFFECT *CreateRumbleEffectData(Sint16 magnitude)
     return effect;
 }
 
+static LPDIRECTINPUT8 CreateDirectInput(void)
+{
+    LPDIRECTINPUT8 input = NULL;
+    HINSTANCE instance;
+    HRESULT result;
+
+    result = CoCreateInstance(&CLSID_DirectInput8, NULL, CLSCTX_INPROC_SERVER,
+                              &IID_IDirectInput8, (LPVOID *)&input);
+    if (FAILED(result)) {
+        SetDIerror("CoCreateInstance", result);
+        return NULL;
+    }
+
+    // Because we used CoCreateInstance, we need to Initialize it, first.
+    instance = GetModuleHandle(NULL);
+    if (!instance) {
+        IDirectInput8_Release(input);
+        SDL_SetError("GetModuleHandle() failed with error code %lu.", GetLastError());
+        return NULL;
+    }
+    result = IDirectInput8_Initialize(input, instance, DIRECTINPUT_VERSION);
+    if (FAILED(result)) {
+        IDirectInput8_Release(input);
+        SetDIerror("IDirectInput::Initialize", result);
+        return NULL;
+    }
+    return input;
+}
+
 bool SDL_DINPUT_JoystickInit(void)
 {
     HRESULT result;
-    HINSTANCE instance;
 
     if (!SDL_GetHintBoolean(SDL_HINT_JOYSTICK_DIRECTINPUT, true)) {
         // In some environments, IDirectInput8_Initialize / _EnumDevices can take a minute even with no controllers.
-        dinput = NULL;
+        dinput_enabled = false;
         return true;
     }
 
@@ -417,27 +415,7 @@ bool SDL_DINPUT_JoystickInit(void)
 
     coinitialized = true;
 
-    result = CoCreateInstance(&CLSID_DirectInput8, NULL, CLSCTX_INPROC_SERVER,
-                              &IID_IDirectInput8, (LPVOID *)&dinput);
-
-    if (FAILED(result)) {
-        return SetDIerror("CoCreateInstance", result);
-    }
-
-    // Because we used CoCreateInstance, we need to Initialize it, first.
-    instance = GetModuleHandle(NULL);
-    if (!instance) {
-        IDirectInput8_Release(dinput);
-        dinput = NULL;
-        return SDL_SetError("GetModuleHandle() failed with error code %lu.", GetLastError());
-    }
-    result = IDirectInput8_Initialize(dinput, instance, DIRECTINPUT_VERSION);
-
-    if (FAILED(result)) {
-        IDirectInput8_Release(dinput);
-        dinput = NULL;
-        return SetDIerror("IDirectInput::Initialize", result);
-    }
+    dinput_enabled = true;
 
 #ifdef _WIN64
     if (SDL_GetHintBoolean("SDL_JOYSTICK_CHECK_EZFRD64", true)) {
@@ -475,8 +453,192 @@ static int GetSteamVirtualGamepadSlot(Uint16 vendor_id, Uint16 product_id, const
     return slot;
 }
 
-// helper function for direct input, gets called for each connected joystick
-static BOOL CALLBACK EnumJoystickDetectCallback(LPCDIDEVICEINSTANCE pDeviceInstance, LPVOID pContext)
+/* Altered for the Rock Band 4 launcher: SDL scans the devices on the thread that updates the joysticks, which is
+   the window's. DirectInput asks each HID device for its strings, and one that does not answer is waited for: 10
+   seconds a scan on some PCs, two or three scans for each controller connected or disconnected, and the window hung.
+   The scan has a thread of its own here, with a DirectInput of its own. The joysticks change when it is done; until
+   then they are the last scan's. XInput controllers are not found by it and come and go at once. */
+typedef struct DI_ScannedDevice
+{
+    DIDEVICEINSTANCE instance;
+    char *path;
+    char *product_string;
+    Uint16 vendor;
+    Uint16 product;
+    struct DI_ScannedDevice *next;
+} DI_ScannedDevice;
+
+typedef struct
+{
+    LPDIRECTINPUT8 dinput;
+    DI_ScannedDevice *devices;
+    DI_ScannedDevice *last;
+} DI_Scan;
+
+static SDL_SpinLock scan_lock = 0;
+static bool scan_running = false;            // under the lock
+static bool scan_again = false;              // under the lock: something changed since the running one started
+static bool scan_finished = false;           // under the lock: scan_result is new
+static DI_ScannedDevice *scan_result = NULL; // under the lock
+static DI_ScannedDevice *scan_devices = NULL; // the last scan's, for the joystick functions alone
+
+static void FreeScannedDevices(DI_ScannedDevice *device)
+{
+    while (device) {
+        DI_ScannedDevice *next = device->next;
+        SDL_free(device->path);
+        SDL_free(device->product_string);
+        SDL_free(device);
+        device = next;
+    }
+}
+
+// Called for each device on the scan's thread: nothing of SDL's joysticks here, they have their own lock.
+static BOOL CALLBACK ScanDeviceCallback(LPCDIDEVICEINSTANCE pDeviceInstance, LPVOID pContext)
+{
+    DI_Scan *scan = (DI_Scan *)pContext;
+    LPDIRECTINPUTDEVICE8 device = NULL;
+    DI_ScannedDevice *found;
+    DIPROPSTRING dipstr;
+
+    // We are only supporting HID devices.
+    if (!(pDeviceInstance->dwDevType & DIDEVTYPE_HID)) {
+        return DIENUM_CONTINUE;
+    }
+    if (FAILED(IDirectInput8_CreateDevice(scan->dinput, &pDeviceInstance->guidInstance, &device, NULL))) {
+        return DIENUM_CONTINUE;
+    }
+
+    found = (DI_ScannedDevice *)SDL_calloc(1, sizeof(*found));
+    if (found) {
+        SDL_memcpy(&found->instance, pDeviceInstance, sizeof(DIDEVICEINSTANCE));
+        if (QueryDevicePath(device, &found->path) && found->path &&
+            QueryDeviceInfo(device, &found->vendor, &found->product)) {
+            dipstr.diph.dwSize = sizeof(dipstr);
+            dipstr.diph.dwHeaderSize = sizeof(dipstr.diph);
+            dipstr.diph.dwObj = 0;
+            dipstr.diph.dwHow = DIPH_DEVICE;
+            if (SUCCEEDED(IDirectInputDevice8_GetProperty(device, DIPROP_PRODUCTNAME, &dipstr.diph))) {
+                found->product_string = WIN_StringToUTF8W(dipstr.wsz);
+            }
+            if (scan->last) {
+                scan->last->next = found;
+            } else {
+                scan->devices = found;
+            }
+            scan->last = found;
+        } else {
+            FreeScannedDevices(found);
+        }
+    }
+
+    IDirectInputDevice8_Release(device);
+    return DIENUM_CONTINUE; // get next device, please
+}
+
+static int SDLCALL ScanThread(void *data)
+{
+    const HRESULT coinit = WIN_CoInitialize();
+    bool again = true;
+
+    while (again) {
+        DI_Scan scan;
+        DI_ScannedDevice *old = NULL;
+        bool complete = false;
+
+        SDL_zero(scan);
+        scan.dinput = CreateDirectInput();
+        if (scan.dinput) {
+            complete = SUCCEEDED(IDirectInput8_EnumDevices(scan.dinput, DI8DEVCLASS_GAMECTRL, ScanDeviceCallback, &scan, DIEDFL_ATTACHEDONLY));
+            IDirectInput8_Release(scan.dinput);
+        }
+
+        SDL_LockSpinlock(&scan_lock);
+        if (complete) {
+            old = scan_result;
+            scan_result = scan.devices;
+            scan_finished = true;
+        } else {
+            old = scan.devices; // the last scan's stay
+        }
+        again = scan_again;
+        scan_again = false;
+        scan_running = again;
+        SDL_UnlockSpinlock(&scan_lock);
+        FreeScannedDevices(old);
+    }
+
+    if (SUCCEEDED(coinit)) {
+        WIN_CoUninitialize();
+    }
+    return 0;
+}
+
+void SDL_DINPUT_JoystickStartScan(void)
+{
+    SDL_Thread *thread;
+    bool start;
+
+    if (!dinput_enabled) {
+        return;
+    }
+
+    SDL_LockSpinlock(&scan_lock);
+    start = !scan_running;
+    scan_running = true;
+    scan_again = !start;
+    SDL_UnlockSpinlock(&scan_lock);
+    if (!start) {
+        return;
+    }
+
+    thread = SDL_CreateThread(ScanThread, "SDL_dinput", NULL);
+    if (thread) {
+        SDL_DetachThread(thread); // never waited for: it can take a while, also as the joysticks are closed
+    } else {
+        ScanThread(NULL);
+    }
+}
+
+// Whether a scan is done that SDL_DINPUT_JoystickTakeScan has not taken, after waiting for one at most this long.
+bool SDL_DINPUT_JoystickWaitScan(Uint32 timeout_ms)
+{
+    const Uint64 end = SDL_GetTicks() + timeout_ms;
+
+    for (;;) {
+        bool finished, running;
+
+        SDL_LockSpinlock(&scan_lock);
+        finished = scan_finished;
+        running = scan_running;
+        SDL_UnlockSpinlock(&scan_lock);
+        if (finished || !running || SDL_GetTicks() >= end) {
+            return finished;
+        }
+        SDL_Delay(5);
+    }
+}
+
+// Takes the devices of a scan that is done; false when there is no new one.
+bool SDL_DINPUT_JoystickTakeScan(void)
+{
+    DI_ScannedDevice *old = NULL;
+    bool taken;
+
+    SDL_LockSpinlock(&scan_lock);
+    taken = scan_finished;
+    if (taken) {
+        old = scan_devices;
+        scan_devices = scan_result;
+        scan_result = NULL;
+        scan_finished = false;
+    }
+    SDL_UnlockSpinlock(&scan_lock);
+    FreeScannedDevices(old);
+    return taken;
+}
+
+static void DetectScannedDevice(const DI_ScannedDevice *scanned, JoyStick_DeviceData **pContext)
 {
 #define CHECK(expression)  \
     {                      \
@@ -485,27 +647,28 @@ static BOOL CALLBACK EnumJoystickDetectCallback(LPCDIDEVICEINSTANCE pDeviceInsta
     }
     JoyStick_DeviceData *pNewJoystick = NULL;
     JoyStick_DeviceData *pPrevJoystick = NULL;
-    Uint16 vendor = 0;
-    Uint16 product = 0;
-    Uint16 version = 0;
-    char *hidPath = NULL;
+    const Uint16 vendor = scanned->vendor;
+    const Uint16 product = scanned->product;
+    const Uint16 version = 0;
+    const char *hidPath = scanned->path;
     char *manufacturer_string = NULL;
     char *product_string = NULL;
-    LPDIRECTINPUTDEVICE8 device = NULL;
 
-    // We are only supporting HID devices.
-    CHECK(pDeviceInstance->dwDevType & DIDEVTYPE_HID);
-
-    CHECK(SUCCEEDED(IDirectInput8_CreateDevice(dinput, &pDeviceInstance->guidInstance, &device, NULL)));
-    CHECK(QueryDevicePath(device, &hidPath));
-    CHECK(QueryDeviceInfo(device, &vendor, &product));
-    CHECK(QueryDeviceName(device, vendor, product, &manufacturer_string, &product_string));
+#ifdef SDL_JOYSTICK_HIDAPI
+    manufacturer_string = HIDAPI_GetDeviceManufacturerName(vendor, product);
+    product_string = HIDAPI_GetDeviceProductName(vendor, product);
+#endif
+    if (!product_string) {
+        CHECK(scanned->product_string);
+        product_string = SDL_strdup(scanned->product_string);
+        CHECK(product_string);
+    }
 
     CHECK(!SDL_IsXInputDevice(vendor, product, hidPath));
     CHECK(!SDL_ShouldIgnoreJoystick(vendor, product, version, product_string));
     CHECK(!SDL_JoystickHandledByAnotherDriver(&SDL_WINDOWS_JoystickDriver, vendor, product, version, product_string));
 
-    pNewJoystick = *(JoyStick_DeviceData **)pContext;
+    pNewJoystick = *pContext;
     while (pNewJoystick) {
         // update GUIDs of joysticks with matching paths, in case they're not open yet
         if (SDL_strcmp(pNewJoystick->path, hidPath) == 0) {
@@ -517,7 +680,7 @@ static BOOL CALLBACK EnumJoystickDetectCallback(LPCDIDEVICEINSTANCE pDeviceInsta
             }
 
             // Update with new guid/etc, if it has changed
-            SDL_memcpy(&pNewJoystick->dxdevice, pDeviceInstance, sizeof(DIDEVICEINSTANCE));
+            SDL_memcpy(&pNewJoystick->dxdevice, &scanned->instance, sizeof(DIDEVICEINSTANCE));
 
             pNewJoystick->pNext = SYS_Joystick;
             SYS_Joystick = pNewJoystick;
@@ -535,7 +698,7 @@ static BOOL CALLBACK EnumJoystickDetectCallback(LPCDIDEVICEINSTANCE pDeviceInsta
 
     pNewJoystick->steam_virtual_gamepad_slot = GetSteamVirtualGamepadSlot(vendor, product, hidPath);
     SDL_strlcpy(pNewJoystick->path, hidPath, SDL_arraysize(pNewJoystick->path));
-    SDL_memcpy(&pNewJoystick->dxdevice, pDeviceInstance, sizeof(DIDEVICEINSTANCE));
+    SDL_memcpy(&pNewJoystick->dxdevice, &scanned->instance, sizeof(DIDEVICEINSTANCE));
 
     pNewJoystick->joystickname = SDL_CreateJoystickName(vendor, product, manufacturer_string, product_string);
     CHECK(pNewJoystick->joystickname);
@@ -555,81 +718,38 @@ err:
         SDL_free(pNewJoystick);
     }
 
-    SDL_free(hidPath);
     SDL_free(manufacturer_string);
     SDL_free(product_string);
-
-    if (device) {
-        IDirectInputDevice8_Release(device);
-    }
-
-    return DIENUM_CONTINUE; // get next device, please
 #undef CHECK
 }
 
 void SDL_DINPUT_JoystickDetect(JoyStick_DeviceData **pContext)
 {
-    if (!dinput) {
+    const DI_ScannedDevice *scanned;
+
+    if (!dinput_enabled) {
         return;
     }
 
-    IDirectInput8_EnumDevices(dinput, DI8DEVCLASS_GAMECTRL, EnumJoystickDetectCallback, pContext, DIEDFL_ATTACHEDONLY);
-}
-
-// helper function for direct input, gets called for each connected joystick
-typedef struct
-{
-    Uint16 vendor;
-    Uint16 product;
-    bool present;
-} Joystick_PresentData;
-
-static BOOL CALLBACK EnumJoystickPresentCallback(LPCDIDEVICEINSTANCE pDeviceInstance, LPVOID pContext)
-{
-#define CHECK(expression)  \
-    {                      \
-        if (!(expression)) \
-            goto err;      \
+    for (scanned = scan_devices; scanned; scanned = scanned->next) {
+        DetectScannedDevice(scanned, pContext);
     }
-    Joystick_PresentData *pData = (Joystick_PresentData *)pContext;
-    Uint16 vendor = 0;
-    Uint16 product = 0;
-    LPDIRECTINPUTDEVICE8 device = NULL;
-    BOOL result = DIENUM_CONTINUE;
-
-    // We are only supporting HID devices.
-    CHECK(pDeviceInstance->dwDevType & DIDEVTYPE_HID);
-
-    CHECK(SUCCEEDED(IDirectInput8_CreateDevice(dinput, &pDeviceInstance->guidInstance, &device, NULL)));
-    CHECK(QueryDeviceInfo(device, &vendor, &product));
-
-    if (vendor == pData->vendor && product == pData->product) {
-        pData->present = true;
-        result = DIENUM_STOP; // found it
-    }
-
-err:
-    if (device) {
-        IDirectInputDevice8_Release(device);
-    }
-
-    return result;
-#undef CHECK
 }
 
 bool SDL_DINPUT_JoystickPresent(Uint16 vendor_id, Uint16 product_id, Uint16 version_number)
 {
-    Joystick_PresentData data;
+    const DI_ScannedDevice *scanned;
 
-    if (!dinput) {
+    if (!dinput_enabled) {
         return false;
     }
 
-    data.vendor = vendor_id;
-    data.product = product_id;
-    data.present = false;
-    IDirectInput8_EnumDevices(dinput, DI8DEVCLASS_GAMECTRL, EnumJoystickPresentCallback, &data, DIEDFL_ATTACHEDONLY);
-    return data.present;
+    for (scanned = scan_devices; scanned; scanned = scanned->next) {
+        if (scanned->vendor == vendor_id && scanned->product == product_id) {
+            return true;
+        }
+    }
+    return false;
 }
 
 static BOOL CALLBACK EnumDevObjectsCallback(LPCDIDEVICEOBJECTINSTANCE pDeviceObject, LPVOID pContext)
@@ -778,6 +898,13 @@ bool SDL_DINPUT_JoystickOpen(SDL_Joystick *joystick, JoyStick_DeviceData *joysti
     SDL_zero(dipdw);
     dipdw.diph.dwSize = sizeof(DIPROPDWORD);
     dipdw.diph.dwHeaderSize = sizeof(DIPROPHEADER);
+
+    if (!dinput) {
+        dinput = CreateDirectInput();
+        if (!dinput) {
+            return false;
+        }
+    }
 
     result =
         IDirectInput8_CreateDevice(dinput,
@@ -1186,6 +1313,8 @@ void SDL_DINPUT_JoystickQuit(void)
         IDirectInput8_Release(dinput);
         dinput = NULL;
     }
+    // A scan still running ends by itself; its result is for the next time.
+    dinput_enabled = false;
 
     if (coinitialized) {
         WIN_CoUninitialize();
@@ -1200,6 +1329,20 @@ typedef struct JoyStick_DeviceData JoyStick_DeviceData;
 bool SDL_DINPUT_JoystickInit(void)
 {
     return true;
+}
+
+void SDL_DINPUT_JoystickStartScan(void)
+{
+}
+
+bool SDL_DINPUT_JoystickWaitScan(Uint32 timeout_ms)
+{
+    return false;
+}
+
+bool SDL_DINPUT_JoystickTakeScan(void)
+{
+    return false;
 }
 
 void SDL_DINPUT_JoystickDetect(JoyStick_DeviceData **pContext)

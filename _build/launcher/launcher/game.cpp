@@ -16,6 +16,8 @@ const GameTexts& GameTextsFor(uint32_t) {
                   "Star sound", "The ding each time the band earns a star in a song.",
                   "Song title stays on screen", "The song's title and artist, for the whole song.",
                   "Lyrics", "The song's words at the top of the screen while you play, as karaoke.",
+                  "Rock Band 4 font", "The lyrics in the game's own font.",
+                  "Box behind the lyrics", "A black box behind the words, so they are easier to read.",
                   "Skip the intro", "The game opens on its title screen, without the logo's movie."},
       .toggle_help = {"While Discord is open on this PC, your profile shows Playing Rock Band 4, with the main menu "
                       "or the song you play (its title, artist and time). Off: Discord shows nothing from the game.",
@@ -32,6 +34,10 @@ const GameTexts& GameTextsFor(uint32_t) {
                       "On, the line being sung is at the top of the screen, its words lighting up in time, and the next "
                       "line under it. For songs with vocals. When someone in the band sings, the game shows its own "
                       "instead. It applies the next time the game starts.",
+                      "On, the lyrics are in the font the game shows its own in, read from your game's files. Off: the "
+                      "launcher's font. It applies the next time the game starts.",
+                      "On, the words are on a dark box. Off: only the words, with a thin dark edge. It applies the next "
+                      "time the game starts.",
                       "On, the game goes from the rating to its title screen as soon as it has loaded what it "
                       "needs, without the Harmonix logo's movie. Off: as on the console."},
       .choices = {"Player 1's instrument", "What the game sees player 1's controller as.",
@@ -56,10 +62,14 @@ const GameTexts& GameTextsFor(uint32_t) {
                   "Depth of field", "The blur behind or before what the camera looks at.",
                   "Antialiasing", "Smooths jagged edges. CMAA is the game's own.",
                   "Texture sharpness", "Clearer textures in the distance.",
+                  "Ray tracing", "Stage lights cast real shadows. For RTX and RX 6000 cards or newer.",
                   "HDR", "Brighter lights on an HDR screen. Turn on HDR in Windows too.",
                   "HDR white", "How bright white is, in nits: menus, text and the highway.",
                   "HDR peak", "The brightest your screen gets, in nits.",
-                  "On-screen buttons", "The buttons the game and the launcher show."},
+                  "On-screen buttons", "The buttons the game and the launcher show.",
+                  "Launcher logo", "The logo on the Home page.",
+                  "Guitar timing", "How strict the game is with guitar and bass notes.",
+                  "Guitar effects switch", "The sound effect picked by a Rock Band guitar's five-way switch."},
       .choice_help = {
           "Vocals: a controller as the game's own, for a player who sings (with the microphone chosen on the "
           "Controls tab) or only uses the menus. Guitar: a guitar the PC sees as a controller (an Xbox 360 guitar, "
@@ -97,6 +107,9 @@ const GameTexts& GameTextsFor(uint32_t) {
           "every render resolution. FXAA is a little faster and softer. Off is the fastest, with jagged edges.",
           "Reads textures at a finer detail level than the game does. Sharpest can shimmer when the camera moves. "
           "Anisotropic filtering (below) goes well with it.",
+          "Experimental. The stage lights' shadows, and the darker corners where things meet, are found with rays through "
+          "the stage, the crowd and the band. It needs a graphics card with ray tracing (NVIDIA RTX, AMD RX 6000, Intel "
+          "Arc, or newer) and makes the game slower; on another card it stays off. It applies the next time the game starts.",
           "Shows lights brighter than white on an HDR screen. HDR must be on in Windows (Settings > System > Display); "
           "without it the game stays in SDR. AMD FSR 1 and Sharpening do not apply in HDR.",
           "How bright white is in the menus, the text and the highway. 200 suits most rooms; higher for a bright one.",
@@ -104,7 +117,16 @@ const GameTexts& GameTextsFor(uint32_t) {
           "Too high, and the brightest lights lose their detail.",
           "Colors: the game shows green, red, yellow, blue and orange without letters, the launcher your controller's "
           "buttons. Automatic: both show the buttons of the controller you used last. The others always show that "
-          "controller's buttons. In the game it applies the next time it starts."},
+          "controller's buttons. In the game it applies the next time it starts.",
+          "The logo on the launcher's Home page. The one on the game's main menu is chosen in the game: the Start menu's "
+          "RB4PC Settings, Visuals, Menu Logo.",
+          "Rock Band 4: the game's own. Casual: close to Clone Hero, and easier. Fast notes keep a window of 140 ms (the "
+          "game shrinks it to the gap between two notes), a HOPO's fret can be pressed any time after the note before it "
+          "(infinite front end), a wrong fret does not spoil the next HOPO, and a strum waits a little longer for its "
+          "frets. For guitar and bass, also online, but not with Precision Mode or Drunk Mode on. It applies the next time the game starts.",
+          "The guitar's own: the switch on a Rock Band guitar picks the effect. The others keep one effect, or none, and the "
+          "game no longer listens to the switch: for guitars that have none and change the effect when tilted, such as "
+          "the Guitar Hero X-plorer. Tilting for Overdrive still works. It applies the next time the game starts."},
       .choice_values = {{{"Vocals", "Guitar", "Drums"},
                          {"Vocals", "Guitar", "Drums"},
                          {"Vocals", "Guitar", "Drums"},
@@ -128,9 +150,13 @@ const GameTexts& GameTextsFor(uint32_t) {
                          {"Off", "FXAA", "CMAA"},
                          {"Game's own", "Sharper", "Sharpest"},
                          {"Off", "On"},
+                         {"Off", "On"},
                          {},
                          {},
-                         {"Colors", "Automatic", "Xbox", "PlayStation", "Steam Deck", "Nintendo Switch"}}},
+                         {"Colors", "Automatic", "Xbox", "PlayStation", "Steam Deck", "Nintendo Switch"},
+                         {"Color", "Color outlined", "Black outlined", "Black, white text", "Black"},
+                         {"Rock Band 4", "Casual"},
+                         {"The guitar's own", "No effect", "Wah-wah", "Echo", "Vibe", "Chorus"}}},
       .extracting_title = "Installing the game",
       .extracting_text =
           "RB4.exe installs the game, its update and its add-ons from your packages. This takes 10 to 30 "
