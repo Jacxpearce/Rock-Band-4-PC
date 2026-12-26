@@ -1,0 +1,114 @@
+From 1402d57d5d420d3d6dfa037f8b37cdd0db78ca97 Mon Sep 17 00:00:00 2001
+From: RB4Recomp <rb4@local>
+Date: Tue, 22 Dec 2026 21:00:33 +0000
+Subject: [PATCH 1/4] core: on Linux, reserve the address space around what is
+ already mapped (the game image, the code near it)
+
+Linux reserved the whole range with one MAP_FIXED mapping, over RB4Native's game image and the code it places near it (mapped before the address space is made). Only the gaps are reserved now, and the mappings kept are left out of the usable regions, as on Windows where they were never reserved.
+---
+ src/core/address_space.cpp | 61 +++++++++++++++++++++++++++++++++++++-
+ 1 file changed, 60 insertions(+), 1 deletion(-)
+
+diff --git a/src/core/address_space.cpp b/src/core/address_space.cpp
+index 3b4cec2c..0d946532 100644
+--- a/src/core/address_space.cpp
++++ b/src/core/address_space.cpp
+@@ -1,6 +1,8 @@
+ // SPDX-FileCopyrightText: Copyright 2024-2026 shadPS4 Emulator Project
+ // SPDX-License-Identifier: GPL-2.0-or-later
+ 
++#include <algorithm>
++#include <cstdio>
+ #include <map>
+ #include <span>
+ #include <vector>
+@@ -639,6 +641,43 @@ enum PosixPageProtection {
+     PAGE_EXECUTE_READWRITE = PROT_EXEC | PROT_READ | PROT_WRITE
+ };
+ 
++#if defined(__linux__) && defined(ARCH_X86_64)
++// Maps [base, base + size) with `flags` (MAP_FIXED among them) wherever nothing is mapped yet:
++// the mappings already there stay as they are, listed in `used`. Returns base, or MAP_FAILED.
++static u8* ReserveAroundExisting(VAddr base, u64 size, int prot, int flags,
++                                 std::vector<std::pair<VAddr, VAddr>>& used) {
++    const VAddr end = base + size;
++    used.clear();
++    if (FILE* maps = std::fopen("/proc/self/maps", "r")) {
++        char line[512];
++        while (std::fgets(line, sizeof(line), maps)) {
++            unsigned long long start = 0, stop = 0;
++            if (std::sscanf(line, "%llx-%llx", &start, &stop) == 2 && stop > base && start < end) {
++                used.emplace_back(std::max<VAddr>(start, base), std::min<VAddr>(stop, end));
++            }
++        }
++        std::fclose(maps);
++    }
++    const auto reserve = [&](VAddr from, VAddr to) {
++        return to <= from ||
++               mmap(reinterpret_cast<void*>(from), to - from, prot, flags, -1, 0) != MAP_FAILED;
++    };
++    VAddr at = base;
++    for (const auto& [start, stop] : used) { // in address order, as the kernel lists them
++        if (!reserve(at, start)) {
++            return static_cast<u8*>(MAP_FAILED);
++        }
++        at = std::max(at, stop);
++        LOG_INFO(Kernel_Vmm, "Kept an existing mapping in the address space: {:#x} - {:#x}", start,
++                 stop - 1);
++    }
++    if (!reserve(at, end)) {
++        return static_cast<u8*>(MAP_FAILED);
++    }
++    return reinterpret_cast<u8*>(base);
++}
++#endif
++
+ [[nodiscard]] constexpr PosixPageProtection ToPosixProt(Core::MemoryProt prot) {
+     const bool read =
+         True(prot & Core::MemoryProt::CpuRead) || True(prot & Core::MemoryProt::GpuRead);
+@@ -701,7 +740,16 @@ struct AddressSpace::Impl {
+             mmap(reinterpret_cast<void*>(USER_MIN), user_size, protection_flags, map_flags, -1, 0));
+ #else
+         const auto virtual_size = system_managed_size + system_reserved_size + user_size;
+-#if defined(ARCH_X86_64) && !defined(__FreeBSD__)
++#if defined(__linux__) && defined(ARCH_X86_64)
++        // Mappings already in the range (RB4Native's game image and the code placed near it,
++        // mapped before the address space is made) are kept: only the gaps between them are
++        // reserved, as the Windows code reserves only the free regions it finds.
++        const auto virtual_base = ReserveAroundExisting(SYSTEM_MANAGED_MIN, virtual_size,
++                                                        protection_flags, map_flags, kept);
++        system_managed_base = virtual_base;
++        system_reserved_base = reinterpret_cast<u8*>(SYSTEM_RESERVED_MIN);
++        user_base = reinterpret_cast<u8*>(USER_MIN);
++#elif defined(ARCH_X86_64) && !defined(__FreeBSD__)
+         const auto virtual_base =
+             reinterpret_cast<u8*>(mmap(reinterpret_cast<void*>(SYSTEM_MANAGED_MIN), virtual_size,
+                                        protection_flags, map_flags, -1, 0));
+@@ -823,6 +871,8 @@ struct AddressSpace::Impl {
+     }
+ 
+     int backing_fd;
++    // The mappings found in the range when it was reserved, left as they were.
++    std::vector<std::pair<VAddr, VAddr>> kept;
+     u8* backing_base{};
+     u8* system_managed_base{};
+     u64 system_managed_size{};
+@@ -906,6 +956,15 @@ boost::icl::interval_set<VAddr> AddressSpace::GetUsableRegions() {
+     reserved_regions.insert({system_managed_addr, system_managed_addr + system_managed_size});
+     reserved_regions.insert({system_reserved_addr, system_reserved_addr + system_reserved_size});
+     reserved_regions.insert({user_addr, user_addr + user_size});
++#if defined(__linux__) && defined(ARCH_X86_64)
++    // Not what was mapped before the address space was made (as on Windows, where it was never
++    // reserved), widened to Windows' 64 KiB granularity: the memory manager's areas of it
++    // (AdoptPrebuiltAreas) are rounded out to 16 KiB.
++    for (const auto& [start, stop] : impl->kept) {
++        reserved_regions.erase(boost::icl::interval<VAddr>::right_open(
++            Common::AlignDown(start, 64_KB), Common::AlignUp(stop, 64_KB)));
++    }
++#endif
+     return reserved_regions;
+ #endif
+ }
+-- 
+2.53.0
+

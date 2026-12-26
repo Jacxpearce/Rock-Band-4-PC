@@ -83,7 +83,11 @@ void App::OnlineBoard(const ImRect& window) {
   constexpr Type kText{Font::kUiRegular, 17};
   std::error_code ec;
   const bool there = std::filesystem::exists(exe_dir_ / L"online" / L"online.cmd", ec);
+#ifdef _WIN32
   const bool enabled = !game_running_ && !online_.Stopping() && (there || o.online_play);
+#else
+  const bool enabled = false;  // online's scripts are Windows' (.cmd, PowerShell): on Linux not yet
+#endif
   const float left = window.Min.x + Px(72.0f);
   const float right = window.Max.x - Px(72.0f);
   float y = window.Min.y + Px(150.0f);
@@ -106,12 +110,16 @@ void App::OnlineBoard(const ImRect& window) {
   const ImVec2 toggle(card.Max.x - Px(24.0f + 52.0f), cy - Px(15.0f));
   DrawToggle(toggle, o.online_play, enabled, false, state.hovered);
   const bool ready = !online_.Ready().empty();
+#ifndef _WIN32
+  const char* status = "Windows-only for now: it is coming to Linux later.";
+#else
   const char* status = !there          ? "The online folder is missing next to the launcher. Unzip the whole release again."
                        : online_.Stopping() ? "Turning off..."
                        : ready         ? "On. Press Play on Home, then open the online menu in the game."
                        : running       ? "Connecting..."
                        : o.online_play      ? "It stopped: see below. Turn it off and on to try again."
                                        : "Off. Steam has to be open and signed in.";
+#endif
   const float tx = tile.Max.x + Px(20.0f);
   LabelMid(kName, tx, cy - Px(15.0f), col::kText, "Online with Steam friends");
   LabelMid(kText, tx, cy + Px(16.0f), ready ? ink::kGreen : ink::kWarmQuiet, Ellipsize(kText, status, toggle.x - Px(24.0f) - tx));

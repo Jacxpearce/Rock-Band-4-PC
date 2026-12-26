@@ -2,12 +2,18 @@
 
 #include "save_backups.h"
 
+#ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
 #include <windows.h>
 #include <bcrypt.h>
 #include <tlhelp32.h>
+#else
+#include <cerrno>
+#include <cstdio>
+#include "posix.h"
+#endif
 
 #include <toml.hpp>
 
@@ -33,6 +39,31 @@ constexpr wchar_t kInfoFile[] = L"backup.toml";
 constexpr wchar_t kFilesFolder[] = L"files";
 // "Before restoring" and "before changing version": their newest one only.
 constexpr int kKeepSafety = 1;
+
+// A file or folder moved, replacing what is there with `replace` (written through); without it, failing when the
+// target exists (Windows' MoveFileExW).
+bool MoveTo(const fs::path& from, const fs::path& to, bool replace) {
+#ifdef _WIN32
+  return MoveFileExW(from.c_str(), to.c_str(), replace ? MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH : 0) != 0;
+#else
+  if (replace) return posix::Replace(from, to);
+  std::error_code ec;
+  if (fs::exists(fs::symlink_status(to, ec))) {
+    errno = EEXIST;
+    return false;
+  }
+  return std::rename(from.c_str(), to.c_str()) == 0;
+#endif
+}
+
+// The last error of a failed call, for the log.
+unsigned long LastError() {
+#ifdef _WIN32
+  return GetLastError();
+#else
+  return static_cast<unsigned long>(errno);
+#endif
+}
 
 std::string ToUtf8(const fs::path& path) {
   std::u8string text = path.generic_u8string();
@@ -80,6 +111,7 @@ std::vector<fs::path> Sources(const Location& location, const fs::path&) {
 // Whether the game runs, started from here or not (online play's scripts start it themselves).
 bool GameRuns() {
   bool runs = false;
+#ifdef _WIN32
   const HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
   if (snapshot == INVALID_HANDLE_VALUE) return false;
   PROCESSENTRY32W entry{};
@@ -89,6 +121,14 @@ bool GameRuns() {
            _wcsicmp(entry.szExeFile, fs::path(GAME_EXE).c_str()) == 0;
   }
   CloseHandle(snapshot);
+#else
+  std::error_code ec;
+  for (fs::directory_iterator it("/proc", ec), end; !ec && it != end && !runs; it.increment(ec)) {
+    std::error_code none;  // not a process, or another user's
+    const fs::path exe = fs::read_symlink(it->path() / "exe", none);
+    runs = !none && exe.filename() == GAME_EXE;
+  }
+#endif
   return runs;
 }
 
@@ -110,6 +150,7 @@ std::vector<fs::path> FilesOf(const fs::path& base, const std::vector<fs::path>&
 // SHA-256 over each file's relative path, size and contents (Windows' CNG), in lower-case hex; empty on an error.
 Measure Fingerprint(const fs::path& base, const std::vector<fs::path>& files) {
   Measure measure;
+#ifdef _WIN32
   BCRYPT_ALG_HANDLE algorithm = nullptr;
   BCRYPT_HASH_HANDLE hash = nullptr;
   if (BCryptOpenAlgorithmProvider(&algorithm, BCRYPT_SHA256_ALGORITHM, nullptr, 0) != 0) return measure;
@@ -117,6 +158,13 @@ Measure Fingerprint(const fs::path& base, const std::vector<fs::path>& files) {
   auto add = [&](const void* data, size_t size) {
     if (ok && size && BCryptHashData(hash, PUCHAR(data), ULONG(size), 0) != 0) ok = false;
   };
+#else
+  posix::Sha256 sha;
+  bool ok = true;
+  auto add = [&](const void* data, size_t size) {
+    if (ok && size) sha.Add(data, size);
+  };
+#endif
   std::vector<char> buffer(1 << 20);
   for (const fs::path& relative : files) {
     const std::string name = ToUtf8(relative);
@@ -145,15 +193,21 @@ Measure Fingerprint(const fs::path& base, const std::vector<fs::path>& files) {
     ++measure.files;
   }
   unsigned char digest[32];
+#ifdef _WIN32
   if (ok && BCryptFinishHash(hash, digest, sizeof(digest), 0) == 0) {
+#else
+  if (ok && sha.Finish(digest)) {
+#endif
     static const char kHex[] = "0123456789abcdef";
     for (unsigned char b : digest) {
       measure.fingerprint += kHex[b >> 4];
       measure.fingerprint += kHex[b & 15];
     }
   }
+#ifdef _WIN32
   if (hash) BCryptDestroyHash(hash);
   BCryptCloseAlgorithmProvider(algorithm, 0);
+#endif
   return measure;
 }
 
@@ -185,7 +239,7 @@ bool WriteWhole(const fs::path& path, const std::string& content) {
     std::ofstream file(temporary, std::ios::binary | std::ios::trunc);
     if (!file || !file.write(content.data(), std::streamsize(content.size()))) return false;
   }
-  return MoveFileExW(temporary.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
+  return MoveTo(temporary, path, true);
 }
 
 bool WriteInfo(const Backup& backup) {
@@ -363,7 +417,7 @@ Made MakeBackup(const Location& location, Kind kind, std::string_view version, i
     return made;
   }
   backup.folder = staging;
-  if (!WriteInfo(backup) || !MoveFileExW(staging.c_str(), folder.c_str(), 0)) {
+  if (!WriteInfo(backup) || !MoveTo(staging, folder, false)) {
     made.error = "cannot write " + ToUtf8(folder);
     fs::remove_all(staging, ec);
     return made;
@@ -390,7 +444,7 @@ bool Delete(const Backup& backup) {
   fs::path doomed = backup.folder;
   doomed += L".tmp";
   fs::remove_all(doomed, ec);
-  if (MoveFileExW(backup.folder.c_str(), doomed.c_str(), 0)) {
+  if (MoveTo(backup.folder, doomed, false)) {
     fs::remove_all(doomed, ec);
     return !ec;
   }
@@ -440,7 +494,7 @@ Restored Restore(const Location& location, const Backup& backup, std::string_vie
   auto undo = [&] {
     for (auto it = swaps.rbegin(); it != swaps.rend(); ++it) {
       if (it->placed) fs::remove_all(it->target, ec);
-      if (it->moved_old) MoveFileExW(it->replaced.c_str(), it->target.c_str(), 0);
+      if (it->moved_old) MoveTo(it->replaced, it->target, false);
     }
     fs::remove_all(staging, ec);
   };
@@ -451,8 +505,8 @@ Restored Restore(const Location& location, const Backup& backup, std::string_vie
     swap.replaced += L".replaced";
     fs::remove_all(swap.replaced, ec);
     if (fs::exists(swap.target, ec)) {
-      if (!MoveFileExW(swap.target.c_str(), swap.replaced.c_str(), 0)) {
-        restored.error = "cannot move " + ToUtf8(swap.target) + " (" + std::to_string(GetLastError()) +
+      if (!MoveTo(swap.target, swap.replaced, false)) {
+        restored.error = "cannot move " + ToUtf8(swap.target) + " (" + std::to_string(LastError()) +
                          "): is the game still running?";
         undo();
         return restored;
@@ -463,8 +517,8 @@ Restored Restore(const Location& location, const Backup& backup, std::string_vie
     const fs::path placed = staging / source;
     if (fs::exists(placed, ec)) {
       fs::create_directories(swap.target.parent_path(), ec);
-      if (!MoveFileExW(placed.c_str(), swap.target.c_str(), 0)) {
-        restored.error = "cannot write " + ToUtf8(swap.target) + " (" + std::to_string(GetLastError()) + ")";
+      if (!MoveTo(placed, swap.target, false)) {
+        restored.error = "cannot write " + ToUtf8(swap.target) + " (" + std::to_string(LastError()) + ")";
         undo();
         return restored;
       }

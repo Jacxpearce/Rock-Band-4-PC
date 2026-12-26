@@ -1,0 +1,80 @@
+From f293490fd0a21eb071e7e4e6ec9485a1e506717b Mon Sep 17 00:00:00 2001
+From: RB4Recomp <rb4@local>
+Date: Tue, 22 Dec 2026 22:14:23 +0000
+Subject: [PATCH 4/4] rb4: the native renderer's patches of the game's code on
+ Linux
+
+The game's code is read and execute on Linux too (runtime.cpp): its backend functions and the
+quality patches make it writable around the writes, as VirtualProtect does on Windows.
+---
+ src/rb4/renderer/backend.cpp | 21 +++++++++++++++++++++
+ 1 file changed, 21 insertions(+)
+
+diff --git a/src/rb4/renderer/backend.cpp b/src/rb4/renderer/backend.cpp
+index 23cd28ae..221619fc 100644
+--- a/src/rb4/renderer/backend.cpp
++++ b/src/rb4/renderer/backend.cpp
+@@ -31,6 +31,7 @@
+ #include <windows.h>
+ #else
+ #include <sys/mman.h>
++#include <unistd.h>
+ #endif
+ #ifndef RB4_RENDERER_TEST
+ #include "core/memory.h"
+@@ -894,6 +895,18 @@ void SetQuality() {
+     config[154] = picture.shadows ? own_shadows : 0;
+ }
+ 
++#ifndef _WIN32
++// The game's code pages around [at, at + size) writable (true), or back to read and execute
++// (false), as VirtualProtect on Windows. The game's code is read and execute (runtime.cpp).
++bool GameCodeWritable(void* at, size_t size, bool writable) {
++    const uintptr_t page = uintptr_t(sysconf(_SC_PAGESIZE));
++    const uintptr_t start = uintptr_t(at) & ~(page - 1);
++    const uintptr_t end = (uintptr_t(at) + size + page - 1) & ~(page - 1);
++    return mprotect(reinterpret_cast<void*>(start), end - start,
++                    PROT_READ | PROT_EXEC | (writable ? PROT_WRITE : 0)) == 0;
++}
++#endif
++
+ // Those that are not: code in the game that returns at once, before it runs; its own bytes again when they are on.
+ void PatchQuality() {
+     const auto patch = [](u64 address, bool ours, std::initializer_list<u8> bytes) {
+@@ -907,11 +920,15 @@ void PatchQuality() {
+ #ifdef _WIN32
+         DWORD protection = 0;
+         VirtualProtect(at, bytes.size(), PAGE_EXECUTE_READWRITE, &protection);
++#else
++        GameCodeWritable(at, bytes.size(), true);
+ #endif
+         std::copy(wanted.begin(), wanted.end(), at);
+ #ifdef _WIN32
+         VirtualProtect(at, bytes.size(), protection, &protection);
+         FlushInstructionCache(GetCurrentProcess(), at, bytes.size());
++#else
++        GameCodeWritable(at, bytes.size(), false);
+ #endif
+     };
+     const auto& picture = LauncherPicture();
+@@ -1202,6 +1219,8 @@ void Install(uintptr_t eboot_base) {
+     DWORD protection = 0;
+     VirtualProtect(reinterpret_cast<void*>(eboot_base + kFirst), kLast - kFirst,
+                    PAGE_EXECUTE_READWRITE, &protection);
++#else
++    GameCodeWritable(reinterpret_cast<void*>(eboot_base + kFirst), kLast - kFirst, true);
+ #endif
+     std::unordered_set<u64> seen;
+     size_t installed = 0;
+@@ -1238,6 +1257,8 @@ void Install(uintptr_t eboot_base) {
+                    &protection);
+     FlushInstructionCache(GetCurrentProcess(), reinterpret_cast<void*>(eboot_base + kFirst),
+                           kLast - kFirst);
++#else
++    GameCodeWritable(reinterpret_cast<void*>(eboot_base + kFirst), kLast - kFirst, false);
+ #endif
+     PatchQuality();
+     LOG_INFO(Render_Vulkan, "rb4 renderer: {} of {} backend functions are ours", installed,
+-- 
+2.53.0
+

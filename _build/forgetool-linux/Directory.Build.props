@@ -1,0 +1,19 @@
+<Project>
+  <!-- ForgeTool (the LibForge fork's command line, a .NET Framework program) for Linux: its sources as they are, built
+       for .NET 8 by the projects here. build_forgetool_linux.sh builds it, LibForge being the folder with the sources.
+       One project for each library, as upstream has: each has stream helpers of its own under the same names, and in
+       one assembly a library could get another's. -->
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <Nullable>disable</Nullable>
+    <EnableDefaultItems>false</EnableDefaultItems>
+    <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
+    <WarningLevel>0</WarningLevel>
+    <Deterministic>false</Deterministic>  <!-- their versions, as 0.0.1.*, ask for it -->
+    <DebugType>none</DebugType>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+  </PropertyGroup>
+</Project>

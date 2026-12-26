@@ -95,6 +95,7 @@ class Child {
     // Killed when the thread that started it ends (the game from Play, started on the main thread: when Steam stops
     // the launcher the game goes too). Not for a start from a worker thread, which ends before the program.
     bool die_with_launcher = false;
+    std::vector<std::string> environment;  // "NAME=value", over the launcher's own environment
   };
 
   Child() = default;
@@ -130,6 +131,11 @@ inline int localtime_s(std::tm* out, const std::time_t* time) { return localtime
 inline int gmtime_s(std::tm* out, const std::time_t* time) { return gmtime_r(time, out) ? 0 : 1; }
 inline std::time_t _mkgmtime(std::tm* time) { return timegm(time); }
 #define sscanf_s std::sscanf
+// Case-insensitive comparisons (Windows' _wcsicmp, _stricmp).
+#include <strings.h>
+#include <wchar.h>
+inline int _wcsicmp(const wchar_t* a, const wchar_t* b) { return wcscasecmp(a, b); }
+inline int _stricmp(const char* a, const char* b) { return strcasecmp(a, b); }
 // a * b / c, rounded to the nearest (Windows' MulDiv; -1 when c is 0).
 inline int MulDiv(int a, int b, int c) {
   if (c == 0) return -1;

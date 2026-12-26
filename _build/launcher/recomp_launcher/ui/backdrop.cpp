@@ -2,11 +2,17 @@
 
 #include "ui/backdrop.h"
 
+#ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
 #include <windows.h>
 #include <wincodec.h>
+#else
+#define STB_IMAGE_STATIC
+#define STB_IMAGE_IMPLEMENTATION
+#include <stb_image.h>
+#endif
 
 #include <algorithm>
 #include <chrono>
@@ -54,14 +60,57 @@ Slot g_blurred;
 // WaitForBackdrop had it ready before the window was shown: no fading in.
 bool g_ready_at_start = false;
 
+#ifdef _WIN32
 template <typename T>
 void Free(T*& object) {
   if (object) object->Release();
   object = nullptr;
 }
+#endif
 
 // The picture cut to the shape of `width` x `height` and scaled to it; with `whole`, in a window too wide for it, whole
 // at that height.
+#ifndef _WIN32
+// As Windows' below, with stb_image and a bilinear scaler for WIC's.
+Pixels Read(std::string_view file, int width, int height, bool whole) {
+  Pixels out;
+  int w = 0, h = 0, channels = 0;
+  stbi_uc* source = stbi_load_from_memory(reinterpret_cast<const stbi_uc*>(file.data()), int(file.size()), &w, &h,
+                                          &channels, 4);
+  if (!source || w <= 0 || h <= 0 || width <= 0 || height <= 0) {
+    if (source) stbi_image_free(source);
+    return out;
+  }
+  out.aspect = float(w) / float(h);
+  if (whole && float(width) / float(height) > kWidest) width = int(float(height) * out.aspect + 0.5f);
+  const double scale = std::max(double(width) / double(w), double(height) / double(h));
+  const int cut_w = std::min(w, int(double(width) / scale + 0.5));
+  const int cut_h = std::min(h, int(double(height) / scale + 0.5));
+  const int cut_x = int(float(w - cut_w) * kAnchorX), cut_y = int(float(h - cut_h) * kAnchorY);
+  out.rgba.resize(size_t(width) * size_t(height) * 4);
+  for (int y = 0; y < height; ++y) {
+    const float sy = std::clamp((float(y) + 0.5f) * float(cut_h) / float(height) - 0.5f, 0.0f, float(cut_h - 1));
+    const int y0 = int(sy), y1 = std::min(y0 + 1, cut_h - 1);
+    const float fy = sy - float(y0);
+    for (int x = 0; x < width; ++x) {
+      const float sx = std::clamp((float(x) + 0.5f) * float(cut_w) / float(width) - 0.5f, 0.0f, float(cut_w - 1));
+      const int x0 = int(sx), x1 = std::min(x0 + 1, cut_w - 1);
+      const float fx = sx - float(x0);
+      auto at = [&](int px, int py) { return source + (size_t(cut_y + py) * size_t(w) + size_t(cut_x + px)) * 4; };
+      uint8_t* to = &out.rgba[(size_t(y) * size_t(width) + size_t(x)) * 4];
+      for (int c = 0; c < 4; ++c) {
+        const float top = float(at(x0, y0)[c]) * (1 - fx) + float(at(x1, y0)[c]) * fx;
+        const float bottom = float(at(x0, y1)[c]) * (1 - fx) + float(at(x1, y1)[c]) * fx;
+        to[c] = uint8_t(top * (1 - fy) + bottom * fy + 0.5f);
+      }
+    }
+  }
+  stbi_image_free(source);
+  out.width = width;
+  out.height = height;
+  return out;
+}
+#else
 Pixels Read(std::string_view file, int width, int height, bool whole) {
   Pixels out;
   const bool com = SUCCEEDED(CoInitializeEx(nullptr, COINIT_MULTITHREADED));
@@ -107,6 +156,7 @@ Pixels Read(std::string_view file, int width, int height, bool whole) {
   if (com) CoUninitialize();
   return out;
 }
+#endif
 
 // CSS "blur(30px) brightness(0.3) saturate(1.2)", then half of the window's color over it.
 Pixels ReadBlurred(std::string_view file, int width) {

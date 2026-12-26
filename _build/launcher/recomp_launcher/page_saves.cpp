@@ -16,6 +16,9 @@
 #include "game.h"
 #include "launcher_log.h"
 #include "pages.h"
+#ifndef _WIN32
+#include "posix.h"  // localtime_s
+#endif
 #include "ui/board.h"
 
 namespace launcher {
@@ -53,10 +56,18 @@ saves::Location App::SavesLocation() const {
   location.profile = false;
   location.backups = GameUserDataFolder(exe_dir_) / L"save_backups" / GAME_PS4_TITLE_ID;
   std::error_code ec;
+#ifdef _WIN32
   if (const wchar_t* roaming = _wgetenv(L"APPDATA"); roaming && !std::filesystem::exists(exe_dir_ / L"user" / L"home", ec)) {
     const std::filesystem::path old = std::filesystem::path(roaming) / L"RB4Recomp";
     if (std::filesystem::exists(old / L"home", ec)) location.root = old;
   }
+#else
+  // $XDG_DATA_HOME/RB4Recomp there (path_util.cpp).
+  if (!std::filesystem::exists(exe_dir_ / "user" / "home", ec)) {
+    const std::filesystem::path old = posix::DataHome() / "RB4Recomp";
+    if (std::filesystem::exists(old / "home", ec)) location.root = old;
+  }
+#endif
 #endif
   return location;
 }

@@ -118,6 +118,33 @@ App::ProfileActivity ActivityOf(const std::vector<App::ProfileGame>& games) {
 
 // A date with its month's name, in the language's order ("12 de octubre de 2026"; without its year when `year` is false).
 std::string LongDate(int64_t unix_time, uint32_t language, bool year) {
+#ifndef _WIN32
+  // The forms Windows' GetDateFormatEx gives for these languages, with their months' names.
+  static const char* const kMonths[5][12] = {
+      {"January", "February", "March", "April", "May", "June", "July", "August", "September", "October",
+       "November", "December"},
+      {"Januar", "Februar", "M\u00e4rz", "April", "Mai", "Juni", "Juli", "August", "September", "Oktober", "November",
+       "Dezember"},
+      {"janvier", "f\u00e9vrier", "mars", "avril", "mai", "juin", "juillet", "ao\u00fbt", "septembre", "octobre",
+       "novembre", "d\u00e9cembre"},
+      {"enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre",
+       "diciembre"},
+      {"gennaio", "febbraio", "marzo", "aprile", "maggio", "giugno", "luglio", "agosto", "settembre", "ottobre",
+       "novembre", "dicembre"}};
+  std::tm local = {};
+  std::time_t time = std::time_t(unix_time);
+  if (localtime_s(&local, &time) != 0) return {};
+  const int form = language == 3 ? 1 : language == 4 ? 2 : language == 5 ? 3 : language == 6 ? 4 : 0;
+  const std::string month = kMonths[form][local.tm_mon];
+  const std::string day = std::to_string(local.tm_mday);
+  const std::string y = std::to_string(local.tm_year + 1900);
+  switch (form) {
+  case 0: return month + " " + day + (year ? ", " + y : "");
+  case 1: return day + ". " + month + (year ? " " + y : "");
+  case 3: return day + " de " + month + (year ? " de " + y : "");
+  default: return day + " " + month + (year ? " " + y : "");
+  }
+#else
   struct Form {
     const wchar_t* locale;
     const wchar_t* with_year;
@@ -139,6 +166,7 @@ std::string LongDate(int64_t unix_time, uint32_t language, bool year) {
   if (!GetDateFormatEx(form.locale, 0, &date, year ? form.with_year : form.without, wide, int(std::size(wide)), nullptr)) return {};
   char text[256];
   return WideCharToMultiByte(CP_UTF8, 0, wide, -1, text, int(sizeof(text)), nullptr, nullptr) ? std::string(text) : std::string();
+#endif
 }
 
 // `a` over `b` at `t` (0 = b, 1 = a).

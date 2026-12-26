@@ -1,0 +1,2575 @@
+From 398fe7452ab7883123ce159f70ca3b0f67e90d03 Mon Sep 17 00:00:00 2001
+From: RB4Recomp <rb4@local>
+Date: Tue, 22 Dec 2026 21:00:34 +0000
+Subject: [PATCH 2/4] rb4native: build and run on Linux
+
+The runtime's system calls go through platform.h (threads' ids and names, the executable's folder, pages, clocks, the player's error message) or have a Linux branch: POSIX threads (scePthreadExit returns to the thread's start by longjmp), semaphores, files (FreeBSD's errno numbers), the crash log through shadPS4's signal dispatch, and Discord's Unix socket. Windows keeps its own code.
+---
+ CMakeLists.txt                          |   2 +
+ src/rb4native/host/audio_exclusive.cpp  |  27 +-
+ src/rb4native/host/discord_presence.cpp | 166 +++++++++++-
+ src/rb4native/host/guitar_timing.cpp    |   5 +-
+ src/rb4native/host/imports.cpp          |  11 +-
+ src/rb4native/host/lib_audio.cpp        |  10 +
+ src/rb4native/host/lib_files.cpp        | 170 +++++++++++-
+ src/rb4native/host/lib_kernel.cpp       |  12 +-
+ src/rb4native/host/lib_pthread.cpp      | 207 +++++++++++---
+ src/rb4native/host/lib_services.cpp     |  45 ++--
+ src/rb4native/host/lib_time.cpp         |  31 +--
+ src/rb4native/host/lyrics.cpp           |  10 +-
+ src/rb4native/host/options.cpp          |  38 ++-
+ src/rb4native/host/options.h            |   2 +-
+ src/rb4native/host/platform.cpp         | 342 ++++++++++++++++++++++++
+ src/rb4native/host/platform.h           |  66 +++++
+ src/rb4native/host/quit_prompt.cpp      |  15 +-
+ src/rb4native/host/redirect.h           |   5 +-
+ src/rb4native/host/runtime.cpp          | 145 +++++++---
+ src/rb4native/host/song_sources.cpp     |  35 ++-
+ src/rb4native/host/visuals.cpp          |  10 +-
+ 21 files changed, 1156 insertions(+), 198 deletions(-)
+ create mode 100644 src/rb4native/host/platform.cpp
+ create mode 100644 src/rb4native/host/platform.h
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 1c7b969b..132390ce 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -1239,6 +1239,8 @@ set(RB4NATIVE_SOURCES
+     src/rb4native/host/game_font.h
+     src/rb4native/host/lyrics.cpp
+     src/rb4native/host/lyrics_text.h
++    src/rb4native/host/platform.cpp
++    src/rb4native/host/platform.h
+     src/rb4native/host/play_options.cpp
+     src/rb4native/host/play_options.h
+     src/rb4native/host/quit_prompt.cpp
+diff --git a/src/rb4native/host/audio_exclusive.cpp b/src/rb4native/host/audio_exclusive.cpp
+index 032c2b43..24df9fcf 100644
+--- a/src/rb4native/host/audio_exclusive.cpp
++++ b/src/rb4native/host/audio_exclusive.cpp
+@@ -7,6 +7,7 @@
+ 
+ #include "audio_exclusive.h"
+ 
++#ifdef _WIN32
+ #include <windows.h>
+ #include <mmsystem.h>
+ #include <mmreg.h>
+@@ -17,7 +18,9 @@
+ #include <mmdeviceapi.h>
+ #include <audioclient.h>
+ #include <avrt.h>
++#endif
+ 
++#include <algorithm>
+ #include <atomic>
+ #include <cstdlib>
+ #include <cstring>
+@@ -27,12 +30,21 @@
+ #include "options.h"
+ #include "sysv.h"
+ 
++#ifdef _WIN32
+ #pragma comment(lib, "avrt.lib")
+ #pragma comment(lib, "ole32.lib")
++#endif
+ 
+ namespace rb4 {
+ namespace {
+ 
++u32 NumberOption(const char* key, u32 fallback, u32 low, u32 high) {
++    const std::string text = Option(key);
++    if (text.empty()) return fallback;
++    return std::clamp(u32(std::max(0, std::atoi(text.c_str()))), low, high);
++}
++
++#ifdef _WIN32
+ constexpr u32 kRate = 48000;
+ constexpr DWORD kFrontLeftAndRight = 0x3;  // ksmedia.h's SPEAKER_FRONT_LEFT and _RIGHT
+ 
+@@ -50,12 +62,6 @@ void Release(T*& object) {
+     object = nullptr;
+ }
+ 
+-u32 NumberOption(const char* key, u32 fallback, u32 low, u32 high) {
+-    const std::string text = Option(key);
+-    if (text.empty()) return fallback;
+-    return std::clamp(u32(std::max(0, std::atoi(text.c_str()))), low, high);
+-}
+-
+ std::string NameOf(IMMDevice* device) {
+     IPropertyStore* properties = nullptr;
+     std::string name;
+@@ -342,6 +348,8 @@ void Play(std::string wanted, AudioQueue* queue, HANDLE opened, std::atomic<int>
+     }
+ }
+ 
++#endif  // _WIN32
++
+ }  // namespace
+ 
+ bool LowLatencyAudio() {
+@@ -370,6 +378,7 @@ void PatchMixerBlocks(unsigned char* base) {
+ }
+ 
+ bool StartExclusiveAudio(const std::string& device, AudioQueue& queue) {
++#ifdef _WIN32
+     const HANDLE opened = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+     if (!opened) return false;
+     std::atomic<int> state{0};
+@@ -378,6 +387,12 @@ bool StartExclusiveAudio(const std::string& device, AudioQueue& queue) {
+     WaitForSingleObject(opened, INFINITE);
+     CloseHandle(opened);
+     return state == 1;
++#else
++    // Without Windows' mixer to go past: SDL's stream, with the game's mixer in its shorter blocks.
++    (void)device, (void)queue;
++    Log("low latency audio: through SDL, the game's mixer in shorter blocks");
++    return false;
++#endif
+ }
+ 
+ }  // namespace rb4
+diff --git a/src/rb4native/host/discord_presence.cpp b/src/rb4native/host/discord_presence.cpp
+index 0b24b67f..8a7d7df7 100644
+--- a/src/rb4native/host/discord_presence.cpp
++++ b/src/rb4native/host/discord_presence.cpp
+@@ -23,13 +23,23 @@
+ #include <filesystem>
+ #include <mutex>
+ #include <string>
++#include <thread>
+ #include <vector>
+ 
++#ifdef _WIN32
+ #include <windows.h>
++#else
++#include <cerrno>
++#include <cstdlib>
++#include <sys/socket.h>
++#include <sys/un.h>
++#include <unistd.h>
++#endif
+ 
+ #include "sysv.h"
+ #include "log.h"
+ #include "options.h"
++#include "platform.h"
+ 
+ namespace rb4 {
+ 
+@@ -73,6 +83,7 @@ std::string Fit(std::string text) {
+     return text;
+ }
+ 
++#ifdef _WIN32
+ class Pipe {
+ public:
+     ~Pipe() { Close(); }
+@@ -174,6 +185,135 @@ private:
+ 
+     HANDLE handle_ = INVALID_HANDLE_VALUE;
+ };
++#else
++// On Linux Discord listens on a Unix socket, discord-ipc-0 to -9, in $XDG_RUNTIME_DIR (or $TMPDIR,
++// /tmp), or in the folder of its Flatpak or Snap package there. The frames are the same.
++class Pipe {
++public:
++    ~Pipe() { Close(); }
++
++    bool Connected() const { return fd_ >= 0; }
++
++    bool Connect() {
++        std::vector<std::string> folders;
++        for (const char* variable : {"XDG_RUNTIME_DIR", "TMPDIR", "TMP", "TEMP"}) {
++            if (const char* value = std::getenv(variable); value && *value) folders.push_back(value);
++        }
++        folders.push_back("/tmp");
++        for (size_t i = 0, n = folders.size(); i < n; ++i) {
++            folders.push_back(folders[i] + "/app/com.discordapp.Discord");
++            folders.push_back(folders[i] + "/snap.discord");
++        }
++        for (const std::string& folder : folders) {
++            for (int i = 0; i < 10 && !Connected(); ++i) {
++                const std::string path = folder + "/discord-ipc-" + std::to_string(i);
++                sockaddr_un address{};
++                if (path.size() >= sizeof(address.sun_path)) continue;
++                address.sun_family = AF_UNIX;
++                std::memcpy(address.sun_path, path.c_str(), path.size() + 1);
++                const int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
++                if (fd < 0) return false;
++                if (connect(fd, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) == 0) {
++                    fd_ = fd;
++                } else {
++                    ::close(fd);
++                }
++            }
++        }
++        if (!Connected()) return false;
++        const std::string hello =
++            std::string("{\"v\":1,\"client_id\":") + Json(kApplicationId) + "}";
++        u32 opcode = 0;
++        std::string answer;
++        if (!Write(0, hello) || !ReadFrame(opcode, answer) || opcode != 1 ||
++            answer.find("\"READY\"") == std::string::npos) {
++            Log("discord: the handshake failed (opcode %u: %.200s)", opcode, answer.c_str());
++            Close();
++            return false;
++        }
++        Log("discord: connected");
++        return true;
++    }
++
++    bool Write(u32 opcode, const std::string& json) {
++        std::vector<char> frame(8 + json.size());
++        const u32 length = u32(json.size());
++        std::memcpy(frame.data(), &opcode, 4);
++        std::memcpy(frame.data() + 4, &length, 4);
++        std::memcpy(frame.data() + 8, json.data(), json.size());
++        size_t sent = 0;
++        while (sent < frame.size()) {
++            const ssize_t n = send(fd_, frame.data() + sent, frame.size() - sent, MSG_NOSIGNAL);
++            if (n < 0 && errno == EINTR) continue;
++            if (n <= 0) {
++                Close();
++                return false;
++            }
++            sent += size_t(n);
++        }
++        return true;
++    }
++
++    bool Drain() {
++        for (;;) {
++            u32 header[2];
++            const ssize_t n = recv(fd_, header, sizeof(header), MSG_PEEK | MSG_DONTWAIT);
++            if (n == 0 || (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)) {
++                Close();  // Discord quit
++                return false;
++            }
++            if (n < ssize_t(sizeof(header))) break;
++            u32 opcode = 0;
++            std::string answer;
++            if (!ReadFrame(opcode, answer)) return false;
++            if (opcode == 2) {
++                Log("discord: closed by Discord (%.200s)", answer.c_str());
++                Close();
++                return false;
++            }
++            if (answer.find("\"ERROR\"") != std::string::npos) {
++                Log("discord: %.300s", answer.c_str());
++            }
++        }
++        return Connected();
++    }
++
++    void Close() {
++        if (Connected()) ::close(fd_);
++        fd_ = -1;
++    }
++
++private:
++    bool ReadExactly(void* buffer, size_t size) {
++        char* at = static_cast<char*>(buffer);
++        while (size > 0) {
++            const ssize_t n = recv(fd_, at, size, 0);
++            if (n < 0 && errno == EINTR) continue;
++            if (n <= 0) {
++                Close();
++                return false;
++            }
++            at += n;
++            size -= size_t(n);
++        }
++        return true;
++    }
++
++    bool ReadFrame(u32& opcode, std::string& json) {
++        u32 header[2] = {};
++        if (!ReadExactly(header, sizeof(header))) return false;
++        opcode = header[0];
++        if (header[1] > (1u << 20)) {
++            Close();
++            return false;
++        }
++        json.resize(header[1]);
++        return header[1] == 0 || ReadExactly(json.data(), header[1]);
++    }
++
++    int fd_ = -1;
++};
++#endif
+ 
+ // What the profile shows; the command is sent only when this changes.
+ struct Activity {
+@@ -188,7 +328,7 @@ s64 Now() {
+         .count();
+ }
+ 
+-DWORD WINAPI PresenceThread(void*) {
++void PresenceThread(void*) {
+     Pipe pipe;
+     Activity shown;
+     bool sent = false;
+@@ -222,7 +362,12 @@ DWORD WINAPI PresenceThread(void*) {
+         }
+         if (pipe.Connected() && pipe.Drain() && (!sent || !(activity == shown))) {
+             std::string json = "{\"cmd\":\"SET_ACTIVITY\",\"args\":{\"pid\":" +
+-                               std::to_string(GetCurrentProcessId()) + ",\"activity\":{";
++#ifdef _WIN32
++                               std::to_string(GetCurrentProcessId()) +
++#else
++                               std::to_string(getpid()) +
++#endif
++                               ",\"activity\":{";
+             json += "\"details\":" + Json(activity.details);
+             if (!activity.state.empty()) json += ",\"state\":" + Json(activity.state);
+             json += ",\"timestamps\":{\"start\":" + std::to_string(activity.start) + "}";
+@@ -232,9 +377,8 @@ DWORD WINAPI PresenceThread(void*) {
+                 sent = true;
+             }
+         }
+-        Sleep(2000);
++        std::this_thread::sleep_for(std::chrono::seconds(2));
+     }
+-    return 0;
+ }
+ 
+ // A zero-terminated string of at most `size` bytes at `offset`; "" when the file is shorter.
+@@ -248,11 +392,15 @@ std::string FixedString(const std::vector<char>& data, size_t offset, size_t siz
+ 
+ // lib_files.cpp, for each file the game opens: a song's chart names the song it is about to play.
+ void DiscordNoteFile(const std::filesystem::path& host) {
+-    if (host.extension() != L".rbmid_ps4") return;
++    if (host.extension() != ".rbmid_ps4") return;
+     std::filesystem::path songdta = host;
+-    songdta.replace_extension(L".songdta_ps4");
++    songdta.replace_extension(".songdta_ps4");
+     std::vector<char> data;
++#ifdef _WIN32
+     if (FILE* f = _wfopen(songdta.c_str(), L"rb")) {
++#else
++    if (FILE* f = std::fopen(songdta.c_str(), "rb")) {
++#endif
+         data.resize(1024);
+         data.resize(std::fread(data.data(), 1, data.size(), f));
+         std::fclose(f);
+@@ -274,11 +422,7 @@ void RegisterDiscordPresence() {
+         Log("discord: rich presence is off (the launcher's Settings > Game)");
+         return;
+     }
+-    HANDLE thread = CreateThread(nullptr, 0, PresenceThread, nullptr, 0, nullptr);
+-    if (thread) {
+-        SetThreadDescription(thread, L"Discord presence");
+-        CloseHandle(thread);
+-    }
++    platform::StartThread(PresenceThread, nullptr, 1 << 20, "Discord presence");
+ }
+ 
+ }  // namespace rb4
+diff --git a/src/rb4native/host/guitar_timing.cpp b/src/rb4native/host/guitar_timing.cpp
+index f403d6f7..21b24f15 100644
+--- a/src/rb4native/host/guitar_timing.cpp
++++ b/src/rb4native/host/guitar_timing.cpp
+@@ -25,10 +25,9 @@
+ #include <iterator>
+ #include <string>
+ 
+-#include <windows.h>
+-
+ #include "rb4native/host/log.h"
+ #include "rb4native/host/options.h"
++#include "rb4native/host/platform.h"
+ #include "rb4native/host/play_options.h"
+ #include "rb4native/host/sysv.h"
+ 
+@@ -288,7 +287,7 @@ void PatchGuitarTiming(u64 base) {
+     stub[0] = 0x48, stub[1] = 0xB8;
+     std::memcpy(stub + 2, &host, 8);
+     stub[10] = 0xFF, stub[11] = 0xE0;
+-    FlushInstructionCache(GetCurrentProcess(), stub, 12);
++    platform::FlushCode(stub, 12);
+     rel = s32(s64(reinterpret_cast<u64>(stub)) - s64(reinterpret_cast<u64>(call) + 5));
+     std::memcpy(call + 1, &rel, 4);
+     for (const Entry& e : entries) {
+diff --git a/src/rb4native/host/imports.cpp b/src/rb4native/host/imports.cpp
+index c9bdeced..df96bcac 100644
+--- a/src/rb4native/host/imports.cpp
++++ b/src/rb4native/host/imports.cpp
+@@ -6,9 +6,8 @@
+ #include <mutex>
+ #include <vector>
+ 
+-#include <windows.h>
+-
+ #include "log.h"
++#include "platform.h"
+ 
+ namespace rb4 {
+ namespace {
+@@ -51,7 +50,7 @@ SYSV void TraceCall(u64 index) {
+         LogFirstCall(index);
+     }
+     TraceEntry& e = g_trace[g_trace_next.fetch_add(1) % kTrace];
+-    e.thread.store(GetCurrentThreadId(), std::memory_order_relaxed);
++    e.thread.store(u32(platform::CurrentThreadId()), std::memory_order_relaxed);
+     e.index.store(u32(index), std::memory_order_relaxed);
+ }
+ 
+@@ -89,7 +88,7 @@ u64 MakeTraced(u64 index, u64 target);
+ u64 MakeStub(u64 index) {
+     if (!g_code) {
+         g_code = static_cast<u8*>(
+-            VirtualAlloc(nullptr, kCodeSize, MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READWRITE));
++            platform::MapPages(nullptr, kCodeSize, platform::Access::ReadWriteExecute));
+     }
+     u8* p = g_code + g_code_used;
+     const u8 head[] = {0x57, 0x56, 0x52, 0x51, 0x41, 0x50, 0x41, 0x51};
+@@ -117,7 +116,7 @@ u64 MakeStub(u64 index) {
+ u64 MakeTraced(u64 index, u64 target) {
+     if (!g_code) {
+         g_code = static_cast<u8*>(
+-            VirtualAlloc(nullptr, kCodeSize, MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READWRITE));
++            platform::MapPages(nullptr, kCodeSize, platform::Access::ReadWriteExecute));
+     }
+     u8* p = g_code + g_code_used;
+     const u8 head[] = {0x50, 0x57, 0x56, 0x52, 0x51, 0x41, 0x50, 0x41, 0x51};  // push rax, args
+@@ -184,7 +183,7 @@ u64 ResolveImport(const std::string& library, const std::string& nid, int symbol
+         auto& block = blocks[{library, nid}];
+         if (!block) {
+             block = reinterpret_cast<u64>(
+-                VirtualAlloc(nullptr, 4096, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
++                platform::MapPages(nullptr, 4096, platform::Access::ReadWrite));
+             Log("variable not implemented: %s %s (zeroed)", library.c_str(), nid.c_str());
+         }
+         return block;
+diff --git a/src/rb4native/host/lib_audio.cpp b/src/rb4native/host/lib_audio.cpp
+index bae7b6ce..3211ae64 100644
+--- a/src/rb4native/host/lib_audio.cpp
++++ b/src/rb4native/host/lib_audio.cpp
+@@ -24,8 +24,10 @@
+ #include <SDL3/SDL_audio.h>
+ #include <SDL3/SDL_hints.h>
+ #include <SDL3/SDL_init.h>
++#ifdef _WIN32
+ #include <windows.h>
+ #include <timeapi.h>  // timeBeginPeriod (not in WIN32_LEAN_AND_MEAN's windows.h)
++#endif
+ 
+ #ifdef RB4NATIVE_WITH_SHADPS4
+ #include "core/emulator_settings.h"
+@@ -35,7 +37,9 @@
+ #include "log.h"
+ #include "options.h"
+ 
++#ifdef _WIN32
+ #pragma comment(lib, "winmm.lib")
++#endif
+ 
+ namespace rb4 {
+ namespace {
+@@ -201,7 +205,11 @@ s32 WaitForRoom(Port& port) {
+     const int limit =
+         int((port.frames + std::max(port.device_frames, 256u) + g_queue_frames) * 2 * sizeof(float));
+     while (!port.closing && SDL_GetAudioStreamQueued(port.stream) > limit) {
++#ifdef _WIN32
+         Sleep(1);
++#else
++        std::this_thread::sleep_for(std::chrono::milliseconds(1));
++#endif
+     }
+     return port.closing ? kNotOpened : 0;
+ }
+@@ -222,7 +230,9 @@ SYSV s32 sceAudioOutInit() {
+     if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) {
+         Log("audio: SDL could not start its audio (%s)", SDL_GetError());
+     }
++#ifdef _WIN32
+     timeBeginPeriod(1);  // Sleep(1) sleeps 1 ms, not a 15.6 ms tick
++#endif
+     g_initialized = true;
+     return 0;
+ }
+diff --git a/src/rb4native/host/lib_files.cpp b/src/rb4native/host/lib_files.cpp
+index 4b0bc888..7b490b58 100644
+--- a/src/rb4native/host/lib_files.cpp
++++ b/src/rb4native/host/lib_files.cpp
+@@ -10,9 +10,20 @@
+ #include <string>
+ #include <vector>
+ 
++#ifdef _WIN32
+ #include <windows.h>
++#else
++#include <cerrno>
++#include <fcntl.h>
++#include <sys/stat.h>
++#include <unistd.h>
++#endif
+ 
++#ifdef _WIN32
+ #include <bcrypt.h>
++#else
++#include <sys/random.h>
++#endif
+ 
+ #include "common/logging/credentials.h"
+ #ifdef RB4NATIVE_WITH_SHADPS4
+@@ -24,6 +35,7 @@
+ #include "imports.h"
+ #include "log.h"
+ #include "mounts.h"
++#include "platform.h"
+ #include "sockets.h"
+ 
+ namespace fs = std::filesystem;
+@@ -38,8 +50,14 @@ fs::path g_data_root;
+ 
+ namespace {
+ 
+-constexpr s32 O_WRONLY = 1, O_RDWR = 2, O_ACCMODE = 3, O_APPEND = 8, O_CREAT = 0x200,
+-              O_TRUNC = 0x400, O_EXCL = 0x800, O_DIRECTORY = 0x20000;
++constexpr s32 kO_WRONLY = 1, kO_RDWR = 2, kO_ACCMODE = 3, kO_APPEND = 8, kO_CREAT = 0x200,
++              kO_TRUNC = 0x400, kO_EXCL = 0x800, kO_DIRECTORY = 0x20000;
++
++#ifndef _WIN32
++// A file descriptor stands for Windows' handle.
++using HANDLE = int;
++constexpr HANDLE INVALID_HANDLE_VALUE = -1;
++#endif
+ 
+ struct File {
+     HANDLE handle = INVALID_HANDLE_VALUE;
+@@ -63,9 +81,7 @@ s32 g_next_fd = 3;  // 0-2 are the standard streams
+ fs::path ModPath(const std::string& guest) {
+     static const fs::path mods = [] {
+         std::error_code ec;
+-        wchar_t exe[MAX_PATH] = {};
+-        GetModuleFileNameW(nullptr, exe, MAX_PATH);
+-        const fs::path folder = fs::path(exe).parent_path() / "mods";
++        const fs::path folder = platform::ExeFolder() / "mods";
+         return fs::is_directory(folder, ec) ? folder : fs::path();
+     }();
+     if (mods.empty()) return {};
+@@ -132,6 +148,7 @@ std::shared_ptr<File> Get(s32 fd) {
+     return it == g_files.end() ? nullptr : it->second;
+ }
+ 
++#ifdef _WIN32
+ s32 ErrnoFromWin32(DWORD error) {
+     switch (error) {
+     case ERROR_FILE_NOT_FOUND:
+@@ -150,6 +167,32 @@ s32 ErrnoFromWin32(DWORD error) {
+         return kEIO;
+     }
+ }
++#else
++// Linux's errno as FreeBSD's (the same numbers up to ERANGE; not past it).
++s32 ErrnoFromHost(int error) {
++    switch (error) {
++    case ENOENT: return kENOENT;
++    case EACCES:
++    case EPERM:
++    case EROFS: return kEACCES;
++    case EEXIST: return kEEXIST;
++    case ENOTEMPTY: return kENOTEMPTY;
++    case ENOSPC: return kENOSPC;
++    case EISDIR: return kEISDIR;
++    case ENOTDIR: return kENOTDIR;
++    case EBADF: return kEBADF;
++    case EINVAL: return kEINVAL;
++    case EMFILE:
++    case ENFILE: return kEMFILE;
++    case ENOMEM: return kENOMEM;
++    case EBUSY: return kEBUSY;
++    default: return kEIO;
++    }
++}
++s32 LastError() {
++    return ErrnoFromHost(errno);
++}
++#endif
+ 
+ // FreeBSD's dirent: fileno, record length, type, name length, name (records 4-byte aligned).
+ void AppendDirent(std::vector<u8>& out, const std::string& name, bool directory, u32 fileno) {
+@@ -193,23 +236,37 @@ s32 Open(const char* guest_path, s32 flags, s32 mode) {
+                          fileno++);
+         }
+     } else {
+-        if (flags & O_DIRECTORY) return -kENOTDIR;
+-        const s32 access = flags & O_ACCMODE;
+-        const DWORD desired = access == O_WRONLY ? GENERIC_WRITE
+-                              : access == O_RDWR ? GENERIC_READ | GENERIC_WRITE
++        if (flags & kO_DIRECTORY) return -kENOTDIR;
++        const s32 access = flags & kO_ACCMODE;
++#ifdef _WIN32
++        const DWORD desired = access == kO_WRONLY ? GENERIC_WRITE
++                              : access == kO_RDWR ? GENERIC_READ | GENERIC_WRITE
+                                                  : GENERIC_READ;
+         DWORD disposition = OPEN_EXISTING;
+-        if (flags & O_CREAT) {
+-            disposition = (flags & O_EXCL) ? CREATE_NEW : (flags & O_TRUNC) ? CREATE_ALWAYS : OPEN_ALWAYS;
++        if (flags & kO_CREAT) {
++            disposition = (flags & kO_EXCL) ? CREATE_NEW : (flags & kO_TRUNC) ? CREATE_ALWAYS : OPEN_ALWAYS;
+             fs::create_directories(host.parent_path(), ec);
+-        } else if (flags & O_TRUNC) {
++        } else if (flags & kO_TRUNC) {
+             disposition = TRUNCATE_EXISTING;
+         }
+         file->handle = CreateFileW(read.c_str(), desired,
+                                    FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                                    disposition, FILE_ATTRIBUTE_NORMAL, nullptr);
+         if (file->handle == INVALID_HANDLE_VALUE) return -ErrnoFromWin32(GetLastError());
+-        file->append = flags & O_APPEND;
++#else
++        int host_flags = O_CLOEXEC | (access == kO_WRONLY ? O_WRONLY
++                                      : access == kO_RDWR ? O_RDWR
++                                                          : O_RDONLY);
++        if (flags & kO_CREAT) {
++            host_flags |= O_CREAT;
++            if (flags & kO_EXCL) host_flags |= O_EXCL;
++            fs::create_directories(host.parent_path(), ec);
++        }
++        if (flags & kO_TRUNC) host_flags |= O_TRUNC;
++        file->handle = ::open(host.c_str(), host_flags, 0666);
++        if (file->handle == INVALID_HANDLE_VALUE) return -LastError();
++#endif
++        file->append = flags & kO_APPEND;
+         if (access == 0) {  // read only
+             DiscordNoteFile(host);
+         }
+@@ -233,7 +290,11 @@ s32 Close(s32 fd) {
+         file = it->second;
+         g_files.erase(it);
+     }
++#ifdef _WIN32
+     if (file->handle != INVALID_HANDLE_VALUE) CloseHandle(file->handle);
++#else
++    if (file->handle != INVALID_HANDLE_VALUE) ::close(file->handle);
++#endif
+     return 0;
+ }
+ 
+@@ -244,13 +305,19 @@ s64 Read(s32 fd, void* buffer, u64 size, s64 offset) {
+     if (!file) return -kEBADF;
+     if (file->directory) return -kEISDIR;
+     if (file->random) {
++#ifdef _WIN32
+         const ULONG bytes = ULONG(size < 0x100000 ? size : 0x100000);
+         return BCryptGenRandom(nullptr, static_cast<u8*>(buffer), bytes,
+                                BCRYPT_USE_SYSTEM_PREFERRED_RNG) < 0
+                    ? -kEIO
+                    : s64(bytes);
++#else
++        const ssize_t got = getrandom(buffer, size < 0x100000 ? size : 0x100000, 0);
++        return got < 0 ? -kEIO : s64(got);
++#endif
+     }
+     const s64 at = offset < 0 ? file->position : offset;
++#ifdef _WIN32
+     OVERLAPPED overlapped{};
+     overlapped.Offset = DWORD(at);
+     overlapped.OffsetHigh = DWORD(u64(at) >> 32);
+@@ -259,6 +326,20 @@ s64 Read(s32 fd, void* buffer, u64 size, s64 offset) {
+         GetLastError() != ERROR_HANDLE_EOF) {
+         return -ErrnoFromWin32(GetLastError());
+     }
++#else
++    // As ReadFile, the whole request (short only at the end of the file).
++    s64 done = 0;
++    while (u64(done) < size) {
++        const ssize_t n = ::pread(file->handle, static_cast<u8*>(buffer) + done, size - done,
++                                  at + done);
++        if (n < 0) {
++            if (errno == EINTR) continue;
++            return -LastError();
++        }
++        if (n == 0) break;
++        done += n;
++    }
++#endif
+     if (offset < 0) file->position = at + done;
+     return done;
+ }
+@@ -273,6 +354,7 @@ s64 Write(s32 fd, const void* buffer, u64 size, s64 offset) {
+     auto file = Get(fd);
+     if (!file) return -kEBADF;
+     s64 at = offset < 0 ? file->position : offset;
++#ifdef _WIN32
+     if (file->append && offset < 0) {
+         LARGE_INTEGER length;
+         GetFileSizeEx(file->handle, &length);
+@@ -285,6 +367,22 @@ s64 Write(s32 fd, const void* buffer, u64 size, s64 offset) {
+     if (!WriteFile(file->handle, buffer, DWORD(size), &done, &overlapped)) {
+         return -ErrnoFromWin32(GetLastError());
+     }
++#else
++    if (file->append && offset < 0) {
++        struct stat st{};
++        if (::fstat(file->handle, &st) == 0) at = st.st_size;
++    }
++    s64 done = 0;
++    while (u64(done) < size) {
++        const ssize_t n = ::pwrite(file->handle, static_cast<const u8*>(buffer) + done,
++                                   size - done, at + done);
++        if (n < 0) {
++            if (errno == EINTR) continue;
++            return -LastError();
++        }
++        done += n;
++    }
++#endif
+     if (offset < 0) file->position = at + done;
+     return done;
+ }
+@@ -296,9 +394,16 @@ s64 Seek(s32 fd, s64 offset, s32 whence) {
+     if (whence == 1) {
+         base = file->position;
+     } else if (whence == 2) {
++#ifdef _WIN32
+         LARGE_INTEGER length{};
+         if (file->handle != INVALID_HANDLE_VALUE) GetFileSizeEx(file->handle, &length);
+         base = length.QuadPart;
++#else
++        struct stat st{};
++        if (file->handle != INVALID_HANDLE_VALUE && ::fstat(file->handle, &st) == 0) {
++            base = st.st_size;
++        }
++#endif
+     } else if (whence != 0) {
+         return -kEINVAL;
+     }
+@@ -334,6 +439,7 @@ static_assert(sizeof(Stat) == 120);
+ 
+ s32 StatPath(const fs::path& host, Stat* out) {
+     std::memset(out, 0, sizeof(*out));
++#ifdef _WIN32
+     WIN32_FILE_ATTRIBUTE_DATA data{};
+     if (!GetFileAttributesExW(host.c_str(), GetFileExInfoStandard, &data)) {
+         return -ErrnoFromWin32(GetLastError());
+@@ -352,6 +458,20 @@ s32 StatPath(const fs::path& host, Stat* out) {
+     out->mtime = convert(data.ftLastWriteTime);
+     out->ctime = out->mtime;
+     out->birthtime = convert(data.ftCreationTime);
++#else
++    struct stat st{};
++    if (::stat(host.c_str(), &st) != 0) return -LastError();
++    const bool directory = S_ISDIR(st.st_mode);
++    out->mode = directory ? 0040777 : 0100666;
++    out->nlink = 1;
++    out->size = directory ? 0 : s64(st.st_size);
++    out->blksize = 0x10000;
++    out->blocks = (out->size + 511) / 512;
++    out->atime = {s64(st.st_atim.tv_sec), s64(st.st_atim.tv_nsec)};
++    out->mtime = {s64(st.st_mtim.tv_sec), s64(st.st_mtim.tv_nsec)};
++    out->ctime = out->mtime;
++    out->birthtime = out->mtime;  // Linux's stat has no creation time
++#endif
+     return 0;
+ }
+ 
+@@ -402,15 +522,23 @@ SYSV s32 sceKernelFstat(s32 fd, Stat* out) {
+ SYSV s32 sceKernelFsync(s32 fd) {
+     auto file = Get(fd);
+     if (!file) return SceError(kEBADF);
++#ifdef _WIN32
+     if (file->handle != INVALID_HANDLE_VALUE) FlushFileBuffers(file->handle);
++#else
++    if (file->handle != INVALID_HANDLE_VALUE) ::fsync(file->handle);
++#endif
+     return 0;
+ }
+ s32 TruncateHandle(HANDLE handle, s64 length) {
++#ifdef _WIN32
+     LARGE_INTEGER at;
+     at.QuadPart = length;
+     if (!SetFilePointerEx(handle, at, nullptr, FILE_BEGIN) || !SetEndOfFile(handle)) {
+         return -ErrnoFromWin32(GetLastError());
+     }
++#else
++    if (::ftruncate(handle, length) != 0) return -LastError();
++#endif
+     return 0;
+ }
+ SYSV s32 sceKernelFtruncate(s32 fd, s64 length) {
+@@ -420,12 +548,16 @@ SYSV s32 sceKernelFtruncate(s32 fd, s64 length) {
+ }
+ SYSV s32 sceKernelTruncate(const char* path, s64 length) {
+     const fs::path host = HostPath(path ? path : "");
++#ifdef _WIN32
+     HANDLE handle = CreateFileW(host.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                 nullptr, OPEN_EXISTING, 0, nullptr);
+     if (handle == INVALID_HANDLE_VALUE) return SceError(ErrnoFromWin32(GetLastError()));
+     const s32 result = TruncateHandle(handle, length);
+     CloseHandle(handle);
+     return Sce(result);
++#else
++    return ::truncate(host.c_str(), length) == 0 ? 0 : SceError(LastError());
++#endif
+ }
+ SYSV s32 sceKernelMkdir(const char* path, s32 mode) {
+     (void)mode;
+@@ -437,17 +569,29 @@ SYSV s32 sceKernelMkdir(const char* path, s32 mode) {
+ }
+ SYSV s32 sceKernelRmdir(const char* path) {
+     const fs::path host = HostPath(path ? path : "");
++#ifdef _WIN32
+     return RemoveDirectoryW(host.c_str()) ? 0 : SceError(ErrnoFromWin32(GetLastError()));
++#else
++    return ::rmdir(host.c_str()) == 0 ? 0 : SceError(LastError());
++#endif
+ }
+ SYSV s32 sceKernelUnlink(const char* path) {
+     const fs::path host = HostPath(path ? path : "");
++#ifdef _WIN32
+     return DeleteFileW(host.c_str()) ? 0 : SceError(ErrnoFromWin32(GetLastError()));
++#else
++    return ::unlink(host.c_str()) == 0 ? 0 : SceError(LastError());
++#endif
+ }
+ SYSV s32 sceKernelRename(const char* from, const char* to) {
+     const fs::path a = HostPath(from ? from : ""), b = HostPath(to ? to : "");
++#ifdef _WIN32
+     return MoveFileExW(a.c_str(), b.c_str(), MOVEFILE_REPLACE_EXISTING)
+                ? 0
+                : SceError(ErrnoFromWin32(GetLastError()));
++#else
++    return ::rename(a.c_str(), b.c_str()) == 0 ? 0 : SceError(LastError());
++#endif
+ }
+ // sceKernelGetdirentries(fd, buffer, size, base out): the next whole records that fit.
+ SYSV s32 sceKernelGetdirentries(s32 fd, u8* buffer, s32 size, s64* base) {
+diff --git a/src/rb4native/host/lib_kernel.cpp b/src/rb4native/host/lib_kernel.cpp
+index 0a7b3684..7762b58c 100644
+--- a/src/rb4native/host/lib_kernel.cpp
++++ b/src/rb4native/host/lib_kernel.cpp
+@@ -1,15 +1,16 @@
+ // libkernel: the first functions the game needs to start. Each is written from what the PS4 API
+ // is documented or observed to do.
+ 
++#include <algorithm>
++#include <cctype>
+ #include <cstdlib>
+ #include <cstring>
+ #include <vector>
+ 
+-#include <windows.h>
+-
+ #include "game.h"
+ #include "imports.h"
+ #include "log.h"
++#include "platform.h"
+ 
+ namespace rb4 {
+ namespace {
+@@ -30,7 +31,7 @@ SYSV void* __tls_get_addr(const TlsIndex* index) {
+     if (!t_blocks[module]) {
+         for (const LoadedModule& m : Modules()) {
+             if (m.tls_index == module) {
+-                u8* block = static_cast<u8*>(_aligned_malloc(m.tls_size ? m.tls_size : 16,
++                u8* block = static_cast<u8*>(platform::AlignedAlloc(m.tls_size ? m.tls_size : 16,
+                                                              m.tls_align < 16 ? 16 : m.tls_align));
+                 std::memset(block, 0, m.tls_size);
+                 std::memcpy(block, m.tls_image.data(), m.tls_image.size());
+@@ -78,7 +79,10 @@ SYSV s32 sceKernelLoadStartModule(const char* path, u64 args, const void* argp,
+     for (size_t i = 0; i < modules.size(); ++i) {
+         LoadedModule& m = modules[i];
+         const std::string own = m.path.substr(m.path.find_last_of("/\\") + 1);
+-        if (_stricmp(own.c_str(), file.c_str()) == 0) {
++        const auto lower = [](unsigned char c) { return std::tolower(c); };
++        if (own.size() == file.size() &&
++            std::equal(own.begin(), own.end(), file.begin(),
++                       [&](char a, char b) { return lower(a) == lower(b); })) {
+             s32 status = 0;
+             if (!m.started && m.entry) {
+                 m.started = true;
+diff --git a/src/rb4native/host/lib_pthread.cpp b/src/rb4native/host/lib_pthread.cpp
+index 236f25a7..dc192620 100644
+--- a/src/rb4native/host/lib_pthread.cpp
++++ b/src/rb4native/host/lib_pthread.cpp
+@@ -10,14 +10,20 @@
+ #include <cstdlib>
+ #include <cstring>
+ #include <mutex>
++#include <shared_mutex>
+ #include <string>
+ 
++#ifdef _WIN32
+ #include <windows.h>
++#else
++#include <csetjmp>
++#endif
+ 
+ #include "audio_exclusive.h"
+ #include "errors.h"
+ #include "imports.h"
+ #include "log.h"
++#include "platform.h"
+ 
+ namespace rb4 {
+ namespace {
+@@ -41,8 +47,14 @@ using ThreadEntry = SYSV void* (*)(void*);
+ using KeyDestructor = SYSV void (*)(void*);
+ 
+ struct Thread {
++#ifdef _WIN32
+     HANDLE handle = nullptr;
+-    DWORD id = 0;
++#else
++    std::atomic<bool> finished{false};
++    bool can_exit = false;  // exit_jump is set: the runtime started the thread
++    std::jmp_buf exit_jump;
++#endif
++    u64 id = 0;
+     ThreadEntry entry = nullptr;
+     void* argument = nullptr;
+     void* result = nullptr;
+@@ -65,9 +77,11 @@ Thread* Self() {
+     if (!t_self) {
+         // A thread the runtime did not start (the main thread): its object on first use.
+         t_self = new Thread;
+-        t_self->id = GetCurrentThreadId();
++        t_self->id = platform::CurrentThreadId();
++#ifdef _WIN32
+         DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(),
+                         &t_self->handle, 0, FALSE, DUPLICATE_SAME_ACCESS);
++#endif
+         t_self->name = "main";
+     }
+     return t_self;
+@@ -93,8 +107,13 @@ void FinishThread(Thread* self, void* result) {
+     self->result = result;
+     if (g_thread_dtors) g_thread_dtors();
+     RunKeyDestructors(self);
++#ifndef _WIN32
++    self->finished.store(true);
++    self->finished.notify_all();
++#endif
+ }
+ 
++#ifdef _WIN32
+ DWORD WINAPI ThreadStart(void* parameter) {
+     Thread* self = static_cast<Thread*>(parameter);
+     t_self = self;
+@@ -102,6 +121,21 @@ DWORD WINAPI ThreadStart(void* parameter) {
+     FinishThread(self, result);
+     return 0;
+ }
++#else
++// scePthreadExit comes back here (a longjmp past the game's frames: they have no unwind tables
++// for pthread_exit's unwinding), and the thread finishes as if its function had returned.
++void ThreadStart(void* parameter) {
++    Thread* self = static_cast<Thread*>(parameter);
++    t_self = self;
++    self->id = platform::CurrentThreadId();
++    self->can_exit = true;
++    if (setjmp(self->exit_jump) == 0) {
++        self->result = self->entry(self->argument);
++    }
++    self->can_exit = false;
++    FinishThread(self, self->result);
++}
++#endif
+ 
+ SYSV s32 scePthreadAttrInit(ThreadAttr** attr) {
+     *attr = new ThreadAttr;
+@@ -163,15 +197,17 @@ SYSV s32 scePthreadCreate(Thread** out, ThreadAttr** attr, ThreadEntry entry, vo
+     thread->argument = argument;
+     thread->name = name ? name : "";
+     thread->detached = thread->attr.detach_state == 1;
+-    // At least 1 MiB: Windows' own code (the runtime's functions) runs on the game's threads.
++    // At least 1 MiB: the system's own code (the runtime's functions) runs on the game's threads.
+     const u64 stack = thread->attr.stack_size < 0x100000 ? 0x100000 : thread->attr.stack_size;
++#ifdef _WIN32
++    DWORD id = 0;
+     thread->handle = CreateThread(nullptr, SIZE_T(stack), ThreadStart, thread,
+-                                  STACK_SIZE_PARAM_IS_A_RESERVATION | CREATE_SUSPENDED,
+-                                  &thread->id);
++                                  STACK_SIZE_PARAM_IS_A_RESERVATION | CREATE_SUSPENDED, &id);
+     if (!thread->handle) {
+         delete thread;
+         return SceError(kEAGAIN);
+     }
++    thread->id = id;
+     if (!thread->name.empty()) {
+         std::wstring wide(thread->name.begin(), thread->name.end());
+         SetThreadDescription(thread->handle, wide.c_str());
+@@ -184,6 +220,17 @@ SYSV s32 scePthreadCreate(Thread** out, ThreadAttr** attr, ThreadEntry entry, vo
+     Log("thread \"%s\" created (%llu KiB stack)", thread->name.c_str(),
+         (unsigned long long)(stack / 1024));
+     ResumeThread(thread->handle);
++#else
++    // The handle is the game's before the thread runs, as on Windows (created suspended there).
++    *out = thread;
++    if (!platform::StartThread(ThreadStart, thread, stack, thread->name)) {
++        *out = nullptr;
++        delete thread;
++        return SceError(kEAGAIN);
++    }
++    Log("thread \"%s\" created (%llu KiB stack)", thread->name.c_str(),
++        (unsigned long long)(stack / 1024));
++#endif
+     return 0;
+ }
+ SYSV s32 pthread_create(Thread** out, ThreadAttr** attr, ThreadEntry entry, void* argument) {
+@@ -199,7 +246,11 @@ SYSV s32 scePthreadEqual(Thread* a, Thread* b) {
+ }
+ SYSV s32 scePthreadJoin(Thread* thread, void** result) {
+     if (!thread) return SceError(kESRCH);
++#ifdef _WIN32
+     WaitForSingleObject(thread->handle, INFINITE);
++#else
++    thread->finished.wait(false);
++#endif
+     if (result) *result = thread->result;
+     return 0;
+ }
+@@ -211,8 +262,18 @@ SYSV s32 scePthreadDetach(Thread* thread) {
+     return 0;
+ }
+ SYSV void scePthreadExit(void* result) {
++#ifdef _WIN32
+     FinishThread(Self(), result);
+     ExitThread(0);
++#else
++    Thread* self = Self();
++    if (self->can_exit) {
++        self->result = result;
++        std::longjmp(self->exit_jump, 1);
++    }
++    FinishThread(self, result);
++    platform::ExitCurrentThread();
++#endif
+ }
+ SYSV s32 scePthreadCancel(Thread* thread) {
+     Log("scePthreadCancel(\"%s\"): not supported, ignored", thread ? thread->name.c_str() : "?");
+@@ -222,11 +283,11 @@ SYSV s32 pthread_cancel(Thread* thread) {
+     return scePthreadCancel(thread);
+ }
+ SYSV s32 scePthreadYield() {
+-    SwitchToThread();
++    platform::YieldThread();
+     return 0;
+ }
+ SYSV s32 sched_yield() {
+-    SwitchToThread();
++    platform::YieldThread();
+     return 0;
+ }
+ SYSV s32 scePthreadGetname(Thread* thread, char* name) {
+@@ -325,7 +386,7 @@ SYSV s32 scePthreadOnce(Once* once, SYSV void (*routine)()) {
+         once->state.store(1, std::memory_order_release);
+         return 0;
+     }
+-    while (once->state.load(std::memory_order_acquire) != 1) SwitchToThread();
++    while (once->state.load(std::memory_order_acquire) != 1) platform::YieldThread();
+     return 0;
+ }
+ 
+@@ -340,7 +401,7 @@ struct MutexAttr {
+ struct Mutex {
+     s32 type = kMutexErrorcheck;
+     std::recursive_timed_mutex lock;
+-    std::atomic<DWORD> owner{0};
++    std::atomic<u64> owner{0};
+     s32 count = 0;
+     std::string name;
+ };
+@@ -404,7 +465,7 @@ Mutex* GetMutex(Mutex** handle) {
+ 
+ // Locks: timeout_us < 0 waits as long as it takes; 0 with `try_only` does not wait.
+ s32 LockMutex(Mutex* m, s64 timeout_us, bool try_only) {
+-    const DWORD self = GetCurrentThreadId();
++    const u64 self = platform::CurrentThreadId();
+     if (m->owner.load() == self) {
+         if (m->type == kMutexRecursive) {
+             ++m->count;
+@@ -426,7 +487,7 @@ s32 LockMutex(Mutex* m, s64 timeout_us, bool try_only) {
+ // The underlying lock is held once while the mutex is owned; `count` counts a recursive
+ // mutex's levels.
+ s32 UnlockMutex(Mutex* m) {
+-    if (m->owner.load() != GetCurrentThreadId()) return kEPERM;
++    if (m->owner.load() != platform::CurrentThreadId()) return kEPERM;
+     if (--m->count == 0) {
+         m->owner = 0;
+         m->lock.unlock();
+@@ -439,8 +500,8 @@ const bool g_trace_mutex = std::getenv("RB4NATIVE_TRACE_MUTEX") != nullptr;
+ SYSV s32 scePthreadMutexLock(Mutex** handle) {
+     Mutex* m = GetMutex(handle);
+     if (g_trace_mutex) {
+-        Log("lock %p -> %p (%s, type %d, owner %lu, count %d)", (void*)handle, (void*)m,
+-            m->name.c_str(), m->type, m->owner.load(), m->count);
++        Log("lock %p -> %p (%s, type %d, owner %llu, count %d)", (void*)handle, (void*)m,
++            m->name.c_str(), m->type, (unsigned long long)m->owner.load(), m->count);
+     }
+     return SceError(LockMutex(m, -1, false));
+ }
+@@ -491,7 +552,7 @@ struct MutexAdapter {
+     }
+     void lock() {
+         m->lock.lock();
+-        m->owner = GetCurrentThreadId();
++        m->owner = platform::CurrentThreadId();
+         m->count = saved;
+     }
+ };
+@@ -507,7 +568,7 @@ Cond* GetCond(Cond** handle) {
+ }
+ 
+ s32 WaitCond(Cond* c, Mutex* m, s64 timeout_us) {
+-    if (m->owner.load() != GetCurrentThreadId()) return kEPERM;
++    if (m->owner.load() != platform::CurrentThreadId()) return kEPERM;
+     MutexAdapter adapter{m};
+     // condition_variable_any calls unlock() first, then lock() when it wakes.
+     struct Lock {
+@@ -560,10 +621,7 @@ struct Timespec {
+ };
+ // POSIX timed waits take an absolute CLOCK_REALTIME time.
+ s64 MicrosecondsUntil(const Timespec* at) {
+-    FILETIME ft;
+-    GetSystemTimePreciseAsFileTime(&ft);
+-    const u64 now_100ns = (u64(ft.dwHighDateTime) << 32 | ft.dwLowDateTime) - 116444736000000000ULL;
+-    const s64 now_us = s64(now_100ns / 10);
++    const s64 now_us = platform::RealtimeUs();
+     const s64 target_us = at->sec * 1000000 + at->nsec / 1000;
+     return target_us > now_us ? target_us - now_us : 0;
+ }
+@@ -597,9 +655,10 @@ SYSV s32 pthread_cond_timedwait(Cond** handle, Mutex** mutex, const Timespec* at
+ 
+ // ---- Read/write locks ------------------------------------------------------------------------
+ 
++// std::shared_mutex is an SRWLOCK on Windows.
+ struct RwLock {
+-    SRWLOCK lock = SRWLOCK_INIT;
+-    std::atomic<DWORD> writer{0};
++    std::shared_mutex lock;
++    std::atomic<u64> writer{0};
+ };
+ RwLock* GetRwLock(RwLock** handle) {
+     RwLock* r = *handle;
+@@ -622,37 +681,71 @@ SYSV s32 scePthreadRwlockDestroy(RwLock** handle) {
+     return 0;
+ }
+ SYSV s32 scePthreadRwlockRdlock(RwLock** handle) {
+-    AcquireSRWLockShared(&GetRwLock(handle)->lock);
++    GetRwLock(handle)->lock.lock_shared();
+     return 0;
+ }
+ SYSV s32 scePthreadRwlockTryrdlock(RwLock** handle) {
+-    return TryAcquireSRWLockShared(&GetRwLock(handle)->lock) ? 0 : SceError(kEBUSY);
++    return GetRwLock(handle)->lock.try_lock_shared() ? 0 : SceError(kEBUSY);
+ }
+ SYSV s32 scePthreadRwlockWrlock(RwLock** handle) {
+     RwLock* r = GetRwLock(handle);
+-    AcquireSRWLockExclusive(&r->lock);
+-    r->writer = GetCurrentThreadId();
++    r->lock.lock();
++    r->writer = platform::CurrentThreadId();
+     return 0;
+ }
+ SYSV s32 scePthreadRwlockTrywrlock(RwLock** handle) {
+     RwLock* r = GetRwLock(handle);
+-    if (!TryAcquireSRWLockExclusive(&r->lock)) return SceError(kEBUSY);
+-    r->writer = GetCurrentThreadId();
++    if (!r->lock.try_lock()) return SceError(kEBUSY);
++    r->writer = platform::CurrentThreadId();
+     return 0;
+ }
+ SYSV s32 scePthreadRwlockUnlock(RwLock** handle) {
+     RwLock* r = GetRwLock(handle);
+-    if (r->writer.load() == GetCurrentThreadId()) {
++    if (r->writer.load() == platform::CurrentThreadId()) {
+         r->writer = 0;
+-        ReleaseSRWLockExclusive(&r->lock);
++        r->lock.unlock();
+     } else {
+-        ReleaseSRWLockShared(&r->lock);
++        r->lock.unlock_shared();
+     }
+     return 0;
+ }
+ 
+ // ---- Semaphores ------------------------------------------------------------------------------
+ 
++#ifndef _WIN32
++// A counting semaphore as Windows' are: releasing past the maximum fails and changes nothing;
++// waits take one count at a time.
++struct Counter {
++    std::mutex mutex;
++    std::condition_variable cv;
++    s64 count = 0;
++    s64 maximum = 0x7FFFFFFF;
++
++    bool Release(s64 n) {
++        {
++            std::lock_guard lock(mutex);
++            if (n < 0 || count + n > maximum) return false;
++            count += n;
++        }
++        cv.notify_all();
++        return true;
++    }
++    // timeout_us < 0 waits as long as it takes. False: timed out.
++    bool Acquire(s64 timeout_us) {
++        std::unique_lock lock(mutex);
++        if (timeout_us < 0) {
++            cv.wait(lock, [&] { return count > 0; });
++        } else if (!cv.wait_for(lock, std::chrono::microseconds(timeout_us),
++                                [&] { return count > 0; })) {
++            return false;
++        }
++        --count;
++        return true;
++    }
++};
++using HANDLE = Counter*;
++#endif
++
+ struct Semaphore {
+     HANDLE handle = nullptr;
+     std::string name;
+@@ -664,27 +757,45 @@ SYSV s32 sceKernelCreateSema(Semaphore** out, const char* name, u32 attr, s32 in
+     (void)attr;
+     (void)options;
+     Semaphore* s = new Semaphore;
++#ifdef _WIN32
+     s->handle = CreateSemaphoreW(nullptr, initial, maximum, nullptr);
++#else
++    s->handle = new Counter;
++    s->handle->count = initial;
++    s->handle->maximum = maximum;
++#endif
+     if (name) s->name = name;
+     *out = s;
+     return 0;
+ }
+ SYSV s32 sceKernelDeleteSema(Semaphore* s) {
+     if (!s) return SceError(kESRCH);
++#ifdef _WIN32
+     CloseHandle(s->handle);
++#else
++    delete s->handle;
++#endif
+     delete s;
+     return 0;
+ }
+ SYSV s32 sceKernelSignalSema(Semaphore* s, s32 count) {
+     if (!s) return SceError(kESRCH);
++#ifdef _WIN32
+     return ReleaseSemaphore(s->handle, count, nullptr) ? 0 : SceError(kEINVAL);
++#else
++    return s->handle->Release(count) ? 0 : SceError(kEINVAL);
++#endif
+ }
+ // Waits for `need` counts; `timeout_us` (may be null) is the time left, updated on return.
+ SYSV s32 sceKernelWaitSema(Semaphore* s, s32 need, u32* timeout_us) {
+     if (!s) return SceError(kESRCH);
+     const auto start = std::chrono::steady_clock::now();
+     for (s32 i = 0; i < need; ++i) {
++#ifdef _WIN32
+         DWORD wait = INFINITE;
++#else
++        s64 wait = -1;
++#endif
+         if (timeout_us) {
+             const s64 spent = std::chrono::duration_cast<std::chrono::microseconds>(
+                                   std::chrono::steady_clock::now() - start)
+@@ -694,9 +805,15 @@ SYSV s32 sceKernelWaitSema(Semaphore* s, s32 need, u32* timeout_us) {
+                 *timeout_us = 0;
+                 return SceError(kETIMEDOUT);
+             }
++#ifdef _WIN32
+             wait = DWORD((left + 999) / 1000);
+         }
+         if (WaitForSingleObject(s->handle, wait) == WAIT_TIMEOUT) {
++#else
++            wait = left;
++        }
++        if (!s->handle->Acquire(wait)) {
++#endif
+             if (timeout_us) *timeout_us = 0;
+             return SceError(kETIMEDOUT);
+         }
+@@ -705,6 +822,7 @@ SYSV s32 sceKernelWaitSema(Semaphore* s, s32 need, u32* timeout_us) {
+ }
+ 
+ // POSIX unnamed semaphores: the game's sem_t holds the runtime's handle.
++#ifdef _WIN32
+ SYSV s32 sem_init(HANDLE* sem, s32 pshared, u32 value) {
+     (void)pshared;
+     *sem = CreateSemaphoreW(nullptr, LONG(value), 0x7FFFFFFF, nullptr);
+@@ -732,6 +850,35 @@ SYSV s32 sem_timedwait(HANDLE* sem, const Timespec* at) {
+     SetErrno(kETIMEDOUT);
+     return -1;
+ }
++#else
++SYSV s32 sem_init(HANDLE* sem, s32 pshared, u32 value) {
++    (void)pshared;
++    *sem = new Counter;
++    (*sem)->count = value;
++    return 0;
++}
++SYSV s32 sem_destroy(HANDLE* sem) {
++    delete *sem;
++    *sem = nullptr;
++    return 0;
++}
++SYSV s32 sem_post(HANDLE* sem) {
++    return (*sem)->Release(1) ? 0 : -1;
++}
++SYSV s32 sem_wait(HANDLE* sem) {
++    return (*sem)->Acquire(-1) ? 0 : -1;
++}
++SYSV s32 sem_trywait(HANDLE* sem) {
++    if ((*sem)->Acquire(0)) return 0;
++    SetErrno(kEAGAIN);
++    return -1;
++}
++SYSV s32 sem_timedwait(HANDLE* sem, const Timespec* at) {
++    if ((*sem)->Acquire(MicrosecondsUntil(at))) return 0;
++    SetErrno(kETIMEDOUT);
++    return -1;
++}
++#endif
+ 
+ // ---- libc's hooks into the thread library ------------------------------------------------------
+ 
+diff --git a/src/rb4native/host/lib_services.cpp b/src/rb4native/host/lib_services.cpp
+index 7c38b5c9..8af85d0e 100644
+--- a/src/rb4native/host/lib_services.cpp
++++ b/src/rb4native/host/lib_services.cpp
+@@ -3,6 +3,7 @@
+ // state (everything installed), system modules (always loaded), the clock, and the services a PC
+ // does not have (remote play, video recording, live streaming, the disc map).
+ 
++#include <algorithm>
+ #include <cstdio>
+ #include <cstring>
+ #include <ctime>
+@@ -10,8 +11,6 @@
+ #include <queue>
+ #include <string>
+ 
+-#include <windows.h>
+-
+ #include "core/emulator_settings.h"
+ #include "core/libraries/np/np_manager.h"
+ #include "core/libraries/system/systemservice.h"
+@@ -20,6 +19,7 @@
+ #include "errors.h"
+ #include "imports.h"
+ #include "log.h"
++#include "platform.h"
+ 
+ // The event queues shadPS4's core fills: logins and logouts (its user manager, as controllers
+ // connect), the add-ons' entitlement update (lib_appcontent.cpp) and invitations (its online part).
+@@ -62,7 +62,10 @@ SYSV s32 sceUserServiceGetUserName(s32 user, char* name, u64 size) {
+     if (user == kUserInvalid || !name) return kUserErrorInvalidArgument;
+     std::string text = "Player";
+     if (const auto* u = UserManagement.GetUserByID(user)) text = u->user_name;
+-    strncpy_s(name, size, text.c_str(), _TRUNCATE);
++    if (size == 0) return kUserErrorInvalidArgument;
++    const size_t n = std::min<size_t>(text.size(), size - 1);  // as strncpy_s with _TRUNCATE
++    std::memcpy(name, text.data(), n);
++    name[n] = '\0';
+     return 0;
+ }
+ SYSV s32 sceUserServiceGetEvent(Libraries::UserService::OrbisUserServiceEvent* event) {
+@@ -92,18 +95,8 @@ SYSV s32 sceSystemServiceParamGetInt(s32 id, s32* value) {
+     }
+     case 2: *value = 1; break;  // DD/MM/YYYY
+     case 3: *value = 1; break;  // 24 hours
+-    case 4: {
+-        _tzset();
+-        *value = -static_cast<s32>(_timezone / 60);
+-        break;
+-    }
+-    case 5: {
+-        const time_t now = time(nullptr);
+-        tm local{};
+-        localtime_s(&local, &now);
+-        *value = local.tm_isdst > 0 ? 1 : 0;
+-        break;
+-    }
++    case 4: *value = platform::TimeZoneMinutesEast(); break;
++    case 5: *value = platform::DaylightSavingNow() ? 1 : 0; break;
+     case 7: *value = 0; break;  // parental level off
+     case 1000: *value = EmulatorSettings.IsCircleEnter() ? 0 : 1; break;
+     default:
+@@ -243,23 +236,19 @@ bool ValidDate(const RtcDateTime& t) {
+ }
+ 
+ SYSV s32 sceRtcGetCurrentClockLocalTime(RtcDateTime* out) {
+-    SYSTEMTIME t;
+-    GetLocalTime(&t);
+-    out->year = t.wYear;
+-    out->month = t.wMonth;
+-    out->day = t.wDay;
+-    out->hour = t.wHour;
+-    out->minute = t.wMinute;
+-    out->second = t.wSecond;
+-    out->microsecond = u32(t.wMilliseconds) * 1000;
++    const platform::LocalTime t = platform::LocalNow();
++    out->year = u16(t.year);
++    out->month = u16(t.month);
++    out->day = u16(t.day);
++    out->hour = u16(t.hour);
++    out->minute = u16(t.minute);
++    out->second = u16(t.second);
++    out->microsecond = u32(t.microsecond);
+     return 0;
+ }
+ SYSV s32 sceRtcGetCurrentNetworkTick(u64* tick) {
+     if (!tick) return kRtcInvalidPointer;
+-    FILETIME now;
+-    GetSystemTimePreciseAsFileTime(&now);
+-    const u64 hundreds = (u64(now.dwHighDateTime) << 32) | now.dwLowDateTime;  // since 1601
+-    *tick = hundreds / 10 + 0xB36168B6A58000ull;  // 1601-01-01's tick
++    *tick = u64(platform::RealtimeUs()) + kUnixEpochTicks;  // microseconds since 0001-01-01
+     return 0;
+ }
+ SYSV s32 sceRtcGetTime_t(const RtcDateTime* time, s64* seconds) {
+diff --git a/src/rb4native/host/lib_time.cpp b/src/rb4native/host/lib_time.cpp
+index e5a71f4f..f5f2ed4c 100644
+--- a/src/rb4native/host/lib_time.cpp
++++ b/src/rb4native/host/lib_time.cpp
+@@ -3,12 +3,15 @@
+ #include <chrono>
+ #include <thread>
+ 
++#ifdef _WIN32
+ #include <intrin.h>
+-
+-#include <windows.h>
++#else
++#include <x86intrin.h>
++#endif
+ 
+ #include "errors.h"
+ #include "imports.h"
++#include "platform.h"
+ 
+ namespace rb4 {
+ 
+@@ -28,27 +31,13 @@ struct Timeval {
+     s64 usec;
+ };
+ 
+-u64 Counter() {
+-    LARGE_INTEGER value;
+-    QueryPerformanceCounter(&value);
+-    return u64(value.QuadPart);
+-}
+-u64 CounterFrequency() {
+-    static const u64 frequency = [] {
+-        LARGE_INTEGER value;
+-        QueryPerformanceFrequency(&value);
+-        return u64(value.QuadPart);
+-    }();
+-    return frequency;
+-}
++using platform::Counter;
++using platform::CounterFrequency;
+ const u64 g_start = Counter();
+ 
+ // Microseconds since 1970 (UTC).
+ s64 NowMicroseconds() {
+-    FILETIME ft;
+-    GetSystemTimePreciseAsFileTime(&ft);
+-    const u64 t = (u64(ft.dwHighDateTime) << 32 | ft.dwLowDateTime) - 116444736000000000ULL;
+-    return s64(t / 10);
++    return platform::RealtimeUs();
+ }
+ 
+ SYSV s32* __error() {
+@@ -70,7 +59,7 @@ SYSV u64 sceKernelGetTscFrequency() {
+     static const u64 frequency = [] {
+         const u64 c0 = Counter();
+         const u64 t0 = __rdtsc();
+-        Sleep(50);
++        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+         const u64 c1 = Counter();
+         const u64 t1 = __rdtsc();
+         return (t1 - t0) * CounterFrequency() / (c1 - c0);
+@@ -110,7 +99,7 @@ SYSV s32 sceKernelGettimeofday(Timeval* out) {
+ 
+ void SleepMicroseconds(s64 us) {
+     if (us <= 0) {
+-        SwitchToThread();
++        platform::YieldThread();
+         return;
+     }
+     std::this_thread::sleep_for(std::chrono::microseconds(us));
+diff --git a/src/rb4native/host/lyrics.cpp b/src/rb4native/host/lyrics.cpp
+index 3f76cda0..480052b0 100644
+--- a/src/rb4native/host/lyrics.cpp
++++ b/src/rb4native/host/lyrics.cpp
+@@ -24,7 +24,6 @@
+ #include <vector>
+ 
+ #include <imgui.h>
+-#include <windows.h>
+ 
+ #include "common/types.h"
+ #include "imgui/imgui_layer.h"
+@@ -33,6 +32,7 @@
+ #include "rb4native/host/log.h"
+ #include "rb4native/host/lyrics_text.h"
+ #include "rb4native/host/options.h"
++#include "rb4native/host/platform.h"
+ #include "rb4native/host/sysv.h"
+ 
+ namespace rb4 {
+@@ -61,7 +61,7 @@ std::mutex g_mutex;
+ std::vector<Line> g_lines;
+ bool g_singer = false;
+ std::atomic<float> g_time{0.0f};
+-std::atomic<u64> g_polled_at{0};  // GetTickCount64
++std::atomic<u64> g_polled_at{0};  // platform::TickMs
+ GameFont g_game_font;  // empty: the launcher's. Both read before the first Draw
+ bool g_box = true;
+ 
+@@ -119,7 +119,7 @@ SYSV void Polled(u8* game, float time) {
+         g_singer = singer;
+     }
+     g_time = time;
+-    g_polled_at = GetTickCount64();
++    g_polled_at = platform::TickMs();
+     reinterpret_cast<SYSV void (*)(u8*, float)>(GameImageBase() + kPolled)(game, time);
+ }
+ 
+@@ -127,7 +127,7 @@ class LyricsLayer final : public ImGui::Layer {
+ public:
+     void Draw() override {
+         // Nothing for a moment: the song is paused, over, or not begun.
+-        if (GetTickCount64() - g_polled_at > 250 || !InSong()) return;
++        if (platform::TickMs() - g_polled_at > 250 || !InSong()) return;
+         const float time = g_time;
+         std::lock_guard lock(g_mutex);
+         if (g_singer) return;
+@@ -234,7 +234,7 @@ void PatchLyrics() {
+     stub[0] = 0x48, stub[1] = 0xB8;
+     std::memcpy(stub + 2, &host, 8);
+     stub[10] = 0xFF, stub[11] = 0xE0;
+-    FlushInstructionCache(GetCurrentProcess(), stub, 16);
++    platform::FlushCode(stub, 16);
+     to = s32(s64(reinterpret_cast<u64>(stub)) - s64(reinterpret_cast<u64>(call) + 5));
+     std::memcpy(call + 1, &to, 4);
+     // An options file of 1.1.3 or before has the opposite, "no box", until the launcher writes it again.
+diff --git a/src/rb4native/host/options.cpp b/src/rb4native/host/options.cpp
+index 1007241e..4bfd5ebf 100644
+--- a/src/rb4native/host/options.cpp
++++ b/src/rb4native/host/options.cpp
+@@ -1,10 +1,16 @@
+ #include "options.h"
+ 
+ #include <fstream>
++#include <iterator>
+ #include <mutex>
+ #include <unordered_map>
++#include <vector>
+ 
++#ifdef _WIN32
+ #include <windows.h>
++#endif
++
++#include "platform.h"
+ 
+ #ifdef RB4NATIVE_WITH_SHADPS4
+ #include "common/path_util.h"
+@@ -15,15 +21,12 @@ namespace rb4 {
+ namespace fs = std::filesystem;
+ 
+ fs::path ExeFolder() {
+-    static const fs::path folder = [] {
+-        std::wstring path(32768, L'\0');
+-        path.resize(GetModuleFileNameW(nullptr, path.data(), DWORD(path.size())));
+-        return fs::path(path).parent_path();
+-    }();
++    static const fs::path folder = platform::ExeFolder();
+     return folder;
+ }
+ 
+ std::span<const std::uint8_t> LauncherResource(int id) {
++#ifdef _WIN32
+     // Opened for its resources only, none of its code runs; kept open, they are read there.
+     static const HMODULE launcher = LoadLibraryExW((ExeFolder() / "gxnova.dll").c_str(), nullptr,
+                                                    LOAD_LIBRARY_AS_IMAGE_RESOURCE | LOAD_LIBRARY_AS_DATAFILE);
+@@ -31,6 +34,31 @@ std::span<const std::uint8_t> LauncherResource(int id) {
+     const HGLOBAL data = info ? LoadResource(launcher, info) : nullptr;
+     if (!data) return {};
+     return {static_cast<const std::uint8_t*>(LockResource(data)), SizeofResource(launcher, info)};
++#else
++    // The launcher's are inside its executable: the files themselves, next to the game (build_linux.sh).
++    static constexpr std::pair<int, const char*> kFiles[] = {
++        {201, "fonts/SourceSans3-Regular.ttf"},
++        {203, "fonts/SourceSans3-SemiBold.ttf"},
++        {206, "fonts/Oswald-SemiBold.ttf"},
++        {231, "logos/logo_color.png"},
++        {232, "logos/logo_color_outlined.png"},
++        {233, "logos/logo_black_outlined.png"},
++        {234, "logos/logo_black_white_text.png"},
++        {235, "logos/logo_black.png"},
++    };
++    // Kept, as the resources are: a map's values stay where they are.
++    static std::mutex mutex;
++    static std::unordered_map<int, std::vector<std::uint8_t>> read;
++    std::scoped_lock lock{mutex};
++    if (const auto it = read.find(id); it != read.end()) return it->second;
++    for (const auto& [number, name] : kFiles) {
++        if (number != id) continue;
++        std::ifstream file(ExeFolder() / name, std::ios::binary);
++        if (!file) return {};
++        return read[id] = {std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
++    }
++    return {};
++#endif
+ }
+ 
+ namespace {
+diff --git a/src/rb4native/host/options.h b/src/rb4native/host/options.h
+index b9bbb6a8..b273cf42 100644
+--- a/src/rb4native/host/options.h
++++ b/src/rb4native/host/options.h
+@@ -22,7 +22,7 @@ std::string Option(const char* key);
+ bool SetOption(const std::string& key, const std::string& value);
+ 
+ /// A file inside the launcher's gxnova.dll, next to the executable, by its number (its recomp_launcher/resources.h);
+-/// empty when it is not there.
++/// empty when it is not there. On Linux, which has no gxnova.dll, the same files from fonts/ and logos/ next to it.
+ std::span<const std::uint8_t> LauncherResource(int id);
+ 
+ /// user\ (or where the emulator's settings put it): home\<user>\savedata, trophy\ ...
+diff --git a/src/rb4native/host/platform.cpp b/src/rb4native/host/platform.cpp
+new file mode 100644
+index 00000000..e4503d5a
+--- /dev/null
++++ b/src/rb4native/host/platform.cpp
+@@ -0,0 +1,342 @@
++// SPDX-FileCopyrightText: Copyright 2026 RB4Recomp
++// SPDX-License-Identifier: GPL-2.0-or-later
++
++#include "platform.h"
++
++#include <chrono>
++#include <cstdlib>
++#include <ctime>
++
++#include "log.h"
++
++#ifdef _WIN32
++#include <windows.h>
++#else
++#include <SDL3/SDL_messagebox.h>
++#include <pthread.h>
++#include <sys/mman.h>
++#include <sys/syscall.h>
++#include <unistd.h>
++#include <sched.h>
++#endif
++
++namespace rb4::platform {
++
++namespace {
++
++struct StartInfo {
++    ThreadFunction function;
++    void* argument;
++    std::string name;
++};
++
++#ifdef _WIN32
++DWORD Protection(Access access) {
++    switch (access) {
++    case Access::Read: return PAGE_READONLY;
++    case Access::ReadWrite: return PAGE_READWRITE;
++    case Access::ReadExecute: return PAGE_EXECUTE_READ;
++    default: return PAGE_EXECUTE_READWRITE;
++    }
++}
++
++DWORD WINAPI ThreadMain(void* parameter) {
++    StartInfo* info = static_cast<StartInfo*>(parameter);
++    const StartInfo copy = *info;
++    delete info;
++    if (!copy.name.empty()) SetCurrentThreadName(copy.name);
++    copy.function(copy.argument);
++    return 0;
++}
++#else
++int Protection(Access access) {
++    switch (access) {
++    case Access::Read: return PROT_READ;
++    case Access::ReadWrite: return PROT_READ | PROT_WRITE;
++    case Access::ReadExecute: return PROT_READ | PROT_EXEC;
++    default: return PROT_READ | PROT_WRITE | PROT_EXEC;
++    }
++}
++
++void* ThreadMain(void* parameter) {
++    StartInfo* info = static_cast<StartInfo*>(parameter);
++    const StartInfo copy = *info;
++    delete info;
++    if (!copy.name.empty()) SetCurrentThreadName(copy.name);
++    copy.function(copy.argument);
++    return nullptr;
++}
++#endif
++
++} // namespace
++
++#ifdef _WIN32
++
++u64 CurrentThreadId() {
++    return GetCurrentThreadId();
++}
++
++void SetCurrentThreadName(const std::string& name) {
++    const std::wstring wide(name.begin(), name.end());
++    SetThreadDescription(GetCurrentThread(), wide.c_str());
++}
++
++std::string CurrentThreadName() {
++    PWSTR wide = nullptr;
++    std::string name;
++    if (SUCCEEDED(GetThreadDescription(GetCurrentThread(), &wide)) && wide) {
++        for (const wchar_t* c = wide; *c; ++c) name.push_back(*c < 0x80 ? char(*c) : '?');
++    }
++    if (wide) LocalFree(wide);
++    return name;
++}
++
++bool StartThread(ThreadFunction function, void* argument, u64 stack_size, const std::string& name) {
++    auto* info = new StartInfo{function, argument, name};
++    HANDLE thread = CreateThread(nullptr, SIZE_T(stack_size), ThreadMain, info,
++                                 STACK_SIZE_PARAM_IS_A_RESERVATION, nullptr);
++    if (!thread) {
++        delete info;
++        return false;
++    }
++    CloseHandle(thread);
++    return true;
++}
++
++void ExitCurrentThread() {
++    ExitThread(0);
++}
++
++std::filesystem::path ExeFolder() {
++    std::wstring path(MAX_PATH, L'\0');
++    for (;;) {
++        const DWORD n = GetModuleFileNameW(nullptr, path.data(), DWORD(path.size()));
++        if (n < path.size()) {
++            path.resize(n);
++            break;
++        }
++        path.resize(path.size() * 2);
++    }
++    return std::filesystem::path(path).parent_path();
++}
++
++void* MapPages(void* at, size_t size, Access access) {
++    void* block = VirtualAlloc(at, size, MEM_RESERVE | MEM_COMMIT, Protection(access));
++    if (at && block != at) {
++        if (block) VirtualFree(block, 0, MEM_RELEASE);
++        return nullptr;
++    }
++    return block;
++}
++
++bool ProtectPages(void* at, size_t size, Access access) {
++    DWORD old = 0;
++    return VirtualProtect(at, size, Protection(access), &old) != 0;
++}
++
++void FlushCode(void* at, size_t size) {
++    FlushInstructionCache(GetCurrentProcess(), at, size);
++}
++
++void* AlignedAlloc(size_t size, size_t alignment) {
++    return _aligned_malloc(size, alignment);
++}
++
++void AlignedFree(void* block) {
++    _aligned_free(block);
++}
++
++u64 Counter() {
++    LARGE_INTEGER value;
++    QueryPerformanceCounter(&value);
++    return u64(value.QuadPart);
++}
++
++u64 CounterFrequency() {
++    static const u64 frequency = [] {
++        LARGE_INTEGER value;
++        QueryPerformanceFrequency(&value);
++        return u64(value.QuadPart);
++    }();
++    return frequency;
++}
++
++u64 TickMs() {
++    return GetTickCount64();
++}
++
++s64 RealtimeUs() {
++    FILETIME ft;
++    GetSystemTimePreciseAsFileTime(&ft);
++    const u64 t = (u64(ft.dwHighDateTime) << 32 | ft.dwLowDateTime) - 116444736000000000ULL;
++    return s64(t / 10);
++}
++
++LocalTime LocalNow() {
++    SYSTEMTIME t;
++    GetLocalTime(&t);
++    return {t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond, int(t.wMilliseconds) * 1000};
++}
++
++s32 TimeZoneMinutesEast() {
++    _tzset();
++    return -static_cast<s32>(_timezone / 60);
++}
++
++bool DaylightSavingNow() {
++    const time_t now = time(nullptr);
++    tm local{};
++    localtime_s(&local, &now);
++    return local.tm_isdst > 0;
++}
++
++void YieldThread() {
++    SwitchToThread();
++}
++
++void FatalError(const std::string& title, const std::string& text) {
++    Log("%s: %s", title.c_str(), text.c_str());
++    MessageBoxA(nullptr, text.c_str(), title.c_str(), MB_ICONERROR);
++    ExitProcess(1);
++}
++
++void ExitNow(int code) {
++    ExitProcess(UINT(code));
++}
++
++#else
++
++u64 CurrentThreadId() {
++    return u64(syscall(SYS_gettid));
++}
++
++void SetCurrentThreadName(const std::string& name) {
++    // Linux keeps 15 characters of a thread's name.
++    pthread_setname_np(pthread_self(), name.substr(0, 15).c_str());
++}
++
++std::string CurrentThreadName() {
++    char name[32] = {};
++    pthread_getname_np(pthread_self(), name, sizeof(name));
++    return name;
++}
++
++bool StartThread(ThreadFunction function, void* argument, u64 stack_size, const std::string& name) {
++    auto* info = new StartInfo{function, argument, name};
++    pthread_attr_t attr;
++    pthread_attr_init(&attr);
++    pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
++    const long page = sysconf(_SC_PAGESIZE);
++    pthread_attr_setstacksize(&attr, size_t((stack_size + page - 1) / page * page));
++    pthread_t thread;
++    const int error = pthread_create(&thread, &attr, ThreadMain, info);
++    pthread_attr_destroy(&attr);
++    if (error != 0) {
++        delete info;
++        return false;
++    }
++    return true;
++}
++
++void ExitCurrentThread() {
++    pthread_exit(nullptr);
++}
++
++std::filesystem::path ExeFolder() {
++    std::error_code ec;
++    const auto exe = std::filesystem::read_symlink("/proc/self/exe", ec);
++    return ec ? std::filesystem::current_path() : exe.parent_path();
++}
++
++void* MapPages(void* at, size_t size, Access access) {
++    int flags = MAP_PRIVATE | MAP_ANONYMOUS;
++    if (at) flags |= MAP_FIXED_NOREPLACE;
++    void* block = mmap(at, size, Protection(access), flags, -1, 0);
++    if (block == MAP_FAILED) return nullptr;
++    if (at && block != at) {  // a kernel older than 4.17 takes MAP_FIXED_NOREPLACE as a hint
++        munmap(block, size);
++        return nullptr;
++    }
++    return block;
++}
++
++bool ProtectPages(void* at, size_t size, Access access) {
++    const uintptr_t page = uintptr_t(sysconf(_SC_PAGESIZE));
++    const uintptr_t start = reinterpret_cast<uintptr_t>(at) & ~(page - 1);
++    const uintptr_t end = reinterpret_cast<uintptr_t>(at) + size;
++    return mprotect(reinterpret_cast<void*>(start), end - start, Protection(access)) == 0;
++}
++
++void FlushCode(void* at, size_t size) {
++    // x86 keeps its instruction cache coherent; this tells the compiler the bytes are code.
++    __builtin___clear_cache(static_cast<char*>(at), static_cast<char*>(at) + size);
++}
++
++void* AlignedAlloc(size_t size, size_t alignment) {
++    void* block = nullptr;
++    if (alignment < sizeof(void*)) alignment = sizeof(void*);
++    return posix_memalign(&block, alignment, size) == 0 ? block : nullptr;
++}
++
++void AlignedFree(void* block) {
++    std::free(block);
++}
++
++u64 Counter() {
++    timespec t;
++    clock_gettime(CLOCK_MONOTONIC, &t);
++    return u64(t.tv_sec) * 1000000000ull + u64(t.tv_nsec);
++}
++
++u64 CounterFrequency() {
++    return 1000000000ull;
++}
++
++u64 TickMs() {
++    return Counter() / 1000000ull;
++}
++
++s64 RealtimeUs() {
++    timespec t;
++    clock_gettime(CLOCK_REALTIME, &t);
++    return s64(t.tv_sec) * 1000000 + t.tv_nsec / 1000;
++}
++
++LocalTime LocalNow() {
++    timespec t;
++    clock_gettime(CLOCK_REALTIME, &t);
++    tm local{};
++    localtime_r(&t.tv_sec, &local);
++    return {local.tm_year + 1900, local.tm_mon + 1, local.tm_mday, local.tm_hour,
++            local.tm_min,         local.tm_sec,     int(t.tv_nsec / 1000)};
++}
++
++s32 TimeZoneMinutesEast() {
++    tzset();
++    return -static_cast<s32>(timezone / 60);
++}
++
++bool DaylightSavingNow() {
++    const time_t now = time(nullptr);
++    tm local{};
++    localtime_r(&now, &local);
++    return local.tm_isdst > 0;
++}
++
++void YieldThread() {
++    sched_yield();
++}
++
++void FatalError(const std::string& title, const std::string& text) {
++    Log("%s: %s", title.c_str(), text.c_str());
++    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, title.c_str(), text.c_str(), nullptr);
++    std::_Exit(1);
++}
++
++void ExitNow(int code) {
++    std::_Exit(code);
++}
++
++#endif
++
++} // namespace rb4::platform
+diff --git a/src/rb4native/host/platform.h b/src/rb4native/host/platform.h
+new file mode 100644
+index 00000000..8ffdbf91
+--- /dev/null
++++ b/src/rb4native/host/platform.h
+@@ -0,0 +1,66 @@
++// SPDX-FileCopyrightText: Copyright 2026 RB4Recomp
++// SPDX-License-Identifier: GPL-2.0-or-later
++
++// What the runtime needs from the operating system, for Windows and Linux: threads' ids and
++// names, the executable's folder, memory pages, clocks and a message for the player.
++
++#pragma once
++
++#include <cstddef>
++#include <filesystem>
++#include <string>
++
++#include "sysv.h"
++
++namespace rb4::platform {
++
++// The calling thread's id (Windows' thread id, Linux's tid).
++u64 CurrentThreadId();
++// The calling thread's name, as debuggers and crash logs show it (Linux keeps 15 characters).
++void SetCurrentThreadName(const std::string& name);
++std::string CurrentThreadName();
++
++// Starts a thread of its own (nobody joins it) on a stack of at least `stack_size` bytes.
++using ThreadFunction = void (*)(void*);
++bool StartThread(ThreadFunction function, void* argument, u64 stack_size, const std::string& name);
++// Ends the calling thread (one StartThread started, or another the runtime did not).
++[[noreturn]] void ExitCurrentThread();
++
++// The folder the running executable is in.
++std::filesystem::path ExeFolder();
++
++enum class Access { Read, ReadWrite, ReadExecute, ReadWriteExecute };
++// Committed, zeroed pages: at `at` exactly when it is not null (null if they cannot be there),
++// anywhere otherwise.
++void* MapPages(void* at, size_t size, Access access);
++bool ProtectPages(void* at, size_t size, Access access);
++// After writing code that will run.
++void FlushCode(void* at, size_t size);
++
++void* AlignedAlloc(size_t size, size_t alignment);
++void AlignedFree(void* block);
++
++// A steady high-resolution counter and its ticks per second (QueryPerformanceCounter's, or
++// CLOCK_MONOTONIC's nanoseconds).
++u64 Counter();
++u64 CounterFrequency();
++// Milliseconds since some fixed time, never going back.
++u64 TickMs();
++// The time of day: microseconds since 1970 (UTC).
++s64 RealtimeUs();
++struct LocalTime {
++    int year, month, day, hour, minute, second, microsecond;
++};
++LocalTime LocalNow();
++// The local time zone's standard offset from UTC in minutes (east positive), and whether summer
++// time is in effect now.
++s32 TimeZoneMinutesEast();
++bool DaylightSavingNow();
++// Lets another thread run.
++void YieldThread();
++
++// A message box for the player (and the log), then the process ends.
++[[noreturn]] void FatalError(const std::string& title, const std::string& text);
++[[noreturn]] void ExitNow(int code);
++
++} // namespace rb4::platform
+diff --git a/src/rb4native/host/quit_prompt.cpp b/src/rb4native/host/quit_prompt.cpp
+index a8338c58..5680bdc9 100644
+--- a/src/rb4native/host/quit_prompt.cpp
++++ b/src/rb4native/host/quit_prompt.cpp
+@@ -19,7 +19,6 @@
+ #include <string>
+ 
+ #include <imgui.h>
+-#include <windows.h>
+ 
+ #include "core/libraries/pad/pad.h"
+ #include "game.h"
+@@ -27,6 +26,7 @@
+ #include "imports.h"
+ #include "log.h"
+ #include "options.h"
++#include "platform.h"
+ 
+ namespace rb4 {
+ namespace {
+@@ -43,7 +43,7 @@ std::atomic<bool> g_open{false};
+ std::mutex g_mutex;
+ std::map<s32, u32> g_previous;  // each pad's buttons at its last read
+ u32 g_hidden = 0;               // buttons kept from the game until they are let go
+-// When Circle went down on the main menu (GetTickCount64), each pad's: the game reads several pads in turn, and one
++// When Circle went down on the main menu (platform::TickMs), each pad's: the game reads several pads in turn, and one
+ // without Circle must not end another's hold.
+ std::map<s32, u64> g_circle_since;
+ constexpr u64 kHoldMs = 3000;
+@@ -92,7 +92,7 @@ bool OnMainMenu() {
+ 
+ void Quit() {
+     Log("quit prompt: quitting");
+-    ExitProcess(0);
++    platform::ExitNow(0);
+ }
+ 
+ }  // namespace
+@@ -158,9 +158,9 @@ void QuitPromptFilter(s32 handle, PadData* data, s32 count) {
+         }
+     } else {
+         u64& since = g_circle_since[handle];
+-        if ((pressed & kCircle) && OnMainMenu()) since = GetTickCount64();
++        if ((pressed & kCircle) && OnMainMenu()) since = platform::TickMs();
+         if (!(now & kCircle)) since = 0;
+-        if (since && GetTickCount64() - since >= kHoldMs) {
++        if (since && platform::TickMs() - since >= kHoldMs) {
+             since = 0;
+             if (OnMainMenuQuiet()) {
+                 g_open = true;
+@@ -184,7 +184,8 @@ namespace {
+ // The prompt, drawn over the game like the launcher's own "Quit the launcher?": a dark rounded
+ // panel, the title in Oswald, the text in Source Sans, and two buttons with their glyphs, Cancel
+ // and Quit (orange). The fonts are the launcher's, read from its gxnova.dll next to the executable
+-// (SIL OFL); without them the game's overlay font stands in.
++// (on Linux, which has no gxnova.dll, from fonts/ next to it; SIL OFL); without them the game's
++// overlay font stands in.
+ ImFont* g_title_font = nullptr;
+ ImFont* g_text_font = nullptr;
+ ImFont* g_button_font = nullptr;
+@@ -206,7 +207,7 @@ void LoadFonts() {
+     g_button_font = load(203); // IDR_FONT_SEMIBOLD
+     Log("quit prompt: launcher fonts %s", g_title_font && g_text_font && g_button_font
+                                               ? "loaded"
+-                                              : "not found (gxnova.dll next to the game)");
++                                              : "not found (LauncherResource)");
+ }
+ 
+ ImFont* Or(ImFont* font) {
+diff --git a/src/rb4native/host/redirect.h b/src/rb4native/host/redirect.h
+index 68dafd7e..33190286 100644
+--- a/src/rb4native/host/redirect.h
++++ b/src/rb4native/host/redirect.h
+@@ -9,10 +9,9 @@
+ #include <cstring>
+ #include <span>
+ 
+-#include <windows.h>
+-
+ #include "common/types.h"
+ #include "rb4native/host/log.h"
++#include "rb4native/host/platform.h"
+ 
+ namespace rb4 {
+ 
+@@ -50,7 +49,7 @@ inline bool RedirectCalls(const char* what, std::span<const GameCall> calls) {
+         const s32 rel = s32(s64(reinterpret_cast<u64>(stub)) - s64(base + calls[i].at + 5));
+         std::memcpy(reinterpret_cast<void*>(base + calls[i].at + 1), &rel, 4);
+     }
+-    FlushInstructionCache(GetCurrentProcess(), stubs, calls.size() * 16);
++    platform::FlushCode(stubs, calls.size() * 16);
+     return true;
+ }
+ 
+diff --git a/src/rb4native/host/runtime.cpp b/src/rb4native/host/runtime.cpp
+index dee1fa2d..cfb17ed7 100644
+--- a/src/rb4native/host/runtime.cpp
++++ b/src/rb4native/host/runtime.cpp
+@@ -13,7 +13,14 @@
+ #include <set>
+ #include <string>
+ 
++#ifdef _WIN32
+ #include <windows.h>
++#else
++#include <dlfcn.h>
++#include <ucontext.h>
++#include "common/signal_context.h"
++#include "core/signals.h"
++#endif
+ 
+ #include "core/emulator_settings.h"
+ #include "core/libraries/kernel/memory.h"
+@@ -30,6 +37,7 @@
+ #include "rb4native/host/imports.h"
+ #include "rb4native/host/log.h"
+ #include "rb4native/host/options.h"
++#include "rb4native/host/platform.h"
+ #include "rb4native/host/play_options.h"
+ #include "rb4native/host/sockets.h"
+ #include "rb4native/loader/linker.h"
+@@ -136,6 +144,7 @@ const std::set<std::string> kShadKernel = {
+     "rVjRvHJ0X6c", // sceKernelVirtualQuery
+ };
+ 
++#ifdef _WIN32
+ std::string Where(u64 address) {
+     char text[256];
+     HMODULE self = GetModuleHandleW(nullptr);
+@@ -206,6 +215,68 @@ LONG CALLBACK OnException(EXCEPTION_POINTERS* info) {
+     LogRecentCalls(GetCurrentThreadId(), 16);
+     return EXCEPTION_CONTINUE_SEARCH;
+ }
++#else
++std::string Where(u64 address) {
++    char text[512];
++    Dl_info info{};
++    if (const LoadedModule* m = ModuleAt(address)) {
++        std::snprintf(text, sizeof(text), "%s+%#llx", m->name.c_str(),
++                      (unsigned long long)(address - m->base));
++    } else if (dladdr(reinterpret_cast<void*>(address), &info) && info.dli_fname) {
++        // The executable itself (its offset, for its map) or a shared library, by name.
++        static Dl_info self{};
++        static const bool known = dladdr(reinterpret_cast<void*>(&Where), &self) != 0;
++        const bool ours = known && info.dli_fbase == self.dli_fbase;
++        const std::string name = std::filesystem::path(info.dli_fname).filename().string();
++        std::snprintf(text, sizeof(text), "%s+%#llx%s%s%s", name.c_str(),
++                      (unsigned long long)(address - reinterpret_cast<u64>(info.dli_fbase)),
++                      info.dli_sname ? " (" : "", info.dli_sname ? info.dli_sname : "",
++                      info.dli_sname ? ")" : (ours ? "" : " (outside the game)"));
++    } else {
++        std::snprintf(text, sizeof(text), "%#llx (outside the game)", (unsigned long long)address);
++    }
++    return text;
++}
++
++// Registered after shadPS4's own handlers (they handle the faults of its GPU memory tracking):
++// what reaches it is a real fault, logged with where it happened. It never handles it, so
++// shadPS4's signal handler goes on to report it and stop.
++void LogFault(void* context, const char* what) {
++    const auto* uc = static_cast<const ucontext_t*>(context);
++    const greg_t* r = uc->uc_mcontext.gregs;
++    Log("fault (%s) at %s", what, Where(u64(r[REG_RIP])).c_str());
++    Log("  rax %llx rbx %llx rcx %llx rdx %llx rsi %llx rdi %llx", (unsigned long long)r[REG_RAX],
++        (unsigned long long)r[REG_RBX], (unsigned long long)r[REG_RCX],
++        (unsigned long long)r[REG_RDX], (unsigned long long)r[REG_RSI],
++        (unsigned long long)r[REG_RDI]);
++    Log("  rsp %llx rbp %llx", (unsigned long long)r[REG_RSP], (unsigned long long)r[REG_RBP]);
++    const std::string name = platform::CurrentThreadName();
++    const u64 thread = platform::CurrentThreadId();
++    if (!name.empty()) {
++        Log("  thread \"%s\" (%llu)", name.c_str(), (unsigned long long)thread);
++    } else {
++        Log("  thread %llu (no name)", (unsigned long long)thread);
++    }
++    // The game's code has no frame pointers to walk: the runtime's last calls say where it was.
++    LogRecentCalls(u32(thread), 16);
++}
++
++bool OnAccessViolation(void* context, void* fault_address) {
++    const char* what = Common::IsExecuteError(context) ? "executing"
++                       : Common::IsWriteError(context) ? "writing"
++                                                       : "reading";
++    char text[96];
++    std::snprintf(text, sizeof(text), "%s address %#llx", what,
++                  (unsigned long long)reinterpret_cast<u64>(fault_address));
++    LogFault(context, text);
++    return false;
++}
++
++bool OnIllegalInstruction(void* context) {
++    LogFault(context, "illegal instruction");
++    return false;
++}
++#endif
+ 
+ struct EntryParams {
+     s32 argc;
+@@ -385,7 +456,7 @@ void PatchBot() {
+     };
+     redirect(poll, stub, &BotPoll);
+     redirect(hit, stub + 16, &BotHit);
+-    FlushInstructionCache(GetCurrentProcess(), stub, 32);
++    platform::FlushCode(stub, 32);
+     // The fill's swing: "mov rdi, r13; mov esi, r14d; mov rax, BotFillSwing; call rax" (18 bytes, the
+     // call where the game's was, so the stack is aligned as it was).
+     const u64 fill_swing = reinterpret_cast<u64>(&BotFillSwing);
+@@ -432,7 +503,7 @@ void PatchStarSound() {
+     stub[0] = 0x48, stub[1] = 0xB8;
+     std::memcpy(stub + 2, &host, 8);
+     stub[10] = 0xFF, stub[11] = 0xE0;
+-    FlushInstructionCache(GetCurrentProcess(), stub, 64);
++    platform::FlushCode(stub, 64);
+     for (const u64 at : kCalls) {
+         const s32 to = s32(s64(reinterpret_cast<u64>(stub)) - s64(g_image.base + at + 5));
+         std::memcpy(reinterpret_cast<void*>(g_image.base + at + 1), &to, 4);
+@@ -600,10 +671,10 @@ void PatchDrumNavigation() {
+ 
+ SYSV void GameExit() {
+     Log("the game called its exit function");
+-    ExitProcess(0);
++    platform::ExitNow(0);
+ }
+ 
+-DWORD WINAPI GameThread(void*) {
++void GameThread(void*) {
+     for (LoadedModule& m : Modules()) {
+         if (m.is_executable || m.started) continue;
+         if (m.name != "libc" && m.name != "libSceFios2") continue;
+@@ -627,7 +698,6 @@ DWORD WINAPI GameThread(void*) {
+         reinterpret_cast<Entry>(m.entry)(&params, &GameExit);
+         Log("the game's entry point returned");
+     }
+-    return 0;
+ }
+ 
+ // Where the game's modules are: RB4NATIVE_CODE, else the game folder itself (an eboot.bin
+@@ -645,15 +715,11 @@ fs::path CodeFolder(const fs::path& game_folder, const fs::path& exe_folder) {
+ }
+ 
+ fs::path EbootFile(const fs::path& game_folder) {
+-    char exe[MAX_PATH] = {};
+-    GetModuleFileNameA(nullptr, exe, MAX_PATH);
+-    return CodeFolder(game_folder, fs::path(exe).parent_path()) / "eboot.bin";
++    return CodeFolder(game_folder, platform::ExeFolder()) / "eboot.bin";
+ }
+ 
+ void PrepareImage(const fs::path& game_folder) {
+-    char exe[MAX_PATH] = {};
+-    GetModuleFileNameA(nullptr, exe, MAX_PATH);
+-    const fs::path exe_folder = fs::path(exe).parent_path();
++    const fs::path exe_folder = platform::ExeFolder();
+     const fs::path code = CodeFolder(game_folder, exe_folder);
+     Log("game files (/app0): %s", game_folder.string().c_str());
+     Log("game code: %s", code.string().c_str());
+@@ -667,13 +733,10 @@ void PrepareImage(const fs::path& game_folder) {
+         auto m = ReadModule((code / relative).string(), error);
+         if (!m) {
+             Log("%s", error.c_str());
+-            MessageBoxA(nullptr,
+-                        ("Rock Band 4's code could not be read (" + error +
+-                         ").\n\nOpen Rock Band 4 Launcher and install the game again from your "
+-                         "packages.")
+-                            .c_str(),
+-                        "Rock Band 4", MB_ICONERROR);
+-            ExitProcess(1);
++            platform::FatalError("Rock Band 4",
++                                 "Rock Band 4's code could not be read (" + error +
++                                     ").\n\nOpen Rock Band 4 Launcher and install the game again "
++                                     "from your packages.");
+         }
+         read.push_back(std::move(*m));
+     }
+@@ -682,12 +745,17 @@ void PrepareImage(const fs::path& game_folder) {
+         "game's libc)",
+         g_image.modules.size(), (unsigned long long)g_image.base, (unsigned long long)g_image.end,
+         g_image.relocations_applied, g_image.imports.size(), g_image.bound_to_libc);
+-    void* memory = VirtualAlloc(reinterpret_cast<void*>(g_image.base), g_image.end - g_image.base,
+-                                MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
++    void* memory = platform::MapPages(reinterpret_cast<void*>(g_image.base),
++                                      g_image.end - g_image.base, platform::Access::ReadWrite);
+     if (memory != reinterpret_cast<void*>(g_image.base)) {
++#ifdef _WIN32
+         Log("cannot map the game at %#llx (error %lu)", (unsigned long long)g_image.base,
+             GetLastError());
+-        ExitProcess(1);
++#else
++        Log("cannot map the game at %#llx (%s)", (unsigned long long)g_image.base,
++            std::strerror(errno));
++#endif
++        platform::ExitNow(1);
+     }
+     std::memcpy(memory, g_image.memory.data(), g_image.memory.size());
+     GrowGpuHeap();
+@@ -739,7 +807,7 @@ void InstallOnlineReplacements() {
+             return;
+         }
+         const size_t installed = Rb4::Hooks::InstallOnline(p.base, p.module.path, {stubs, kStubsSize});
+-        FlushInstructionCache(GetCurrentProcess(), stubs, kStubsSize);
++        platform::FlushCode(stubs, kStubsSize);
+         Log("replacements for online play: %zu", installed);
+     }
+ }
+@@ -748,9 +816,14 @@ void RunGame(Core::Loader::SymbolsResolver& hle, const std::vector<std::string>&
+     g_args = args;
+     if (!g_prepared) {
+         Log("the game's code was not prepared");
+-        ExitProcess(1);
++        platform::ExitNow(1);
+     }
++#ifdef _WIN32
+     AddVectoredExceptionHandler(0, OnException);
++#else
++    Core::Signals::Instance()->RegisterAccessViolationHandler(OnAccessViolation, ~0u);
++    Core::Signals::Instance()->RegisterIllegalInstructionHandler(OnIllegalInstruction, ~0u);
++#endif
+ 
+     // shadPS4's memory manager learns about the game's code (as for RB4Game.dll), then its
+     // flexible memory size from the game's process parameters (as its linker does).
+@@ -862,27 +935,23 @@ void RunGame(Core::Loader::SymbolsResolver& hle, const std::vector<std::string>&
+         for (const Segment& s : p.module.segments) {
+             if (s.type != 1) continue;  // RELRO stays writable
+             const bool x = s.flags & 1, w = s.flags & 2;
+-            const DWORD protect = x ? (w ? PAGE_EXECUTE_READWRITE : PAGE_EXECUTE_READ)
+-                                    : (w ? PAGE_READWRITE : PAGE_READONLY);
++            using platform::Access;
++            const Access access = x ? (w ? Access::ReadWriteExecute : Access::ReadExecute)
++                                    : (w ? Access::ReadWrite : Access::Read);
+             const u64 start = (p.base + s.vaddr) & ~u64(0xFFF);
+             const u64 end = (p.base + s.vaddr + s.memsz + 0xFFF) & ~u64(0xFFF);
+-            DWORD old = 0;
+-            VirtualProtect(reinterpret_cast<void*>(start), end - start, protect, &old);
++            platform::ProtectPages(reinterpret_cast<void*>(start), end - start, access);
+         }
+         Log("module %-20s at %#llx, %llu KiB", m.name.c_str(), (unsigned long long)m.base,
+             (unsigned long long)(m.size / 1024));
+         Modules().push_back(std::move(m));
+     }
+-    FlushInstructionCache(GetCurrentProcess(), reinterpret_cast<void*>(g_image.base),
+-                          g_image.end - g_image.base);
++    platform::FlushCode(reinterpret_cast<void*>(g_image.base), g_image.end - g_image.base);
+     g_image.memory.clear();
+     g_image.memory.shrink_to_fit();
+     Rb4::Renderer::Install(g_image.base);
+ 
+-    HANDLE thread = CreateThread(nullptr, 16 << 20, GameThread, nullptr,
+-                                 STACK_SIZE_PARAM_IS_A_RESERVATION, nullptr);
+-    SetThreadDescription(thread, L"Game:Main");
+-    CloseHandle(thread);
++    platform::StartThread(GameThread, nullptr, 16 << 20, "Game:Main");
+ }
+ 
+ } // namespace
+@@ -909,11 +978,13 @@ void ForgetAutoplay() {
+ namespace Rb4Native {
+ 
+ void InstallHooks() {
+-    char exe[MAX_PATH] = {};
+-    GetModuleFileNameA(nullptr, exe, MAX_PATH);
+-    // logs\ next to the executable, with the launcher's and shadPS4's logs. An online player's folder has its own.
++    // logs/ next to the executable, with the launcher's and shadPS4's logs. An online player's folder has its own.
++#ifdef _WIN32
+     const wchar_t* user = _wgetenv(L"RB4_USER_DIR");
+-    const fs::path logs = (user && *user ? fs::path(user).parent_path() : fs::path(exe).parent_path()) / "logs";
++#else
++    const char* user = std::getenv("RB4_USER_DIR");
++#endif
++    const fs::path logs = (user && *user ? fs::path(user).parent_path() : rb4::platform::ExeFolder()) / "logs";
+     std::error_code ec;
+     fs::create_directories(logs, ec);
+     rb4::OpenLog((logs / "RB4Native.log").string().c_str());
+diff --git a/src/rb4native/host/song_sources.cpp b/src/rb4native/host/song_sources.cpp
+index 42cf96eb..b9912bb0 100644
+--- a/src/rb4native/host/song_sources.cpp
++++ b/src/rb4native/host/song_sources.cpp
+@@ -41,12 +41,14 @@
+ #include <string_view>
+ #include <vector>
+ 
+-#include <windows.h>
+-
+ #include "log.h"
++#include "platform.h"
+ #include "rb4/hooks.h"
+ #include "rb4/launcher_mode.h"
+ #include "sysv.h"
++#ifndef _WIN32
++#include "core/memory.h"
++#endif
+ 
+ namespace rb4 {
+ 
+@@ -227,9 +229,7 @@ std::string NameOfCode(const std::string& code) {
+ }
+ 
+ void LoadNames() {
+-    wchar_t exe[MAX_PATH] = {};
+-    GetModuleFileNameW(nullptr, exe, MAX_PATH);
+-    const auto file = std::filesystem::path(exe).parent_path() / "rb4_sources.txt";
++    const auto file = platform::ExeFolder() / "rb4_sources.txt";
+     std::ifstream in(file);
+     std::string line;
+     while (std::getline(in, line)) {
+@@ -272,9 +272,7 @@ std::string SfoTitle(const std::filesystem::path& sfo) {
+ // launcher puts them, and those of the launcher's songs folder, read where they are (rb4_addons.txt).
+ std::vector<std::filesystem::path> AddonFolders() {
+     namespace fs = std::filesystem;
+-    wchar_t exe[MAX_PATH] = {};
+-    GetModuleFileNameW(nullptr, exe, MAX_PATH);
+-    const fs::path root = fs::path(exe).parent_path() / "addcont" / "CUSA02084";
++    const fs::path root = platform::ExeFolder() / "addcont" / "CUSA02084";
+     std::vector<fs::path> folders;
+     std::error_code ec;
+     for (fs::directory_iterator it(root, ec), end; !ec && it != end; it.increment(ec)) {
+@@ -365,10 +363,21 @@ u8* AllocateNear(size_t size, uintptr_t near_address) {
+         block = nullptr;
+         for (uintptr_t hint = (near_address & ~uintptr_t(0xFFFF)) + 0x4000000;
+              !block && hint < near_address + 0x70000000; hint += 0x100000) {
+-            block = static_cast<u8*>(VirtualAlloc(reinterpret_cast<void*>(hint), kBlock,
+-                                                  MEM_RESERVE | MEM_COMMIT,
+-                                                  PAGE_EXECUTE_READWRITE));
++            block = static_cast<u8*>(platform::MapPages(reinterpret_cast<void*>(hint), kBlock,
++                                                        platform::Access::ReadWriteExecute));
++        }
++#ifndef _WIN32
++        // Once shadPS4 has reserved the address space near the game (core/address_space.cpp), only
++        // its memory manager can place a block there.
++        void* placed = nullptr;
++        if (!block && Core::Memory::Instance()->MapMemory(
++                          &placed, (near_address & ~uintptr_t(0xFFFF)) + 0x4000000, kBlock,
++                          Core::MemoryProt::CpuRead | Core::MemoryProt::CpuWrite |
++                              Core::MemoryProt::CpuExec,
++                          Core::MemoryMapFlags::NoFlags, Core::VMAType::Code, "rb4 runtime") == 0) {
++            block = static_cast<u8*>(placed);
+         }
++#endif
+         if (!block) return nullptr;
+         used = 0;
+     }
+@@ -589,7 +598,7 @@ void PatchSongSources() {
+     // SongSourceToken; call rax; mov rdi, rax; jmp [rip] to ca6bd6.
+     {
+         auto* stub = static_cast<unsigned char*>(
+-            VirtualAlloc(nullptr, 64, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
++            platform::MapPages(nullptr, 64, platform::Access::ReadWriteExecute));
+         if (!stub) {
+             Log("song sources: no memory for the header's stub; headers stay as they are");
+         } else {
+@@ -601,7 +610,7 @@ void PatchSongSources() {
+             const unsigned char b[] = {0xFF, 0xD0, 0x48, 0x89, 0xC7, 0xFF, 0x25, 0, 0, 0, 0};
+             std::memcpy(stub + n, b, sizeof(b)), n += sizeof(b);
+             std::memcpy(stub + n, &back, 8), n += 8;
+-            FlushInstructionCache(GetCurrentProcess(), stub, n);
++            platform::FlushCode(stub, n);
+             const u64 stub_address = reinterpret_cast<u64>(stub);
+             std::memcpy(at(kHeaderSlot), &stub_address, 8);
+             unsigned char* p = at(kHeaderAt);
+diff --git a/src/rb4native/host/visuals.cpp b/src/rb4native/host/visuals.cpp
+index 9db6f4c2..2103844d 100644
+--- a/src/rb4native/host/visuals.cpp
++++ b/src/rb4native/host/visuals.cpp
+@@ -39,11 +39,11 @@
+ #include <vector>
+ 
+ #include <imgui.h>
+-#include <windows.h>
+ 
+ #include "imgui/imgui_layer.h"
+ #include "rb4/renderer/look.h"
+ #include "rb4native/host/options.h"
++#include "rb4native/host/platform.h"
+ #include "rb4native/host/play_options.h"
+ #include "rb4native/host/redirect.h"
+ #include "rb4native/host/stage.h"
+@@ -183,7 +183,7 @@ void MoveNode(u8* node, const HudPlace& place) {
+ // ---- The full combo marker ----
+ struct Badge {
+     float x = 0.0f, z = 0.0f;  // above the track, in the HUD's units
+-    u64 seen_at = 0;           // GetTickCount64
++    u64 seen_at = 0;           // platform::TickMs
+ };
+ constexpr size_t kMaxPlayers = 8;
+ std::array<Badge, kMaxPlayers> g_badges;
+@@ -205,7 +205,7 @@ void FindBadge(u8* node) {
+     std::lock_guard lock(g_mutex);
+     g_badges[size_t(player)] = {.x = At<float>(transform, 0x74) - At<float>(transform, 0x30),
+                                 .z = At<float>(transform, 0x7C) - At<float>(transform, 0x38),
+-                                .seen_at = GetTickCount64()};
++                                .seen_at = platform::TickMs()};
+ }
+ 
+ class BadgeLayer final : public ImGui::Layer {
+@@ -217,7 +217,7 @@ public:
+             std::lock_guard lock(g_mutex);
+             badges = g_badges;
+         }
+-        const u64 now = GetTickCount64();
++        const u64 now = platform::TickMs();
+         const ImGuiViewport* viewport = ImGui::GetMainViewport();
+         const float k = viewport->Size.y / 1080.0f;
+         ImFont* font = LauncherFont();
+@@ -373,7 +373,7 @@ size_t g_menu_logo = 0;
+ 
+ void ShowLogo(Rb4::Renderer::LogoPlace place, size_t logo) {
+     if (!Rb4::Renderer::UseLogo(place, LauncherResource(kLogos[logo].resource))) {
+-        Log("logo: %s could not be read (gxnova.dll next to the game)", kLogos[logo].name);
++        Log("logo: %s could not be read (LauncherResource)", kLogos[logo].name);
+     }
+ }
+ 
+-- 
+2.53.0
+
