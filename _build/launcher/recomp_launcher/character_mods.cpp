@@ -2209,6 +2209,7 @@ constexpr const char* kStartMenuPage = R"(
       ('Autoplay: Guitar' {rb4pc_autoplay 1 {$this get_ui_list}})
       ('Autoplay: Bass' {rb4pc_autoplay 1 {$this get_ui_list}})
       ('Autoplay: Drums' {rb4pc_autoplay 1 {$this get_ui_list}})
+      ('Autoplay: Vocals' {rb4pc_autoplay 1 {$this get_ui_list}})
       (Gameplay {$this show_state 86})
       (Sound {$this show_state 87})
       (Visuals {$this show_state 93})
@@ -2240,7 +2241,7 @@ constexpr const char* kGameplayPage = R"(
   (enter
     {$this setup_confirm_actions 'Gameplay'
       ({rb4pc_option 0} {rb4pc_option 1} {rb4pc_option 2} {rb4pc_option 3} {rb4pc_option 4}
-       {rb4pc_option 14} overshell_return)})
+       'More Options' overshell_return)})
   (SELECT_MSG
     {local $list_data {($objId UIListCom) get_data_in_column token}}
     {switch $list_data
@@ -2249,10 +2250,26 @@ constexpr const char* kGameplayPage = R"(
       (('Same Track Speed: On' 'Same Track Speed: Off') {rb4pc_option 2 {$this get_ui_list} 2})
       (('Start on Expert: On' 'Start on Expert: Off') {rb4pc_option 3 {$this get_ui_list} 3})
       (('Precision Mode: On' 'Precision Mode: Off') {rb4pc_option 4 {$this get_ui_list} 4})
-      (('Drunk Mode: On (no scores)' 'Drunk Mode: Off') {rb4pc_option 14 {$this get_ui_list} 5})
+      ('More Options' {$this show_state 96})
       (overshell_return {$this show_state 84})}
     {$this trigger_select_effects})
   (on_cancel {$this show_state 84} {$this trigger_cancel_effects})
+  (on_start ($user) {$this leave_options} {$this trigger_start_effects})))";
+constexpr const char* kMoreGameplayPage = R"(
+(96
+  (view {$this get_auto_list_view})
+  (enter
+    {$this setup_confirm_actions 'More Options'
+      ({rb4pc_option 18} {rb4pc_option 17} {rb4pc_option 14} overshell_return)})
+  (SELECT_MSG
+    {local $list_data {($objId UIListCom) get_data_in_column token}}
+    {switch $list_data
+      (('Two Guitars: On (no scores)' 'Two Guitars: Off') {rb4pc_option 18 {$this get_ui_list} 0})
+      (('Rockudrama Disc Songs: On' 'Rockudrama Disc Songs: Off') {rb4pc_option 17 {$this get_ui_list} 1})
+      (('Drunk Mode: On (no scores)' 'Drunk Mode: Off') {rb4pc_option 14 {$this get_ui_list} 2})
+      (overshell_return {$this show_state 86})}
+    {$this trigger_select_effects})
+  (on_cancel {$this show_state 86} {$this trigger_cancel_effects})
   (on_start ($user) {$this leave_options} {$this trigger_start_effects})))";
 constexpr const char* kSoundPage = R"(
 (87
@@ -2364,13 +2381,15 @@ constexpr const char* kNoteColorsPage = R"(
 constexpr const char* kVisualsPage = R"(
 (93
   (view {$this get_auto_list_view})
-  (enter {$this setup_confirm_actions 'Visuals' (HUD Track Stage {rb4pc_menu_logo} overshell_return)})
+  (enter {$this setup_confirm_actions 'Visuals' (HUD Track Stage {rb4pc_menu_logo} {rb4pc_lyrics_color} overshell_return)})
   (SELECT_MSG
     {local $list_data {($objId UIListCom) get_data_in_column token}}
     {switch $list_data
       (HUD {$this show_state 88})
       (Track {$this show_state 91})
       (Stage {$this show_state 94})
+      (('Lyrics Color: Orange' 'Lyrics Color: Yellow' 'Lyrics Color: Green' 'Lyrics Color: Cyan' 'Lyrics Color: Blue'
+        'Lyrics Color: Purple' 'Lyrics Color: Pink' 'Lyrics Color: Red') {rb4pc_lyrics_color 1 {$this get_ui_list} 4})
       (overshell_return {$this show_state 84})
       {rb4pc_menu_logo 1 {$this get_ui_list} 3}}
     {$this trigger_select_effects})
@@ -2441,7 +2460,7 @@ bool AddStartMenuPage(Bytes& file) {
   const char* song_choice = kSongMenuCase;
   choices->nodes.push_back(ParseScript(choice)[0]);
   song_choices->nodes.push_back(ParseScript(song_choice)[0]);
-  for (const char* page : {kStartMenuPage, kSongSpeedPage, kGameplayPage, kSoundPage, kHudPage, kHudPiecePage, kHudMovePage,
+  for (const char* page : {kStartMenuPage, kSongSpeedPage, kGameplayPage, kMoreGameplayPage, kSoundPage, kHudPage, kHudPiecePage, kHudMovePage,
                            kTrackPage, kNoteColorsPage, kVisualsPage, kStagePage, kStageChoicePage})
     root.nodes.push_back(ParseScript(page)[0]);
   file.assign(1, 1);
@@ -2761,7 +2780,7 @@ void ReadState(const fs::path& folder, Character& c) {
 
 // What the built files hold beyond the characters (ScreenFixes): a new one rebuilds them once.
 constexpr const char* kStampFile = "rb4_mods.txt";
-constexpr const char* kFilesVersion = "screen fixes 16";
+constexpr const char* kFilesVersion = "screen fixes 17";
 std::string FilesStamp(bool song_title, ButtonArt buttons) {
   return std::string(kFilesVersion) + (song_title ? ", song title" : "") +
          (buttons == ButtonArt::kColours ? ", buttons without letters" : buttons == ButtonArt::kSteamDeck ? ", Steam Deck buttons" : buttons == ButtonArt::kSwitch ? ", Switch buttons" : "");

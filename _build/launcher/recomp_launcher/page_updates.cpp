@@ -268,7 +268,7 @@ float App::ReleaseNotesSheet(ImVec2 pos, float width, bool draw) {
   if (!update_url_.empty()) {
     y += Px(14.0f);
     if (draw && Link("##history", ImVec2(pos.x, y), t_.full_history, 15)) {
-      AskOpenUrl(game::kReleasesPage);
+      AskOpenUrl(o.beta_updates ? game::kBetaReleasesPage : game::kReleasesPage);
     }
     y += Px(24.0f);
   }

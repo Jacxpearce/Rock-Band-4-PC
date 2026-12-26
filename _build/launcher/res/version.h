@@ -1,5 +1,5 @@
 // The version shown in the executables' file properties (res/launcher.rc) and the launcher.
 #pragma once
 
-#define RECOMP_VERSION 1, 2, 4, 0
-#define RECOMP_VERSION_STR "1.2.4"
+#define RECOMP_VERSION 1, 2, 6, 0
+#define RECOMP_VERSION_STR "1.2.6"

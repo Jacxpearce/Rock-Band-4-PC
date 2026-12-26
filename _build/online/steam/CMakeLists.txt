@@ -8,7 +8,7 @@ set(CMAKE_MSVC_RUNTIME_LIBRARY MultiThreaded)
 add_compile_definitions(_CRT_SECURE_NO_WARNINGS NOMINMAX WIN32_LEAN_AND_MEAN)
 
 # No Steamworks SDK is needed to build: Valve's steam_api64.dll is looked up when the program starts.
-add_library(steam_common STATIC src/steam.cpp src/tunnel.cpp)
+add_library(steam_common STATIC src/steam.cpp src/tunnel.cpp src/notice.cpp)
 target_link_libraries(steam_common PUBLIC ws2_32 winmm)
 
 # The host's side and the friend's side.

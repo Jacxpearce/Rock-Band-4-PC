@@ -1,11 +1,14 @@
 // The host's side of playing through Steam: lets Steam friends reach the RB4PC Online server on this PC,
 // and nothing else on it.
-//     steam_host [--check | --yield] [--until-input-closes]
-// --check only says whether Steam can be used. --yield: ends when a friend hosts too and is the one to join.
+//     steam_host [--check | --yield[=<seconds>]] [--until-input-closes]
+// --check only says whether Steam can be used. --yield: ends when a friend hosts too and is the one to join
+// (looked for only after that many seconds). While this PC's game runs or friends are connected, the player is asked.
 #include <algorithm>
 #include <cstdio>
 #include <memory>
+#include <set>
 #include <string_view>
+#include <thread>
 #include "tunnel.h"
 #include <tlhelp32.h>
 
@@ -102,15 +105,34 @@ bool GameRuns() {
     return runs;
 }
 
-// The friend to join instead, for a host without guests: one with guests, else the one whose SteamID is lower. The
-// same rule on both PCs, so one of two hosts stays.
-uint64_t BetterHost(const Steam& steam) {
+struct OtherHost {
+    uint64_t id;
+    bool better; // this PC is the one to move
+};
+
+// The friends who host too. Of two hosts the one without guests moves, else the one whose SteamID is higher: the same
+// rule on both PCs, so one of them stays.
+std::vector<OtherHost> OtherHosts(const Steam& steam, bool guests) {
+    std::vector<OtherHost> hosts;
     for (const uint64_t id : steam.Friends()) {
-        if (!steam.AnnouncedBy(id, kPresenceKey).empty() && (id < steam.MyId() || !steam.AnnouncedBy(id, kGuestsKey).empty())) {
-            return id;
+        if (steam.AnnouncedBy(id, kPresenceKey).empty()) {
+            continue;
         }
+        const bool theirs = !steam.AnnouncedBy(id, kGuestsKey).empty();
+        hosts.push_back({id, theirs == guests ? id < steam.MyId() : theirs});
     }
-    return 0;
+    return hosts;
+}
+
+// Asks in a box, which friends' connections do not wait for.
+constexpr int kAsking = -1, kNobodyAsked = 0;
+std::atomic<int> g_answer = kNobodyAsked; // IDYES or IDNO
+
+void Ask(const std::string& question) {
+    g_answer = kAsking;
+    std::thread([text = Wide(question)] {
+        g_answer = MessageBoxW(nullptr, text.c_str(), L"Rock Band 4 online", MB_YESNO | MB_ICONQUESTION | MB_TOPMOST) == IDYES ? IDYES : IDNO;
+    }).detach();
 }
 
 } // namespace
@@ -124,7 +146,9 @@ int main(int count, char** args) {
     std::string why;
     const auto steam = Steam::Start(why);
     const bool check = given("--check");
-    const bool yield = given("--yield");
+    const auto option = std::find_if(args + 1, args + count, [](std::string_view arg) { return arg.starts_with("--yield"); });
+    const bool yield = option != args + count;
+    const int yield_after = yield && (*option)[7] == '=' ? std::atoi(*option + 8) : 0;
     if (check) {
         Say(steam ? "Steam works: signed in as " + steam->NameOf(steam->MyId()) + "." : why);
         return steam ? 0 : 1;
@@ -144,24 +168,57 @@ int main(int count, char** args) {
 
     std::map<uint32_t, std::unique_ptr<HostTunnel>> players;
     Poller poller;
-    Clock::time_point look_at{};
+    Clock::time_point look_at = Clock::now() + std::chrono::seconds{yield_after};
     bool guests = false;
-    uint64_t told = 0;
+    std::set<uint64_t> told; // the hosts that the player knows of
+    uint64_t asked = 0;      // the one the box is about, or that was said yes to
+    bool leaving = false;    // to them, once the game is closed
     while (!g_quit) {
         if (guests == players.empty()) {
             guests = !guests;
             steam->Announce(kGuestsKey, guests ? "1" : "");
         }
-        if (yield && !guests && Clock::now() >= look_at) {
+        if (yield && Clock::now() >= look_at) {
             look_at = Clock::now() + std::chrono::seconds{1};
-            if (const uint64_t better = BetterHost(*steam)) {
+            const std::vector<OtherHost> others = OtherHosts(*steam, guests);
+            std::erase_if(told, [&](uint64_t id) { // gone: said again when they are back
+                return std::none_of(others.begin(), others.end(), [&](const OtherHost& other) { return other.id == id; });
+            });
+            const auto join = [&](uint64_t id) {
+                Say(steam->NameOf(id) + " is online too. Joining them (" + std::to_string(id) + ").");
+                return kGoOn;
+            };
+            const int answer = g_answer;
+            if (answer == IDYES) {
                 if (!GameRuns()) {
-                    Say(steam->NameOf(better) + " is online too. Joining them.");
-                    return kGoOn;
+                    return join(asked);
                 }
-                if (told != better) {
-                    told = better;
-                    Say(steam->NameOf(better) + " is online too, but not with you yet. Close Rock Band 4, wait for \"You are online with\" here, then press Play again.");
+                g_answer = kAsking; // no other question until then
+                Say("Close Rock Band 4, wait for \"You are online with\" here, then press Play again.");
+                Notice("Close Rock Band 4 to join " + steam->NameOf(asked) + ". Then press Play again in the launcher.");
+                leaving = true;
+            } else if (answer == IDNO) {
+                g_answer = kNobodyAsked;
+            }
+            if (leaving && !GameRuns()) {
+                return join(asked);
+            }
+            for (const OtherHost& other : others) {
+                const std::string name = steam->NameOf(other.id);
+                if (!other.better) {
+                    if (told.insert(other.id).second) {
+                        Say(name + " is online too. Their PC joins yours, or asks them to.");
+                        Notice(name + " is online too. Their PC joins yours, or asks them to.");
+                    }
+                } else if (!guests && !GameRuns() && g_answer == kNobodyAsked) {
+                    return join(other.id);
+                } else if (g_answer == kNobodyAsked && told.insert(other.id).second) {
+                    asked = other.id;
+                    Say(name + " is online too, but not with you.");
+                    Ask(name + " is playing online too, but not with you. Join them?\n\n" +
+                        (GameRuns() ? "Yes: close Rock Band 4 when it suits you. This PC then joins them, and you press Play again.\n" : "") +
+                        (guests ? "Friends who are with you now come along only if " + name + " is their Steam friend too.\n" : "") +
+                        "No: you stay as you are.");
                 }
             }
         }
@@ -177,6 +234,7 @@ int main(int count, char** args) {
             } else if (event.state == ConnectionState::Connected) {
                 players.emplace(event.connection, std::make_unique<HostTunnel>(*steam, event.connection));
                 Say(name + " is connected through Steam.");
+                Notice(name + " is online with you. Open the online menu in the game to play together.");
             } else if (event.state == ConnectionState::ClosedByPeer ||
                        event.state == ConnectionState::ProblemDetectedLocally) {
                 if (players.erase(event.connection)) {

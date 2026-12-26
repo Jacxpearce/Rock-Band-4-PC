@@ -256,6 +256,7 @@ int main(int count, char** args) {
                             ". If it is an RB4PC Online server, close its window and start this again.");
             }
             open = true;
+            Notice("You are online with " + steam->NameOf(host) + ".");
             Say("Connected to " + steam->NameOf(host) + " through Steam." + (Hidden() ? "" : " Keep this window open while you play."));
         }
     }

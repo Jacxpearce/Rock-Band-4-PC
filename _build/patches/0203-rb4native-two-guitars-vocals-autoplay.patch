@@ -1,0 +1,520 @@
+From 2d5f33278b8138641101a33d619c32f0eb96f268 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 26 Dec 2026 01:04:20 -0500
+Subject: [PATCH] rb4native: Two Guitars (the bass plays the guitar's notes),
+ autoplay for the vocals without a microphone, the karaoke lyrics' color,
+ Rockudrama without the disc's songs, song sources by a pack's name and other
+ codes
+
+---
+ src/rb4native/host/lyrics.cpp       |  27 ++++++-
+ src/rb4native/host/play_options.cpp |  82 ++++++++++++++++++++-
+ src/rb4native/host/play_options.h   |   2 +
+ src/rb4native/host/runtime.cpp      |  24 +++++-
+ src/rb4native/host/song_sources.cpp | 109 +++++++++++++++++++++-------
+ src/rb4native/host/start_menu.cpp   |  22 +++++-
+ src/rb4native/host/visuals.cpp      |   4 +
+ src/rb4native/host/visuals.h        |   5 ++
+ 8 files changed, 242 insertions(+), 33 deletions(-)
+
+diff --git a/src/rb4native/host/lyrics.cpp b/src/rb4native/host/lyrics.cpp
+index 3f76cda0..548c326e 100644
+--- a/src/rb4native/host/lyrics.cpp
++++ b/src/rb4native/host/lyrics.cpp
+@@ -65,6 +65,17 @@ std::atomic<u64> g_polled_at{0};  // GetTickCount64
+ GameFont g_game_font;  // empty: the launcher's. Both read before the first Draw
+ bool g_box = true;
+ 
++struct SungColor {
++    const char* name;  // the same in the launcher's script (character_mods.cpp, kVisualsPage)
++    ImU32 color;
++};
++constexpr SungColor kSungColors[] = {
++    {"Orange", IM_COL32(255, 176, 46, 255)}, {"Yellow", IM_COL32(255, 235, 60, 255)},
++    {"Green", IM_COL32(80, 230, 90, 255)},   {"Cyan", IM_COL32(70, 225, 240, 255)},
++    {"Blue", IM_COL32(80, 150, 255, 255)},   {"Purple", IM_COL32(180, 110, 255, 255)},
++    {"Pink", IM_COL32(255, 110, 200, 255)},  {"Red", IM_COL32(255, 75, 70, 255)}};
++std::atomic<size_t> g_sung_color{0};
++
+ void ReadLyrics(const u8* first, const u8* last) {
+     constexpr size_t kNote = 0x40;
+     std::vector<Lyrics::Note> notes;
+@@ -188,7 +199,7 @@ public:
+             draw->AddText(font, size, ImVec2(x, y), IM_COL32(235, 235, 240, 255), s.text.c_str());
+             if (sung > 0.0f) {
+                 draw->PushClipRect(ImVec2(x, top - size), ImVec2(x + sw * sung, bottom + size), true);
+-                draw->AddText(font, size, ImVec2(x, y), IM_COL32(255, 176, 46, 255), s.text.c_str());
++                draw->AddText(font, size, ImVec2(x, y), kSungColors[g_sung_color].color, s.text.c_str());
+                 draw->PopClipRect();
+             }
+             x += sw;
+@@ -215,6 +226,20 @@ LyricsLayer g_layer;
+ 
+ }  // namespace
+ 
++const char* LyricsColorName() {
++    return kSungColors[g_sung_color].name;
++}
++
++void NextLyricsColor() {
++    g_sung_color = (g_sung_color + 1) % std::size(kSungColors);
++}
++
++void UseLyricsColor(const std::string& name) {
++    for (size_t i = 0; i < std::size(kSungColors); ++i) {
++        if (name == kSungColors[i].name) g_sung_color = i;
++    }
++}
++
+ // Called with the game's image mapped and still writable.
+ void PatchLyrics() {
+     if (Option("rb4_lyrics") != "true") return;
+diff --git a/src/rb4native/host/play_options.cpp b/src/rb4native/host/play_options.cpp
+index da7e07d5..064c8f29 100644
+--- a/src/rb4native/host/play_options.cpp
++++ b/src/rb4native/host/play_options.cpp
+@@ -18,9 +18,11 @@
+ //
+ // Those that change how a song is played are the game's own way in an online session: everyone plays by the same rules.
+ 
++#include <algorithm>
+ #include <cstring>
+ #include <fstream>
+ #include <unordered_map>
++#include <utility>
+ 
+ #include "rb4native/host/options.h"
+ #include "rb4native/host/play_options.h"
+@@ -50,7 +52,7 @@ constexpr u32 kAll = Bit(PlayOption::Count) - 1;
+ constexpr u32 kDefaults = kAll & ~(Bit(PlayOption::PracticeOverdrive) | Bit(PlayOption::SameTrackSpeed) |
+                                    Bit(PlayOption::StartOnExpert) | Bit(PlayOption::PrecisionMode) |
+                                    Bit(PlayOption::FullComboMarker) | Bit(PlayOption::DrunkMode) |
+-                                   Bit(PlayOption::BlackBackground));
++                                   Bit(PlayOption::BlackBackground) | Bit(PlayOption::TwoGuitars));
+ 
+ template <typename F>
+ F* Game(u64 at) {
+@@ -206,7 +208,85 @@ void ForgetDrunk() {
+     g_drunk = false;
+ }
+ 
++namespace {
++
++// ---- Rockudrama without the songs of the disc and of Rivals ----
++// 9a6a80 lists the songs a show's rules allow (9a87b0 for one song, 9a7130 for a vote's setlists), asking the song
++// library for each (9a6b16: f2e650): one of the disc or of Rivals (f295a0) is then not found. With too few others left
++// for the show, the disc's are there as always.
++constexpr u64 kSongsOfRules = 0x9A6A80, kOneSong = 0x9A87B0, kFindSong = 0xF2E650, kIsDiscSong = 0xF295A0;
++constexpr u64 kSession = 0x1960AA0;  // +0x2328: its mode
++constexpr s32 kRockudrama = 8;
++bool g_rockudrama_song = false, g_no_disc_songs = false;
++
++SYSV void* FindSong(void* library, s32 id, bool unk_1) {
++    void* song = Game<SYSV void*(void*, s32, bool)>(kFindSong)(library, id, unk_1);
++    return song && g_no_disc_songs && Game<SYSV bool(void*)>(kIsDiscSong)(song) ? nullptr : song;
++}
++
++SYSV void SongsOfRules(u64** songs, u8* rules, s32 unk_1) {
++    auto* list = Game<SYSV void(u64**, u8*, s32)>(kSongsOfRules);
++    const u8* session = *Game<const u8*>(kSession);
++    const bool rockudrama =
++        g_rockudrama_song || (session && *reinterpret_cast<const s32*>(session + 0x2328) == kRockudrama);
++    if (rockudrama && rules && !IsOn(PlayOption::RockudramaDiscSongs)) {
++        const s64 before = songs[1] - songs[0];
++        const u8 disc_songs_only = std::exchange(rules[0x90], u8(0));
++        g_no_disc_songs = true;
++        list(songs, rules, unk_1);
++        g_no_disc_songs = false;
++        rules[0x90] = disc_songs_only;
++        const s64 found = songs[1] - songs[0] - before;
++        const s32 wanted = *reinterpret_cast<const s32*>(rules) + 4;  // the game's own reserve (9a875f)
++        if (found >= wanted) return;
++        Log("Rockudrama: %lld songs that are not the disc's, %d wanted: the disc's too", (long long)found, wanted);
++        songs[1] = songs[0] + before;
++    }
++    list(songs, rules, unk_1);
++}
++
++SYSV void OneRockudramaSong(u64** songs, u8* rules) {
++    g_rockudrama_song = true;
++    Game<SYSV void(u64**, u8*)>(kOneSong)(songs, rules);
++    g_rockudrama_song = false;
++}
++
++// ---- Two Guitars ----
++// 1221600 makes a track's notes to be played (+0x1C0 and +0x1E0, by the track's number) from the song's of all
++// difficulties (+0x220 and +0x240), when a song starts: the bass's from the guitar's. Everything else, online too, goes
++// on as the bass, so it takes this switch on every PC: what a friend hit is told by the note's number.
++constexpr u64 kMakeTrack = 0x1221600, kTrackType = 0x1221370;
++constexpr s32 kGuitar = 1, kBass = 2;
++
++SYSV void MakeTrack(u8* song, s32 track, s32 unk_1) {
++    auto* make = Game<SYSV void(u8*, s32, s32)>(kMakeTrack);
++    auto* type = Game<SYSV s32(u8*, s32)>(kTrackType);
++    u64** all[] = {reinterpret_cast<u64**>(song + 0x220), reinterpret_cast<u64**>(song + 0x240)};
++    const s32 tracks = s32(std::min(all[0][1] - all[0][0], all[1][1] - all[1][0]));
++    s32 guitar = 0;
++    while (guitar < tracks && type(song, guitar) != kGuitar) ++guitar;
++    if (!IsOn(PlayOption::TwoGuitars) || track >= tracks || guitar == tracks || type(song, track) != kBass) {
++        return make(song, track, unk_1);
++    }
++    u64 bass[2];
++    for (size_t i = 0; i < 2; ++i) bass[i] = std::exchange(all[i][0][track], all[i][0][guitar]);
++    make(song, track, unk_1);
++    for (size_t i = 0; i < 2; ++i) all[i][0][track] = bass[i];
++    Log("Two Guitars: the bass has the guitar's notes");
++}
++
++} // namespace
++
+ void PatchPlayOptions() {
++    const GameCall guitars[] = {{0x1220EB8, kMakeTrack, reinterpret_cast<void*>(&MakeTrack)},
++                                {0x1222971, kMakeTrack, reinterpret_cast<void*>(&MakeTrack), 0xE9},
++                                {0x1223986, kMakeTrack, reinterpret_cast<void*>(&MakeTrack)}};
++    RedirectCalls("Two Guitars", guitars);
++    const GameCall rockudrama[] = {{0x9A6B16, kFindSong, reinterpret_cast<void*>(&FindSong)},
++                                   {0x9A716E, kSongsOfRules, reinterpret_cast<void*>(&SongsOfRules)},
++                                   {0x9A87C5, kSongsOfRules, reinterpret_cast<void*>(&SongsOfRules)},
++                                   {0x936A24, kOneSong, reinterpret_cast<void*>(&OneRockudramaSong)}};
++    RedirectCalls("Rockudrama's songs", rockudrama);
+     // "mov rax, [rbx]; call [rax+0x178]", the player still in rdi: a call of MayGain.
+     constexpr u64 kMayGain = 0xA5DF43;
+     constexpr u8 kExpected[] = {0x48, 0x8B, 0x03, 0xFF, 0x90, 0x78, 0x01, 0x00, 0x00};
+diff --git a/src/rb4native/host/play_options.h b/src/rb4native/host/play_options.h
+index 2143c69a..32e1c13c 100644
+--- a/src/rb4native/host/play_options.h
++++ b/src/rb4native/host/play_options.h
+@@ -27,6 +27,8 @@ enum class PlayOption : u32 {
+     DrunkMode,
+     BlackBackground,
+     StreakPattern,
++    RockudramaDiscSongs,
++    TwoGuitars,
+     Count,
+ };
+ 
+diff --git a/src/rb4native/host/runtime.cpp b/src/rb4native/host/runtime.cpp
+index d26835c7..04fc1cfb 100644
+--- a/src/rb4native/host/runtime.cpp
++++ b/src/rb4native/host/runtime.cpp
+@@ -31,6 +31,7 @@
+ #include "rb4native/host/log.h"
+ #include "rb4native/host/options.h"
+ #include "rb4native/host/play_options.h"
++#include "rb4native/host/redirect.h"
+ #include "rb4native/host/sockets.h"
+ #include "rb4native/loader/linker.h"
+ 
+@@ -262,7 +263,7 @@ bool PatchCode(u64 at, std::initializer_list<unsigned char> expected, std::initi
+ }
+ 
+ // Autoplay (the Start menu's RB4PC Settings page, start_menu.cpp): the beatmatcher's own (the gem
+-// players': guitar, bass, drums and keys; not the vocals). Its flag (+0xE4, read by its hit logic at
++// players': guitar, bass, drums and keys; the vocals have another, SingerPoll). Its flag (+0xE4, read by its hit logic at
+ // 0x122F2F0, 0x122F3DA, 0x1230F20 and 0x1231361, which hits each gem on time, its error +0xE8 left at
+ // 0) is decided by its track's type each time it is polled, so a song being played follows the menu.
+ u32 g_bot_types = 0;       // bit n: the notes of tracks of type n are played by the game
+@@ -290,6 +291,8 @@ bool InOnlineSession() {
+ SYSV void BotPoll(u8* self, s32 tick) {
+     const s32 type = BotTrackType(self);
+     ApplyToBeatmatcher(self);
++    // With Two Guitars the bass's notes are not the song's: a bass played here, not a friend's shown here, has no score.
++    if (type == 2 && IsOn(PlayOption::TwoGuitars) && !(InOnlineSession() && self[0xE4])) g_bot_played = true;
+     if (!InOnlineSession()) self[0xE4] = type >= 0 && type < 32 && ((g_bot_types >> type) & 1) != 0;
+     reinterpret_cast<SYSV void (*)(u8*, s32)>(g_image.base + 0x1231340)(self, tick);
+ }
+@@ -353,7 +356,26 @@ SYSV void BotHit(u8* self, u8* node, u32 lanes, u32 flags, float ms) {
+     reinterpret_cast<Hit>(g_image.base + 0x1230EF0)(self, node, lanes, flags, ms);
+ }
+ 
++// A singer's frame (0xA62B2D: 0xA6B020: its song time, a value, two pitches), before it reads the microphone. The vocals'
++// autoplay is a switch of their player's (its 0x238, 0xA65680, kept at +0x5C9): each singer then sings the notes of its
++// part and needs no microphone. Online it is left as it is, as the others' above.
++SYSV void SingerPoll(u8* singer, const void* unk_1, float unk_2, float unk_3, float unk_4) {
++    u8* player = *reinterpret_cast<u8* const*>(singer + 0x08);
++    const bool on = ((g_bot_types >> 3) & 1) != 0;
++    if (!InOnlineSession()) {
++        if ((player[0x5C9] != 0) != on) {
++            reinterpret_cast<SYSV void (*)(u8*, bool)>(g_image.base + 0xA65680)(player, on);
++            Log("autoplay: vocals %s", on ? "on" : "off");
++        }
++        if (on) g_bot_played = true;
++    }
++    reinterpret_cast<SYSV void (*)(u8*, const void*, float, float, float)>(g_image.base + 0xA6B020)(singer, unk_1, unk_2,
++                                                                                                    unk_3, unk_4);
++}
++
+ void PatchBot() {
++    const GameCall singer[] = {{0xA62B2D, 0xA6B020, reinterpret_cast<void*>(&SingerPoll)}};
++    RedirectCalls("vocals autoplay", singer);
+     constexpr u64 kPoll = 0x122F2D5;       // "call 0x1231340"
+     constexpr u64 kFillSwing = 0x122F328;  // "mov rax, [r13]; xor edx, edx; ...; call [rax+0x108]"
+     constexpr u64 kHit = 0x122F52E;  // Poll's autoplay hit: "call 0x1230ef0"
+diff --git a/src/rb4native/host/song_sources.cpp b/src/rb4native/host/song_sources.cpp
+index bd0c5c40..484e5b16 100644
+--- a/src/rb4native/host/song_sources.cpp
++++ b/src/rb4native/host/song_sources.cpp
+@@ -152,6 +152,60 @@ const std::map<std::string, std::string>& PortedSources() {
+     return kPorted;
+ }
+ 
++std::string LettersOf(std::string_view text) {
++    std::string letters;
++    for (char c : text) {
++        if (std::isalnum(static_cast<unsigned char>(c))) letters += char(std::tolower(static_cast<unsigned char>(c)));
++    }
++    return letters;
++}
++
++// A game's source by its name or one of the other codes community songs have for it, however it is written ("GDRB",
++// "band_hero_2", "Guitar Hero: Metallica", also cut off at the 17 characters of a game_origin); else empty. The launcher
++// has the same (convert.cpp, PortedCode).
++std::string PortedCode(std::string_view text) {
++    static const std::map<std::string, std::string> kNames = [] {
++        std::map<std::string, std::string> names = {
++            {"gdrb", "greenday"},        {"rbgd", "greenday"},           {"gd", "greenday"},
++            {"greendayrb", "greenday"},  {"rockbandgreenday", "greenday"}, {"greendayrockband", "greenday"},
++            {"bandhero2", "bh2"},        {"bandheroii", "bh2"},          {"bandhero", "bh"},
++            {"guitarhero1", "gh1"},      {"guitarhero2", "gh2"},         {"guitarhero3", "gh3"},
++            {"guitarhero3legendsofrock", "gh3"}, {"guitarheroiiilegendsofrock", "gh3"},
++            {"guitarherov", "gh5"},      {"guitarherorocksthe80s", "gh80s"},
++            {"lrb", "lego"}};
++        for (const auto& [code, name] : PortedSources()) {
++            names.emplace(LettersOf(code), code);
++            names.emplace(LettersOf(name), code);
++        }
++        return names;
++    }();
++    const std::string letters = LettersOf(text);
++    if (letters.empty()) return {};
++    if (auto it = kNames.find(letters); it != kNames.end()) return it->second;
++    if (text.size() >= 16) {
++        auto it = kNames.lower_bound(letters);
++        if (it != kNames.end() && it->first.starts_with(letters)) return it->second;
++    }
++    return {};
++}
++
++// The game a pack's title names ("Guitar Hero Metallica Export", "Band Hero Songs"), else empty.
++std::string GameOfTitle(const std::string& title) {
++    std::string letters = LettersOf(title);
++    for (bool cut = true; cut;) {
++        if (std::string code = PortedCode(letters); !code.empty()) return code;
++        cut = false;
++        for (std::string_view end : {"export", "exports", "songs", "ondisc", "disc", "pack", "pak", "port", "ports", "setlist"}) {
++            if (letters.size() > end.size() && letters.ends_with(end)) {
++                letters.resize(letters.size() - end.size());
++                cut = true;
++                break;
++            }
++        }
++    }
++    return {};
++}
++
+ // A song's short name, from the origin's place in its song data (the songdta's game_origin is the
+ // object's 0x6, its short name 0x3ad: the game's reader, f27bc2), at most 64 characters.
+ constexpr size_t kShortNameFromOrigin = 0x3AD - 0x6;
+@@ -181,12 +235,6 @@ std::string OriginOfShortName(const std::string& name) {
+     return "ugc_plus";
+ }
+ 
+-std::string OriginOfBadCode(const char* origin) {
+-    char shortname[65] = {};
+-    std::memcpy(shortname, origin + kShortNameFromOrigin, 64);
+-    return OriginOfShortName(shortname);
+-}
+-
+ bool IsCode(const char* origin) {
+     for (const char* c = origin; *c; ++c) {
+         if (!((*c >= 'a' && *c <= 'z') || (*c >= '0' && *c <= '9') || *c == '_')) return false;
+@@ -194,10 +242,26 @@ bool IsCode(const char* origin) {
+     return true;
+ }
+ 
+-// A code as its source: a Clone Hero icon of a ported game's source ("ch_gh3") is that source ("gh3").
++// A code as its source: a Clone Hero icon of a ported game's source ("ch_gh3") is that source ("gh3"), and so is another
++// code of it ("gdrb").
+ std::string SourceOfCode(const std::string& code) {
+-    if (code.rfind("ch_", 0) == 0 && PortedSources().contains(code.substr(3))) return code.substr(3);
+-    return code;
++    const std::string ported = PortedCode(code.starts_with("ch_") ? code.substr(3) : code);
++    return ported.empty() ? code : ported;
++}
++
++// A song's source, by its game_origin and short name. No code, or only "a custom": by its short name. "rb2" too, when that
++// or its pack says Guitar Hero or Band Hero: ports are often made from a Rock Band 2 song's data.
++std::string SourceOfSong(std::string origin, const std::string& short_name) {
++    for (char& c : origin) c = char(std::tolower(static_cast<unsigned char>(c)));
++    if (const bool code = IsCode(origin.c_str()); !code || origin == "ugc_plus") {
++        const std::string ported = code ? std::string() : PortedCode(origin);
++        return ported.empty() ? SourceOfCode(OriginOfShortName(short_name)) : ported;
++    }
++    if (origin == "rb2") {
++        const std::string by_name = OriginOfShortName(short_name);
++        if (by_name.starts_with("gh") || by_name.starts_with("bh") || by_name.starts_with("pack_guitar")) return by_name;
++    }
++    return SourceOfCode(origin);
+ }
+ 
+ // "clone_hero" -> "Clone Hero"; "ugc_plus", the code ForgeTool and Onyx give customs, is "Customs";
+@@ -267,7 +331,7 @@ std::string SfoTitle(const std::filesystem::path& sfo) {
+ 
+ // The add-on packages of several songs (addcont\CUSA02084, at the top or in a source's folder, as
+ // the launcher puts them, and those of the launcher's songs folder): their songs' short names and the package's title as a source, for the
+-// songs whose origin says only "custom" (OriginOfBadCode). A package of one song (a converted
++// songs whose origin says only "custom" (SourceOfSong). A package of one song (a converted
+ // custom) keeps Customs.
+ // The game's add-on folders (a param.sfo each): addcont\\CUSA02084's, at the top or in a source's folder as the
+ // launcher puts them, and those of the launcher's songs folder, read where they are (rb4_addons.txt).
+@@ -323,7 +387,11 @@ void LoadPackages(const std::vector<std::filesystem::path>& addons) {
+         }
+         while (code.back() == '_') code.pop_back();
+         if (title.empty() || code.size() <= 5) return;
+-        g_names.emplace(code, title);  // rb4_sources.txt's name, if it has one, stays
++        if (const std::string game = GameOfTitle(title); !game.empty()) {
++            code = game;
++        } else {
++            g_names.emplace(code, title);  // rb4_sources.txt's name, if it has one, stays
++        }
+         for (const std::string& song : songs) g_packages.emplace(song, code);
+     };
+     for (const fs::path& addon : addons) add(addon);
+@@ -461,10 +529,7 @@ void Prescan(std::vector<std::filesystem::path> addons) {
+                 const std::string origin(data + 10, strnlen(data + 10, 18));
+                 if (origin.empty() || KnownNumber(origin.c_str()) >= 0) continue;
+                 const std::u8string folder = song->path().filename().u8string();
+-                const std::string code = IsCode(origin.c_str()) && origin != "ugc_plus"
+-                                             ? origin
+-                                             : OriginOfShortName(std::string(folder.begin(), folder.end()));
+-                sources.insert(SourceOfCode(code));
++                sources.insert(SourceOfSong(origin, std::string(folder.begin(), folder.end())));
+             }
+         }
+     }
+@@ -490,18 +555,10 @@ SYSV u32 SongSourceNumber(const char* origin) {
+     if (!origin || !*origin) return 0;
+     if (const int known = KnownNumber(origin); known >= 0) return u32(known);
+     if (g_prescan.valid()) g_prescan.wait();
+-    std::string fixed;
+-    // A ported Guitar Hero song packaged as a custom ("ugc_plus") gets its source from its short
+-    // name too, as one whose origin is no code.
+-    if (!IsCode(origin) || std::strcmp(origin, "ugc_plus") == 0) {
+-        fixed = OriginOfBadCode(origin);
+-        origin = fixed.c_str();
+-    }
++    char short_name[65] = {};
++    std::memcpy(short_name, origin + kShortNameFromOrigin, 64);
+     std::lock_guard lock(g_mutex);
+-    if (auto it = g_numbers.find(origin); it != g_numbers.end()) return it->second;
+-    const u32 number = NumberOfSourceLocked(SourceOfCode(origin));
+-    g_numbers[origin] = number;
+-    return number;
++    return NumberOfSourceLocked(SourceOfSong(origin, short_name));
+ }
+ 
+ // A number's token: the game's own for 0-8 (its filter tokens), the source's name above.
+diff --git a/src/rb4native/host/start_menu.cpp b/src/rb4native/host/start_menu.cpp
+index 39e44f56..91e84528 100644
+--- a/src/rb4native/host/start_menu.cpp
++++ b/src/rb4native/host/start_menu.cpp
+@@ -117,10 +117,10 @@ SYSV Node* SongSpeed(Node* result, Array* command) {
+ 
+ struct AutoplayPart {
+     const char* words;  // the same in the launcher's script
+-    u32 types;          // of the beatmatchers' tracks: 0 drums, 1 guitar, 2 bass
++    u32 types;          // of the beatmatchers' tracks: 0 drums, 1 guitar, 2 bass, 3 vocals
+ };
+ constexpr AutoplayPart kParts[] = {{"Autoplay: Off", 0},      {"Autoplay: Everyone", ~0u}, {"Autoplay: Guitar", 2},
+-                                   {"Autoplay: Bass", 4},     {"Autoplay: Drums", 1}};
++                                   {"Autoplay: Bass", 4},     {"Autoplay: Drums", 1},     {"Autoplay: Vocals", 8}};
+ constexpr size_t kEveryone = 1;
+ size_t g_autoplay = 0;  // off again each time the game starts
+ bool g_performance = false;
+@@ -156,7 +156,7 @@ SYSV Node* Option(Node* result, Array* command) {
+                                              "Start on Expert", "Precision Mode", "Mute on Miss",
+                                              "Overstrum Sound", "Whammy Bend", "Menu Crowd", "Hit Effects",
+                                              "Track Shine", "Full Combo Marker", "Solo Callouts", "HUD",
+-                                             "Drunk Mode", "Black Background", "Streak Pattern"};  // the same in the launcher's script
++                                             "Drunk Mode", "Black Background", "Streak Pattern", "Rockudrama Disc Songs", "Two Guitars"};  // the same in the launcher's script
+     static_assert(std::size(kNames) == size_t(PlayOption::Count));
+     const s32 number = command->size > 1 && command->nodes[1].type == kInt ? command->nodes[1].integer : -1;
+     *result = {.integer = 0, .type = kInt};
+@@ -165,7 +165,7 @@ SYSV Node* Option(Node* result, Array* command) {
+     const bool change = command->size > 3 && command->nodes[3].type == kInt;
+     if (change) Switch(option);
+     char text[48];
+-    const char* on = option == PlayOption::DrunkMode ? "On (no scores)" : "On";
++    const char* on = option == PlayOption::DrunkMode || option == PlayOption::TwoGuitars ? "On (no scores)" : "On";
+     std::snprintf(text, sizeof(text), "%s: %s", kNames[number], IsOn(option) ? on : "Off");
+     if (change) Log("%s", text);
+     Node words{.bits = 0, .type = kSymbol};
+@@ -331,6 +331,19 @@ SYSV Node* MenuLogo(Node* result, Array* command) {
+     return result;
+ }
+ 
++// {rb4pc_lyrics_color}, {rb4pc_lyrics_color 1 list 4}: the karaoke lyrics' color, as the logo above.
++SYSV Node* LyricsColor(Node* result, Array* command) {
++    const bool change = command->size > 3 && command->nodes[3].type == kInt;
++    if (change) {
++        NextLyricsColor();
++        SaveVisuals();
++    }
++    const Node words = Words((std::string("Lyrics Color: ") + LyricsColorName()).c_str());
++    if (change) SetRow(command, u64(command->nodes[3].integer), words);
++    *result = words;
++    return result;
++}
++
+ // ---- The Stage page ----
+ // {rb4pc_stage_new}: whether the page is to make its rows, {rb4pc_stage 0} to 3 among them: not when it comes back from
+ // a row being changed, where the list is still there. {rb4pc_stage_open words list}: 1 when the row chosen is one of
+@@ -425,6 +438,7 @@ SYSV void RegisterFunctions(const char* name, void* function) {
+     reg(MakeSymbol("rb4pc_stage_open"), reinterpret_cast<void*>(static_cast<ScriptFunction*>(&StageOpen)));
+     reg(MakeSymbol("rb4pc_stage_move"), reinterpret_cast<void*>(static_cast<ScriptFunction*>(&StageMove)));
+     reg(MakeSymbol("rb4pc_menu_logo"), reinterpret_cast<void*>(static_cast<ScriptFunction*>(&MenuLogo)));
++    reg(MakeSymbol("rb4pc_lyrics_color"), reinterpret_cast<void*>(static_cast<ScriptFunction*>(&LyricsColor)));
+     reg(MakeSymbol("rb4pc_performance"), reinterpret_cast<void*>(static_cast<ScriptFunction*>(&Performance)));
+ }
+ 
+diff --git a/src/rb4native/host/visuals.cpp b/src/rb4native/host/visuals.cpp
+index 0ba085fd..adab91de 100644
+--- a/src/rb4native/host/visuals.cpp
++++ b/src/rb4native/host/visuals.cpp
+@@ -445,6 +445,9 @@ void LoadVisuals() {
+         } else if (what == "menu_logo") {
+             size_t logo = 0;
+             if (file >> logo && logo < std::size(kLogos)) g_menu_logo = logo;
++        } else if (what == "lyrics_color") {
++            std::string name;
++            if (file >> name) UseLyricsColor(name);
+         } else {
+             LoadStage(what, file);
+         }
+@@ -526,6 +529,7 @@ void SaveVisuals() {
+     for (u32 i = 0; i < kNoteLanes; ++i) file << "color " << i << ' ' << NoteColorName(i) << '\n';
+     file << "highway " << g_highway << '\n';
+     file << "menu_logo " << g_menu_logo << '\n';
++    file << "lyrics_color " << LyricsColorName() << '\n';
+     SaveStage(file);
+ }
+ 
+diff --git a/src/rb4native/host/visuals.h b/src/rb4native/host/visuals.h
+index 420e2a31..3b9f1892 100644
+--- a/src/rb4native/host/visuals.h
++++ b/src/rb4native/host/visuals.h
+@@ -39,6 +39,11 @@ void NextHighway();
+ std::string MenuLogoName();
+ void NextMenuLogo();
+ 
++// The color a word of the karaoke lyrics (lyrics.cpp) turns to as it is sung.
++const char* LyricsColorName();
++void NextLyricsColor();
++void UseLyricsColor(const std::string& name);
++
+ void SaveVisuals();
+ void ApplyVisualSwitches();  // of play_options.h: one was changed
+ void PatchVisuals();
+-- 
+2.43.0
+

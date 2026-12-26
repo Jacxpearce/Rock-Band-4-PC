@@ -16,6 +16,7 @@ const GO_ON = 3; // join: nobody is online, or the friend is not any more. host:
 const NOT_THEM = 4; // join: none of the friends found was wanted, or theirs is another version
 const LOOK_SECONDS = 6;
 const RETRY_MS = 10000;
+const AGAIN_SECONDS = 60; // before the friend who could not be joined is tried again
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const READY = join(ONLINE_DATA, 'ready');
@@ -109,7 +110,8 @@ async function host(player, folder, mayJoin) {
     server.kill();
     return FAILED;
   }
-  const code = await program('steam_host.exe', mayJoin ? ['--yield'] : [], (line, child) => {
+  const code = await program('steam_host.exe', mayJoin ? [`--yield=${yielded ? AGAIN_SECONDS : 0}`] : [], (line, child) => {
+    better = /Joining them \((\d+)\)/.exec(line)?.[1] ?? better;
     if (line.includes('Hosting through Steam')) {
       end.then(() => child.stdin.end());
       // Not at once: a friend who went online at the same moment may have the server instead.
@@ -139,12 +141,13 @@ const folder = join(PLAYERS, name);
 const player = await ensurePlayer(name, { ...config, own: true });
 
 let mayJoin = true; // a friend who goes online while nobody uses this PC's server
-let yielded = false;
+let yielded = false; // this PC's server ended for a friend's
+let better = ''; // that friend's SteamID
 for (;;) {
   let connected = false;
   // Not the same for everyone: two who go online together would both find nobody.
   const seconds = LOOK_SECONDS + Math.floor(Math.random() * 4);
-  const joined = await program('steam_join.exe', [`--find=${seconds}`], (line) => {
+  const joined = await program('steam_join.exe', [`--find=${seconds}`, ...(better ? [better] : [])], (line) => {
     const friend = /Connected to (.*) through Steam/.exec(line)?.[1];
     if (friend) {
       connected = true;
@@ -160,8 +163,9 @@ for (;;) {
     yielded = false;
     continue;
   }
-  // Told to join a friend who then could not be joined: not again and again.
-  mayJoin &&= joined !== NOT_THEM && !yielded;
+  // Theirs is another version, or the player wanted none of them: not again and again.
+  mayJoin &&= joined !== NOT_THEM;
+  better = '';
   const hosted = await host(player, folder, mayJoin);
   yielded = hosted === GO_ON;
   if (hosted === FAILED) {

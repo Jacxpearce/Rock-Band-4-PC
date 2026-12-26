@@ -1,0 +1,121 @@
+From ad50b41739786b3adf4c453416a4e32bc76c0b53 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 26 Dec 2026 00:40:56 -0500
+Subject: [PATCH] rb4native: on a wide screen the results no longer show the
+ crowd meter, the score, the song's title, the full combo marker and the high
+ score star waiting past a 16:9 screen's sides
+
+---
+ src/rb4native/host/visuals.cpp | 47 +++++++++++++++++++++++++++++++---
+ 1 file changed, 43 insertions(+), 4 deletions(-)
+
+diff --git a/src/rb4native/host/visuals.cpp b/src/rb4native/host/visuals.cpp
+index cbe018c4..0ba085fd 100644
+--- a/src/rb4native/host/visuals.cpp
++++ b/src/rb4native/host/visuals.cpp
+@@ -19,7 +19,9 @@
+ //            position at +0x74); 1b4140 works the last out
+ //
+ // The HUD's units are 1080ths of the screen's height, from its middle: x right, z up (the scene's camera is
+-// 1080 high).
++// 1080 high). Before and after a song the HUD is not hidden but slid past the sides of a 16:9 screen (hud_intro and
++// hud_outro.propanim: the crowd meter to x -1050, the score to 1300), and so is the band's high score star of the
++// results until it is earned (high_score_star.propanim: from -1126.5). On a wider screen they would be seen there.
+ //
+ //   1960aa0  the players' data, 0x4d0 bytes each, by an "RBPlayerData" component's +0x1c: +0x68 plays,
+ //            +0x74 score, +0xb5 failed, +0xb7 no note missed
+@@ -83,6 +85,8 @@ enum : u8 {
+     kHitEffect,
+     kSoloWidget,  // a player's solo box itself: where its track is, for the full combo marker
+     kPlayScene,   // of a song's screen, the highways' and the HUD's scenes: hidden in Performance Mode
++    kHighScoreStar,
++    kLastKind = kHighScoreStar,
+ };
+ 
+ struct HudObject {
+@@ -142,6 +146,8 @@ u8 KindOf(u8* node) {
+         return std::ranges::find(kPlayScenes, name) != std::end(kPlayScenes) ? kPlayScene : kNothing;
+     } else if (path == "ui/game/solo_percentage.entity") {
+         return Component(object, "RBPlayerData") ? kSoloWidget : kNothing;
++    } else if (path == "ui/results/quickplay_results.scene") {
++        return Text(At<const char*>(object, 0x60)) == "band_high_score_starw" ? kHighScoreStar : kNothing;
+     } else if (path.starts_with("track/smasher/")) {
+         return Component(object, "PSys") ? kHitEffect : kNothing;
+     }
+@@ -180,6 +186,28 @@ void MoveNode(u8* node, const HudPlace& place) {
+     Game<SYSV void(u8*)>(kPollTransform)(transform);
+ }
+ 
++// ---- Where the game puts things past the screen's sides ----
++constexpr float kCrowdMeterAway = -1045.0f, kCrowdMeterInPlace = -890.0f, kStarAway = -1120.0f;
++std::atomic<u64> g_away_at = 0;            // GetTickCount64 when the HUD last was there
++std::atomic<bool> g_was_in_place = false;  // and it had been in its place: the song is over
++
++bool HudAway() {
++    return GetTickCount64() - g_away_at < 250;
++}
++bool SongOver() {
++    return g_was_in_place && HudAway();
++}
++
++// The game's own x of a node, wherever MoveNode put it.
++float OwnX(u8* node) {
++    u8* transform = Component(At<u8*>(node, 0x08), "Transform");
++    if (!transform) return 0.0f;
++    const float x = At<float>(transform, 0x30);
++    std::lock_guard lock(g_mutex);
++    const auto moved = g_moved.find(node);
++    return moved != g_moved.end() && moved->second.position_now[0] == x ? moved->second.position[0] : x;
++}
++
+ // ---- The full combo marker ----
+ struct Badge {
+     float x = 0.0f, z = 0.0f;  // above the track, in the HUD's units
+@@ -211,7 +239,7 @@ void FindBadge(u8* node) {
+ class BadgeLayer final : public ImGui::Layer {
+ public:
+     void Draw() override {
+-        if (!IsOn(PlayOption::FullComboMarker) || !InSong() || PerformanceMode()) return;
++        if (!IsOn(PlayOption::FullComboMarker) || !InSong() || PerformanceMode() || SongOver()) return;
+         std::array<Badge, kMaxPlayers> badges;
+         {
+             std::lock_guard lock(g_mutex);
+@@ -252,13 +280,14 @@ SYSV void Enter(u8* node) {
+         std::lock_guard lock(g_mutex);
+         g_moved.erase(node);  // another one's, that was at this address
+     }
++    if (kind == Kind(HudPiece::CrowdMeter)) g_was_in_place = false;
+     Game<SYSV void(u8*)>(kEnter)(node);
+ }
+ 
+ SYSV void Poll(u8* node) {
+     auto* poll = Game<SYSV void(u8*)>(kPoll);
+     const u8 kind = node[kKind];
+-    if (kind == kNothing || kind > kPlayScene) return poll(node);
++    if (kind == kNothing || kind > kLastKind) return poll(node);
+     bool shown = true;
+     if (kind == kHitEffect) {
+         shown = IsOn(PlayOption::HitEffects);
+@@ -266,8 +295,18 @@ SYSV void Poll(u8* node) {
+         shown = !PerformanceMode();
+     } else if (kind == kSoloWidget) {
+         if (IsOn(PlayOption::FullComboMarker)) FindBadge(node);
++    } else if (kind == kHighScoreStar) {
++        shown = OwnX(node) > kStarAway;
+     } else {
+-        shown = IsOn(PlayOption::ShowHud);
++        if (kind == Kind(HudPiece::CrowdMeter)) {
++            const float x = OwnX(node);
++            if (x < kCrowdMeterAway) g_away_at = GetTickCount64();
++            if (x > kCrowdMeterInPlace) {
++                g_was_in_place = true;
++                g_away_at = 0;
++            }
++        }
++        shown = IsOn(PlayOption::ShowHud) && !(kind == Kind(HudPiece::SongTitle) ? SongOver() : HudAway());
+         if (kind != kOtherHud && g_any_moved) {
+             std::lock_guard lock(g_mutex);
+             const HudPlace& place = g_places[size_t(kind - kFirstPiece)];
+-- 
+2.43.0
+

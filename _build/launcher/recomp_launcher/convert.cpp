@@ -635,6 +635,7 @@ constexpr KnownSourceName kKnownSources[] = {
     {"rbvr", "Rock Band VR"},
     {"rbn", "Rock Band Network"},
     {"ugc_lost", "Lost Rock Band Releases"},
+    {"bh", "Band Hero"},
     {"bh2", "Band Hero 2"},
     {"rb1_dlc", "Rock Band 1 & 2 DLC"},
     {"rb3_dlc", "Rock Band 3 DLC"},
@@ -650,6 +651,12 @@ constexpr KnownSourceName kKnownSources[] = {
     {"stdlc", "Stage Tour DLC"},
     {"djh", "DJ Hero"},
 };
+// Other codes and names community songs have for them, as their letters and digits (song_sources.cpp, PortedCode).
+constexpr KnownSourceName kOtherCodes[] = {
+    {"gdrb", "greenday"},     {"rbgd", "greenday"},      {"greendayrb", "greenday"}, {"greendayrockba", "greenday"},
+    {"rockbandgreenday", "greenday"}, {"greendayrockband", "greenday"},
+    {"bandhero2", "bh2"},     {"bandheroii", "bh2"},     {"lrb", "lego"},
+};
 
 std::string LowerAscii(std::string text) {
   for (char& c : text) {
@@ -660,8 +667,18 @@ std::string LowerAscii(std::string text) {
 
 }  // namespace
 
+// The code of a source written another way ("gdrb": "greenday"), else as it is.
+static std::string UsualCode(const std::string& written) {
+  std::string letters = LowerAscii(written);
+  std::erase_if(letters, [](char c) { return !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')); });
+  for (const KnownSourceName& other : kOtherCodes) {
+    if (letters == other.code) return other.name;
+  }
+  return written;
+}
+
 bool KnownSource(const std::string& typed, std::string* code, std::string* name) {
-  const std::string lower = LowerAscii(typed);
+  const std::string lower = LowerAscii(UsualCode(typed));
   for (const KnownSourceName& known : kKnownSources) {
     if (lower == known.code || lower == LowerAscii(known.name) || SourceCode(typed) == known.code) {
       *code = known.code;
@@ -695,10 +712,10 @@ namespace {
 constexpr KnownSourceName kCloneHeroIcons[] = {
     {"ch", "Clone Hero"},          {"clonehero", "Clone Hero"},   {"customs", "Customs"},
     {"custom", "Customs"},         {"gh", "Guitar Hero"},         {"ghl", "Guitar Hero Live"},
-    {"bh", "Band Hero"},           {"rb1", "Rock Band (Clone Hero)"}, {"rb2", "Rock Band 2 (Clone Hero)"},
+    {"rb1", "Rock Band (Clone Hero)"}, {"rb2", "Rock Band 2 (Clone Hero)"},
     {"rb3", "Rock Band 3 (Clone Hero)"}, {"rb4", "Rock Band 4 (Clone Hero)"},
     {"rbn", "Rock Band Network (Clone Hero)"}, {"tbrb", "The Beatles Rock Band"},
-    {"lrb", "LEGO Rock Band"},     {"gdrb", "Green Day Rock Band"}, {"rbb", "Rock Band Blitz"},
+    {"rbb", "Rock Band Blitz"},
     {"ps", "Phase Shift"},         {"fnf", "Fortnite Festival"},  {"yarg", "YARG"}};
 
 // The song's game_origin, from its song data (.songdta_ps4: 18 bytes at 10).
@@ -717,7 +734,8 @@ std::string SongOrigin(const fs::path& song_folder) {
   return {};
 }
 
-const char* KnownName(const std::string& code) {
+const char* KnownName(const std::string& written) {
+  const std::string code = UsualCode(written);
   for (const KnownSourceName& known : kKnownSources) {
     if (code == known.code) return known.name;
   }

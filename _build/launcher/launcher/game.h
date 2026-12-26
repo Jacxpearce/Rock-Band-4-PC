@@ -86,6 +86,10 @@ inline constexpr int kFrameHeight = GAME_FRAME_HEIGHT;
 
 inline constexpr const char* kReleasesApi = "https://api.github.com/repos/Jacxpearce/Rock-Band-4-PC/releases";
 inline constexpr const char* kReleasesPage = "https://github.com/Jacxpearce/Rock-Band-4-PC/releases";
+// The betas' (Settings, Updates, "Get beta versions"): every release there is one.
+inline constexpr const char* kBetaReleasesApi =
+    "https://api.github.com/repos/Jacxpearce/Rock-band-4-PCUE-Test-Builds/releases";
+inline constexpr const char* kBetaReleasesPage = "https://github.com/Jacxpearce/Rock-band-4-PCUE-Test-Builds/releases";
 
 // --- Graphics ---
 

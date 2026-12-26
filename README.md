@@ -10,7 +10,7 @@
   <a href="https://discord.gg/GzQ2yq6QhM"><img src="https://img.shields.io/badge/Discord-Join%20the%20server-5865F2?logo=discord&logoColor=white" alt="Discord: join the server" title="Join the Discord server"></a>
 </p>
 
-**Latest version: 1.2.4**
+**Latest version: 1.2.6**
 
 [Install](#install) · [Graphics](#graphics) · [Instruments](#instruments-and-controls) · [Start menu](#options-in-the-start-menu) · [Online](#online) · [Songs and characters](#songs-and-characters) · [Problems](#found-a-problem) · [Credits](#credits) · [Building](#for-developers)
 
@@ -33,7 +33,8 @@
 4. **Press Play.**
 
 **Updating:** Settings → **Updates** installs new releases in place and keeps your game, add-ons, saves and settings.
-Turn on beta versions there to get pre-releases too.
+Turn on beta versions there to get the test builds too, from
+[their own page](https://github.com/Jacxpearce/Rock-band-4-PCUE-Test-Builds/releases).
 
 | You need | |
 |---|---|
@@ -96,16 +97,18 @@ Up to **four players**, each with their own controller and instrument. Set them 
 Press Start in the game and choose **RB4PC Settings**. These change while you play, without a restart.
 
 - **Song speed** from 50% to 200%, and **track speed** in steps of 0.05.
-- **Autoplay** for everyone, or only for guitar, bass or drums.
+- **Autoplay** for everyone, or only for guitar, bass, drums or vocals.
 - **Gameplay:** Precision Mode, Drunk Mode, Start on Expert, the same track speed for everyone, Overdrive gain, and
-  Overdrive in Practice.
+  Overdrive in Practice. **More Options** has Two Guitars (the bass plays the guitar's notes; online, everyone turns it
+  on) and Rockudrama without the songs of the disc and Rivals.
 - **Sound:** mute on a miss, overstrum sound, whammy bend and the crowd in the menus.
 - **HUD:** hide it, or move and hide its parts one by one.
 - **Track:** hit effects, track shine, full combo marker, solo callouts, the blue streak pattern, note colors, and the
   highway: your track skin, black, or a PNG of your own from `highways\`.
 - **Stage:** the venue, its frame rate and filters, a black background, Performance Mode, and the main menu's theme and logo.
+- **Lyrics Color:** the color of the karaoke lyrics as they are sung.
 
-Songs played below 100% speed, with autoplay or in Drunk Mode don't save a score.
+Songs played below 100% speed, with autoplay, in Drunk Mode, or on bass with Two Guitars don't save a score.
 
 ## Online
 
@@ -115,6 +118,8 @@ Play with friends, thanks to [shreddingvegeta](https://github.com/shreddingveget
 2. Everyone turns on **Online** in the launcher.
 3. Press Play. Whoever is first has the server, and the others join by themselves.
 
+- A friend who is online too shows up in a corner of the screen. When both of you already have a server, one of you is
+  asked to join the other.
 - One player per PC. Up to three players have been tested together.
 - Online and offline play share one save and your trophies.
 - It never contacts Sony or Harmonix.
