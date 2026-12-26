@@ -2,7 +2,7 @@
   <img src="_build/launcher/res/icon.png" alt="Rock Band 4 PC icon: a drum head printed with a speaker" width="160">
 </p>
 
-<h1 align="center">Rock Band 4 PC</h1>
+<h1 align="center">Rock Band 4 PC Unrivaled Edition</h1>
 
 <p align="center"><b>A native PC port of Rock Band 4, built from your own PlayStation 4 copy.</b></p>
 
