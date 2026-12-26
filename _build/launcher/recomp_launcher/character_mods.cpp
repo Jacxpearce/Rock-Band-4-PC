@@ -1959,6 +1959,56 @@ bool AddSettingsRow(Bytes& scene) {
   return true;
 }
 
+// "Quit Game" at the bottom of the main menu, from Get More Songs' section (after HideMenuStore, which put it away):
+// below Training where it rests and in the animation, and chosen again. Its own items stay away, closed: RB4.exe closes
+// the game when a section with this configuration is chosen (quit_prompt.cpp). All of it or nothing.
+constexpr const char* kQuitItem = "Quit Game";
+constexpr const char* kQuitConfiguration = "rb4pc_quit_game";
+bool AddQuitItem(Bytes& scene) {
+  // Words of a section's button, from its name, and the heights between sections: closed, and under an open one's four items.
+  enum : size_t { kId = 1, kZ = 0x1F, kLabel = 0x41, kDisabled = 0x42, kConfiguration = 0x44 };
+  constexpr float kSpacing = 64, kOpenSpacing = 244;
+  SceneBlock b;
+  if (!ReadSceneBlock(scene, b)) return false;
+  for (const char* name : {"button_3", "button_6", "main_menu_store", "third_open"}) if (!b.Has(name)) return false;
+  const auto find = [&](const char* name) -> size_t {  // as in AddSettingsRow
+    const uint32_t n = b.Name(name);
+    for (size_t i = 0; i + 80 < b.data.size(); ++i)
+      if (b.data[i] == n && b.data[i + 2] == 6 && b.data[i + 3] == 5 && b.data[i + 4] == 2 && b.data[i + 5] == 3 && b.data[i + 6] == 4) return i;
+    return 0;
+  };
+  const size_t ours = find("button_3"), last = find("button_6");
+  if (!ours || !last || b.data[ours + kLabel] != b.Name("main_menu_store") || b.data[ours + kDisabled] != 1 ||
+      b.data[ours + kConfiguration] != b.Name("third_open"))
+    return false;
+
+  const std::string rest(b.after.begin(), b.after.end());
+  const Reader r(b.after, false);
+  const size_t anim = rest.find("menu_configurations.propanim");
+  if (anim == std::string::npos) return false;
+  const auto words = BlockNames(rest, r, anim);
+  if (!words.count("Transform") || !words.count("z")) return false;
+  constexpr size_t kKeys = 7, kKey = 20, kOpen = 6;  // the last key: Training open
+  const auto keys = [&](size_t object) -> size_t {
+    Bytes target;
+    for (uint32_t v : {1u, b.data[object + kId], words.at("Transform"), 1u, 0u, 0u, words.at("z")}) PutU32(target, v);
+    const size_t o = rest.find(std::string(target.begin(), target.end()), anim);
+    return o == std::string::npos || r.U32At(o - kKeys * kKey - 4) != kKeys ? 0 : o - kKeys * kKey;
+  };
+  const size_t our_keys = keys(ours), last_keys = keys(last);
+  if (!our_keys || !last_keys) return false;
+  for (size_t k = 0; k < kKeys; ++k) {
+    const float z = r.F32At(last_keys + k * kKey + 4) - (k == kOpen ? kOpenSpacing : kSpacing);
+    std::memcpy(&b.after[our_keys + k * kKey + 4], &z, 4);
+  }
+  b.data[ours + kZ] = Word(Number(b.data[last + kZ]) - kSpacing);
+  b.data[ours + kDisabled] = 0;
+  b.data[ours + kLabel] = b.Name(kQuitItem);
+  b.data[ours + kConfiguration] = b.Name(kQuitConfiguration);
+  scene = WriteSceneBlock(b);
+  return true;
+}
+
 // A page of our own from the game's page for a practice's speed: its list, its rows the Start menu's (checkboxes,
 // sliders, headers and the rest), each of their parts bound to a column of the rows that RB4.exe fills in.
 bool MakeSettingsPage(Bytes& scene, const std::string& section, const std::string& title) {
@@ -2635,6 +2685,7 @@ std::vector<std::pair<std::string, Bytes>> ScreenFixes(const ArkIndex& index, bo
     if (!store) Log("main menu: Get More Songs was not found, left as it is");
     const bool settings = store && AddSettings(index, scene, out);
     if (!settings) Log("main menu: RB4PC Settings was not added");
+    if (!store || !AddQuitItem(scene)) Log("main menu: Quit Game was not added");
     if (gradient || store) out.emplace_back(menu, std::move(scene));
   }
   const std::string start = "ui/overshell/slot_states/slot_states.dta_dta_ps4";
@@ -2698,7 +2749,7 @@ void ReadState(const fs::path& folder, Character& c) {
 
 // What the built files hold beyond the characters (ScreenFixes): a new one rebuilds them once.
 constexpr const char* kStampFile = "rb4_mods.txt";
-constexpr const char* kFilesVersion = "screen fixes 14";
+constexpr const char* kFilesVersion = "screen fixes 15";
 std::string FilesStamp(bool song_title, ButtonArt buttons) {
   return std::string(kFilesVersion) + (song_title ? ", song title" : "") +
          (buttons == ButtonArt::kColours ? ", buttons without letters" : buttons == ButtonArt::kSteamDeck ? ", Steam Deck buttons" : buttons == ButtonArt::kSwitch ? ", Switch buttons" : "");

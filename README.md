@@ -126,7 +126,7 @@ game, add-ons, saves and settings. Turn on beta versions there to get pre-releas
 - **Trophies:** unlock in game, and show on the launcher's Trophies tab.
 - **Discord status:** your profile shows *Playing Rock Band 4* with the song and artist.
 - **Your name in the game:** the launcher's profile name is player 1's.
-- **Quit from the main menu:** hold B (Circle) for 3 seconds for a "Quit the game?" prompt.
+- **Quit from the main menu:** choose Quit Game, at the bottom of it.
 - **No store button:** **Get More Songs** is gone from the main menu, since the PlayStation Store doesn't exist on PC.
 - **Fixed: a black screen with sound** on some starts, when the game's renderer found no free memory near the game.
 - **Saves and logs where you can find them:** `user\` and `logs\` next to the game.

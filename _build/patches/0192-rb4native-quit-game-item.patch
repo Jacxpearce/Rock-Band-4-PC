@@ -1,0 +1,126 @@
+From a05098bb9b020e2724584afe23f3749bdfb40dc3 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 26 Dec 2026 00:55:46 +0100
+Subject: [PATCH] rb4native: Quit Game in the main menu closes the game
+
+The launcher makes the item from Get More Songs' section (AddQuitItem). Where it is in the menu, Circle
+held no longer opens the prompt; without it, it does as before.
+---
+ src/rb4native/host/quit_prompt.cpp | 50 ++++++++++++++++++++++++++++--
+ src/rb4native/host/runtime.cpp     |  2 ++
+ 2 files changed, 49 insertions(+), 3 deletions(-)
+
+diff --git a/src/rb4native/host/quit_prompt.cpp b/src/rb4native/host/quit_prompt.cpp
+index a8338c5..03ccc85 100644
+--- a/src/rb4native/host/quit_prompt.cpp
++++ b/src/rb4native/host/quit_prompt.cpp
+@@ -1,5 +1,12 @@
+-// "Quit the game?" with Circle (B, the red fret) held 3 seconds on the main menu: the game itself has
+-// no way to quit on PC. A short press reaches the game as always; held, it opens the prompt;
++// Quitting: the game itself has no way to on PC.
++//
++// "Quit Game" at the bottom of the main menu, which the launcher makes from Get More Songs' section
++// (character_mods.cpp, AddQuitItem) and gives a configuration of its own:
++//   b6187a   a section of the main menu being chosen: its opening (b60fa0). Ours closes the game.
++//   196fd28  a section's _Enter (its vtable's): whether ours is in the menu.
++//
++// Without it (the launcher could not add it), "Quit the game?" with Circle (B, the red fret) held 3
++// seconds on the main menu. A short press reaches the game as always; held, it opens the prompt;
+ // Cross (A, the green fret) quits, Circle again closes it. While it is open the game sees no
+ // buttons, and the button that closed it stays hidden from the game until it is let go. The
+ // runtime's pad library (lib_pad.cpp) passes every read through QuitPromptFilter.
+@@ -27,6 +34,8 @@
+ #include "imports.h"
+ #include "log.h"
+ #include "options.h"
++#include "redirect.h"
++#include "sysv.h"
+ 
+ namespace rb4 {
+ namespace {
+@@ -39,6 +48,12 @@ constexpr u64 kMetaStateVtable = 0x1970888;  // RBMetaState's vtable (objects po
+ constexpr int kLayoutMainMenu = 4;
+ constexpr u32 kCross = 0x4000, kCircle = 0x2000;
+ 
++constexpr u64 kOpenSectionCall = 0xB6187A, kOpenSection = 0xB60FA0;
++constexpr u64 kEnterSectionSlot = 0x196FD28, kEnterSection = 0xB608C0;
++constexpr size_t kConfiguration = 0x58;  // of a section: its name
++constexpr const char* kQuitConfiguration = "rb4pc_quit_game";  // the same in the launcher
++
++std::atomic<bool> g_in_menu{false};  // "Quit Game" is
+ std::atomic<bool> g_open{false};
+ std::mutex g_mutex;
+ std::map<s32, u32> g_previous;  // each pad's buttons at its last read
+@@ -95,6 +110,24 @@ void Quit() {
+     ExitProcess(0);
+ }
+ 
++using SectionFunction = SYSV u64(u8* section);
++
++bool IsQuitItem(const u8* section) {
++    const char* configuration = nullptr;
++    std::memcpy(&configuration, section + kConfiguration, 8);
++    return configuration && std::strcmp(configuration, kQuitConfiguration) == 0;
++}
++
++SYSV u64 OpenSection(u8* section) {
++    if (IsQuitItem(section)) Quit();
++    return reinterpret_cast<SectionFunction*>(GameImageBase() + kOpenSection)(section);
++}
++
++SYSV u64 EnterSection(u8* section) {
++    if (IsQuitItem(section) && !g_in_menu.exchange(true)) Log("quit: Quit Game is in the main menu");
++    return reinterpret_cast<SectionFunction*>(GameImageBase() + kEnterSection)(section);
++}
++
+ }  // namespace
+ 
+ // The main menu (kLayoutMainMenu) without a word in the log (the Discord status asks every 2 s).
+@@ -158,7 +191,7 @@ void QuitPromptFilter(s32 handle, PadData* data, s32 count) {
+         }
+     } else {
+         u64& since = g_circle_since[handle];
+-        if ((pressed & kCircle) && OnMainMenu()) since = GetTickCount64();
++        if ((pressed & kCircle) && !g_in_menu && OnMainMenu()) since = GetTickCount64();
+         if (!(now & kCircle)) since = 0;
+         if (since && GetTickCount64() - since >= kHoldMs) {
+             since = 0;
+@@ -302,4 +335,15 @@ void RegisterQuitPrompt() {
+     ImGui::Layer::AddLayer(&g_layer);
+ }
+ 
++void PatchQuitItem() {
++    const u64 base = GameImageBase();
++    if (*reinterpret_cast<const u64*>(base + kEnterSectionSlot) != base + kEnterSection) {
++        Log("quit: not where version 2.21 has it (%#llx); left out", (unsigned long long)kEnterSectionSlot);
++        return;
++    }
++    const GameCall calls[] = {{kOpenSectionCall, kOpenSection, reinterpret_cast<void*>(&OpenSection)}};
++    if (!RedirectCalls("quit", calls)) return;
++    *reinterpret_cast<void**>(base + kEnterSectionSlot) = reinterpret_cast<void*>(&EnterSection);
++}
++
+ }  // namespace rb4
+diff --git a/src/rb4native/host/runtime.cpp b/src/rb4native/host/runtime.cpp
+index dee1fa2..d26835c 100644
+--- a/src/rb4native/host/runtime.cpp
++++ b/src/rb4native/host/runtime.cpp
+@@ -82,6 +82,7 @@ std::vector<LoadedModule>& Modules() {
+ void PatchSongSources();  // song_sources.cpp
+ void PatchStartMenu();    // start_menu.cpp
+ void PatchSettingsPage();  // settings_page.cpp
++void PatchQuitItem();  // quit_prompt.cpp
+ void PatchLyrics();       // lyrics.cpp
+ void PatchVisuals();      // visuals.cpp
+ void InstallDrumTiming(u64 base);  // drum_timing.cpp
+@@ -718,6 +719,7 @@ void PrepareImage(const fs::path& game_folder) {
+     PatchTrackSpeed();
+     PatchStartMenu();
+     PatchSettingsPage();
++    PatchQuitItem();
+     PatchPlayOptions();
+     PatchLyrics();
+     PatchVisuals();
+-- 
+2.43.0
+
