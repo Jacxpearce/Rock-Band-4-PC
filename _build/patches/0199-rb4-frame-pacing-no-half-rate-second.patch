@@ -1,0 +1,82 @@
+From 54ff9be26be93cb4ad79814273dd854758e35b93 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 25 Dec 2026 22:59:28 +0100
+Subject: [PATCH 199/199] rb4: V-Sync: no second at half the pictures every 45
+ s on a PC that is a little too slow for the screen
+
+FramePacing went back to one picture in the line at least every 64 windows, to see if the PC was fast
+enough now. When it was not, 120 pictures came at every second refresh: at 240 Hz, one second at 120
+in the middle of a song (seen with ray tracing at 4K, 170 pictures a second). Now it only tries when
+few pictures were late for a while, less and less often, and gives up after 24 pictures.
+---
+ src/rb4/frame_pacing.h | 31 +++++++++++++++++++++++++------
+ 1 file changed, 25 insertions(+), 6 deletions(-)
+
+diff --git a/src/rb4/frame_pacing.h b/src/rb4/frame_pacing.h
+index c7f551c9..0cef3a36 100644
+--- a/src/rb4/frame_pacing.h
++++ b/src/rb4/frame_pacing.h
+@@ -13,7 +13,9 @@ namespace Rb4 {
+ // two or three refreshes after its notes were right. So the present thread waits until a picture is
+ // on the screen before it takes the next (depth 1). A PC that cannot draw a picture within one
+ // refresh would then show every second one: it gets one more in the line (depth 2), and depth 1
+-// again now and then, in case only one song or a loading screen was slow.
++// again now and then, in case only one song or a loading screen was slow. That is seen as a hitch
++// when it was not (half the pictures until depth 2 is back), so it is only tried after a while
++// without many late pictures at depth 2, less often each time, and given up after a few pictures.
+ class FramePacing {
+ public:
+     using Clock = std::chrono::steady_clock;
+@@ -31,19 +33,28 @@ public:
+     void Shown(Clock::time_point now) {
+         const auto gap = now - last;
+         last = now;
+-        if (gap > std::chrono::milliseconds{200}) { // the first one, or a pause
++        if (gap > std::chrono::milliseconds{200}) { // the first one, a pause, or a loading screen
++            rest = std::min(rest, kRestAfterGap);
++            left = std::min(left, rest);
+             return;
+         }
+         late += gap > period * 3 / 2;
++        ++count;
++        // Nearly all of them late: every second refresh is missed, no need to see more.
++        if (depth == 1 && count == kFew && late * 4 >= count * 3) {
++            Deepen();
++            return;
++        }
+         // (60 pictures a second on a 75 Hz screen: a quarter of the gaps are two refreshes.)
+         const bool slow = late > most_late;
+-        if (++count < kWindow && !(slow && depth == 1)) {
++        if (count < kWindow && !(slow && depth == 1)) {
+             return;
+         }
++        const bool at_ease = late * 7 <= most_late * 6;
+         count = late = 0;
+         if (depth == 1 && slow) {
+-            depth = 2;
+-            rest = std::min(rest * 2, 64);
++            Deepen();
++        } else if (depth == 2 && !at_ease) { // depth 1 would be slower still
+             left = rest;
+         } else if (depth == 2 && --left <= 0) {
+             depth = 1;
+@@ -51,7 +62,15 @@ public:
+     }
+ 
+ private:
+-    static constexpr int kWindow = 120;
++    void Deepen() {
++        depth = 2;
++        count = late = 0;
++        rest = std::min(rest * 2, kMaxRest);
++        left = rest;
++    }
++
++    static constexpr int kWindow = 120, kFew = 24;
++    static constexpr int kMaxRest = 1024, kRestAfterGap = 64;
+     Clock::duration period;
+     int most_late; // in a window
+     Clock::time_point last{};
+-- 
+2.43.0
+

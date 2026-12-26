@@ -1,0 +1,307 @@
+From ad76a2b93912e2cf38e0c6de1e8ef908e8df2c0b Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 25 Dec 2026 22:06:08 -0500
+Subject: [PATCH] rb4native: the highway's picture, black highway and track
+ shine reach the track's material; sustained notes in the player's colors; the
+ streak's blue pattern can be off
+
+---
+ src/rb4/native_materials.cpp        |  2 +-
+ src/rb4/native_materials.h          |  4 +++
+ src/rb4/native_materials_source.cpp | 40 ++++++++++++++++++++++++++++-
+ src/rb4/renderer/gpu.cpp            | 34 +++++++++++++++++-------
+ src/rb4/renderer/look.cpp           | 17 ++++++++++++
+ src/rb4/renderer/look.h             |  6 +++++
+ src/rb4native/host/play_options.h   |  1 +
+ src/rb4native/host/start_menu.cpp   |  2 +-
+ src/rb4native/host/visuals.cpp      |  1 +
+ 9 files changed, 95 insertions(+), 12 deletions(-)
+
+diff --git a/src/rb4/native_materials.cpp b/src/rb4/native_materials.cpp
+index da0e6538..9534104c 100644
+--- a/src/rb4/native_materials.cpp
++++ b/src/rb4/native_materials.cpp
+@@ -145,7 +145,7 @@ std::optional<std::vector<u32>> Compile(u64 pgm_hash, bool clip_distances) {
+ 
+ std::string MaterialOf(u64 pgm_hash) {
+     const Program* p = Find(pgm_hash);
+-    return p ? p->material : std::string{};
++    return p ? p->source.material : std::string{};
+ }
+ 
+ } // namespace Rb4::NativeMaterials
+diff --git a/src/rb4/native_materials.h b/src/rb4/native_materials.h
+index 62ea7533..d7c8ad35 100644
+--- a/src/rb4/native_materials.h
++++ b/src/rb4/native_materials.h
+@@ -6,6 +6,7 @@
+ #include <filesystem>
+ #include <optional>
+ #include <string>
++#include <string_view>
+ #include <vector>
+ 
+ #include "common/types.h"
+@@ -16,6 +17,9 @@
+ // PS4 program they stand for.
+ namespace Rb4::NativeMaterials {
+ 
++// The tail of a sustained guitar note.
++constexpr std::string_view kTailMaterial = "ps4/track/guitar/whammy_tail.sgraph_ps4ps4";
++
+ // The game's folder: RB4.exe's, with assets\ and native_shaders\.
+ void UseGameArchives(const std::filesystem::path& game_folder);
+ const std::filesystem::path& GameFolder();
+diff --git a/src/rb4/native_materials_source.cpp b/src/rb4/native_materials_source.cpp
+index 0182cadc..1cb6788d 100644
+--- a/src/rb4/native_materials_source.cpp
++++ b/src/rb4/native_materials_source.cpp
+@@ -21,6 +21,8 @@
+ #include <glslang/Public/ShaderLang.h>
+ #include <glslang/SPIRV/GlslangToSpv.h>
+ 
++#include "common/logging/log.h"
++#include "rb4/native_materials.h"
+ #include "rb4/native_materials_source.h"
+ 
+ namespace Rb4::NativeMaterials {
+@@ -1242,6 +1244,39 @@ void SaveCached(const fs::path& file, u64 key, const std::vector<u32>& spv) {
+     }
+     fs::rename(part, file, ec);
+ }
++
++// A sustained note's tail takes its lane's color from a curve in the material. With one of the player's (look.h's
++// TailColor, in the instance's last float, below 0) that one is taken instead, and a dark one is not made bright.
++std::string WithTailColor(std::string source) {
++    const auto add_after = [&](std::string_view line, std::string_view added) {
++        size_t count = 0;
++        for (size_t at = source.find(line); at != std::string::npos; at = source.find(line, at + 1), ++count) {
++            at += line.size();
++            source.insert(at, added);
++        }
++        return count;
++    };
++    const size_t colors = add_after(
++        "float3 _ShaderNodeWaveformColor04 = SampleTextureArray1D(gWaveformColor1D_32_clamp_srgb, "
++        "gSeparateSampler_Clamp_Bilinear, 3, MakeFloat2(_Divide).x).rgb;",
++        "\n   float rb4Tail = floor(-vsOutput.instanceExtra1.w) - 1.0;\n"
++        "   float rb4Bright = 1.0;\n"
++        "   if (rb4Tail >= 0.0)\n"
++        "   {\n"
++        "      float3 rb4Root = float3(floor(rb4Tail / 4096.0), fmod(floor(rb4Tail / 64.0), 64.0), "
++        "fmod(rb4Tail, 64.0)) / 63.0;\n"
++        "      _ShaderNodeWaveformColor04 = rb4Root * rb4Root;\n"
++        "      rb4Bright = saturate(20.0 * dot(_ShaderNodeWaveformColor04, float3(0.2126, 0.7152, 0.0722)));\n"
++        "   }");
++    const size_t brightness =
++        add_after("float3 _NormalizeLuminance = NormalizeLuminance(_Multiply02.xyz, _Multiply15.x);",
++                  "\n   _NormalizeLuminance *= rb4Bright;");
++    if (colors == 0 || colors != brightness) {
++        LOG_WARNING(Render_Vulkan, "native materials: the tails' color was not found in their material");
++    }
++    return source;
++}
++
+ } // namespace
+ 
+ std::optional<std::vector<u32>> CompileProgram(const SourceProgram& program,
+@@ -1269,7 +1304,10 @@ std::optional<std::vector<u32>> CompileProgram(const SourceProgram& program,
+                                                            : "RB4_PS_CLIP_INPUT",
+                             clip, program.defines);
+     const fs::path engine = headers / "include" / "engine" / program.engine;
+-    const std::string source = program.engine.empty() ? Read(program.hlsl) : ReadFile(engine);
++    std::string source = program.engine.empty() ? Read(program.hlsl) : ReadFile(engine);
++    if (program.stage == Stage::Pixel && program.material == kTailMaterial) {
++        source = WithTailColor(std::move(source));
++    }
+     const u64 key = Fnv(source, Fnv(program.material + preamble, HeadersKey(headers)));
+     if (!cache.empty()) {
+         if (auto kept = LoadCached(cache, key); !kept.empty()) {
+diff --git a/src/rb4/renderer/gpu.cpp b/src/rb4/renderer/gpu.cpp
+index 0f423632..49295716 100644
+--- a/src/rb4/renderer/gpu.cpp
++++ b/src/rb4/renderer/gpu.cpp
+@@ -451,6 +451,7 @@ struct Program {
+     StageIndex stage = kVertex;
+     bool clip_distances = false;
+     bool highway = false; // the track skins' material (Highway, below)
++    bool tail = false;    // a sustained note's
+     bool cut_out = false; // leaves pixels out by its texture
+     vk::Pipeline compute;
+     vk::PipelineLayout compute_layout;
+@@ -547,9 +548,9 @@ Program* ProgramOf(u64 hash, StageIndex stage, bool clip_distances) {
+                  program->hash = hash;
+                  program->stage = stage;
+                  program->clip_distances = clip_distances;
+-                 program->highway = stage == kPixel &&
+-                                    NativeMaterials::MaterialOf(hash) ==
+-                                        "ps4/track/shared/track_skin_swap.sgraph_ps4ps4";
++                 const std::string material = stage == kPixel ? NativeMaterials::MaterialOf(hash) : "";
++                 program->highway = material == "ps4/track/shared/track_skin_swap.sgraph_ps4ps4";
++                 program->tail = material == NativeMaterials::kTailMaterial;
+                  program->cut_out =
+                      stage == kPixel && CountDiscards(source->spirv) > (clip_distances ? 1u : 0u);
+                  program->reflection = std::move(source->reflection);
+@@ -1881,7 +1882,8 @@ const float* ConstantsData(const vk::DescriptorBufferInfo& constants) {
+ 
+ // The player's highway, for one draw of the track skins' material (track_skin_swap.sgraph, its registers): its fake
+ // reflection (t3) gone, or a picture in place of the skin's (t7) and of the effects over it (t6), which the
+-// material takes as three masks, each in a color of its own and moving.
++// material takes as three masks, each in a color of its own and moving. Its "Streak" is the blue pattern of the
++// highest multiplier.
+ class Highway {
+ public:
+     explicit Highway(const Program* pixel) {
+@@ -1889,7 +1891,7 @@ public:
+             return;
+         }
+         const auto picture = CurrentHighway();
+-        if (!picture && !GetLook().flat_track) {
++        if (!picture && !GetLook().flat_track && !GetLook().no_streak) {
+             return;
+         }
+         static const ImageRef black =
+@@ -1901,11 +1903,12 @@ public:
+         if (GetLook().flat_track) {
+             stage.textures[kReflection] = {.image = black};
+         }
+-        if (!picture) {
++        if (picture) {
++            stage.textures[kEffects] = {.image = black};
++            stage.textures[kSkin] = {.image = PictureImage(picture)};
++        } else if (!GetLook().no_streak) {
+             return;
+         }
+-        stage.textures[kEffects] = {.image = black};
+-        stage.textures[kSkin] = {.image = PictureImage(picture)};
+         constexpr size_t kRegisters = 26;
+         const float* from = ConstantsData(m_constants);
+         if (!from || m_constants.range < kRegisters * 16) {
+@@ -1916,6 +1919,13 @@ public:
+         const auto set = [&](size_t index, std::array<float, 3> value, size_t count) {
+             std::memcpy(static_cast<u8*>(copy.data) + index * 16, value.data(), count * 4);
+         };
++        if (GetLook().no_streak) {
++            set(22, {}, 1);
++        }
++        stage.constants[kMaterial] = {copy.buffer, copy.offset, m_constants.range};
++        if (!picture) {
++            return;
++        }
+         set(19, {1, 0, 0}, 3); // each mask in its own color
+         set(21, {0, 1, 0}, 3);
+         set(23, {0, 0, 1}, 3);
+@@ -1925,7 +1935,6 @@ public:
+         for (const size_t rotation : {8, 10}) {
+             set(rotation, {}, 1);
+         }
+-        stage.constants[kMaterial] = {copy.buffer, copy.offset, m_constants.range};
+     }
+     ~Highway() {
+         if (m_changed) {
+@@ -2101,6 +2110,13 @@ void DrawMesh(const Draw& draw) {
+                         std::memcpy(static_cast<u8*>(instances.data) + at + extra, rgb, sizeof(rgb));
+                     }
+                 }
++                if (pixel && pixel->tail) {
++                    float game_color;
++                    std::memcpy(&game_color, from + at + 88, sizeof(game_color));
++                    if (const float color = TailColor(game_color); color != 0.0f) {
++                        std::memcpy(static_cast<u8*>(instances.data) + at + 116, &color, sizeof(color));
++                    }
++                }
+             }
+         }
+     } else {
+diff --git a/src/rb4/renderer/look.cpp b/src/rb4/renderer/look.cpp
+index 85db7d5a..3ed088e2 100644
+--- a/src/rb4/renderer/look.cpp
++++ b/src/rb4/renderer/look.cpp
+@@ -121,6 +121,23 @@ bool Recolor(float* rgb) {
+     return false;
+ }
+ 
++float TailColor(float game_color) {
++    static constexpr size_t kLanes[] = {4, 0, 1, 2, 3};
++    const long number = std::lround(game_color);
++    if (number < 1 || number > long(std::size(kLanes))) {
++        return 0.0f;
++    }
++    const u32 color = GetLook().colors[kLanes[number - 1]];
++    if (color == kGameColor) {
++        return 0.0f;
++    }
++    u32 packed = 0;
++    for (const u32 shift : {16, 8, 0}) {
++        packed = packed << 6 | u32(std::sqrt(Linear(color >> shift)) * 63.0f + 0.5f);
++    }
++    return -(float(packed) + 1.5f);
++}
++
+ std::shared_ptr<const Bitmap> LoadPicture(const std::filesystem::path& file) {
+     // Read here: stb opens no path with letters outside the system's code page.
+     std::ifstream stream(file, std::ios::binary);
+diff --git a/src/rb4/renderer/look.h b/src/rb4/renderer/look.h
+index 46592b03..31237c4b 100644
+--- a/src/rb4/renderer/look.h
++++ b/src/rb4/renderer/look.h
+@@ -20,6 +20,7 @@ constexpr u32 kGameColor = ~0u;
+ 
+ struct Look {
+     std::atomic<bool> flat_track = false; // no reflection on the highway
++    std::atomic<bool> no_streak = false;  // no blue pattern on the highway at the highest multiplier
+     std::atomic<bool> recolor = false;    // any of `colors` is not the game's
+     std::array<std::atomic<u32>, kNumLanes> colors{kGameColor, kGameColor, kGameColor, kGameColor,
+                                                    kGameColor}; // 0xRRGGBB
+@@ -30,6 +31,11 @@ Look& GetLook();
+ // nothing changed, when it is none.
+ bool Recolor(float* rgb);
+ 
++// The player's color for the tail of a sustained note, by what the game has in its instance (extra_data's first
++// float: 0 white, then orange, green, red, yellow, blue), as the tail's program takes it: its three square roots in
++// 6 bits each, below 0. 0: the game's.
++float TailColor(float game_color);
++
+ // A picture of the player's.
+ struct Bitmap {
+     u32 width = 1, height = 1;
+diff --git a/src/rb4native/host/play_options.h b/src/rb4native/host/play_options.h
+index 0727a83d..2143c69a 100644
+--- a/src/rb4native/host/play_options.h
++++ b/src/rb4native/host/play_options.h
+@@ -26,6 +26,7 @@ enum class PlayOption : u32 {
+     ShowHud,
+     DrunkMode,
+     BlackBackground,
++    StreakPattern,
+     Count,
+ };
+ 
+diff --git a/src/rb4native/host/start_menu.cpp b/src/rb4native/host/start_menu.cpp
+index 00685285..39e44f56 100644
+--- a/src/rb4native/host/start_menu.cpp
++++ b/src/rb4native/host/start_menu.cpp
+@@ -156,7 +156,7 @@ SYSV Node* Option(Node* result, Array* command) {
+                                              "Start on Expert", "Precision Mode", "Mute on Miss",
+                                              "Overstrum Sound", "Whammy Bend", "Menu Crowd", "Hit Effects",
+                                              "Track Shine", "Full Combo Marker", "Solo Callouts", "HUD",
+-                                             "Drunk Mode", "Black Background"};  // the same in the launcher's script
++                                             "Drunk Mode", "Black Background", "Streak Pattern"};  // the same in the launcher's script
+     static_assert(std::size(kNames) == size_t(PlayOption::Count));
+     const s32 number = command->size > 1 && command->nodes[1].type == kInt ? command->nodes[1].integer : -1;
+     *result = {.integer = 0, .type = kInt};
+diff --git a/src/rb4native/host/visuals.cpp b/src/rb4native/host/visuals.cpp
+index 9db6f4c2..cbe018c4 100644
+--- a/src/rb4native/host/visuals.cpp
++++ b/src/rb4native/host/visuals.cpp
+@@ -492,6 +492,7 @@ void SaveVisuals() {
+ 
+ void ApplyVisualSwitches() {
+     Rb4::Renderer::GetLook().flat_track = !IsOn(PlayOption::TrackShine);
++    Rb4::Renderer::GetLook().no_streak = !IsOn(PlayOption::StreakPattern);
+ }
+ 
+ void PatchVisuals() {
+-- 
+2.43.0
+

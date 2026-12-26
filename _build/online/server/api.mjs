@@ -142,6 +142,9 @@ export class Api {
       ['somp/invite_players', { run: (p, me) => this.#invite(p, me) }],
       ['somp/cancel_invites', { run: (p, me) => this.#cancelInvites(p, me) }],
       ['somp/get_invite_status', { run: (p, me) => this.#inviteStatus(me) }],
+      // The songs that a player has. Nothing here uses them, but the game makes the whole list again and sends it every
+      // 10 seconds until it is taken, and stands still for a third of a second each time.
+      ['leaderboards/player/update_songs', { run: () => success() }],
     ]);
     this.http = serveHttp({
       area: 'api', log, host: config.bind, port: config.apiPort, maxBody: 4 * 1024 * 1024,

@@ -1,0 +1,128 @@
+From d5d1a1d2ccb8607dff58af80ff141235b73b7e72 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 25 Dec 2026 22:07:14 -0500
+Subject: [PATCH] rb4native: a monitor chosen while more were connected: the
+ last one, as the launcher shows it
+
+---
+ src/rb4/launcher_mode.cpp | 34 +++++++++++++++++++---------------
+ src/rb4/launcher_mode.h   |  2 ++
+ src/sdl_window.cpp        | 30 ++++++------------------------
+ 3 files changed, 27 insertions(+), 39 deletions(-)
+
+diff --git a/src/rb4/launcher_mode.cpp b/src/rb4/launcher_mode.cpp
+index 9d793aff..689aff27 100644
+--- a/src/rb4/launcher_mode.cpp
++++ b/src/rb4/launcher_mode.cpp
+@@ -168,6 +168,22 @@ int LauncherMonitor() {
+     return g_launcher_monitor;
+ }
+ 
++SDL_DisplayID LauncherDisplay() {
++    if (g_launcher_monitor <= 0) return 0;
++    int count = 0;
++    SDL_DisplayID* displays = SDL_GetDisplays(&count);
++    const SDL_DisplayID primary = SDL_GetPrimaryDisplay();
++    std::vector<SDL_DisplayID> ordered;
++    if (primary != 0) ordered.push_back(primary);
++    for (int i = 0; displays && i < count; ++i) {
++        if (displays[i] != primary) ordered.push_back(displays[i]);
++    }
++    SDL_free(displays);
++    if (ordered.empty()) return 0;
++    // A monitor chosen while more were connected: the last one, as the launcher shows it.
++    return ordered[std::min<size_t>(g_launcher_monitor, ordered.size()) - 1];
++}
++
+ namespace {
+ LauncherGraphics g_graphics;
+ } // namespace
+@@ -189,27 +205,15 @@ std::pair<int, int> ChosenSize(const std::string* value) {
+     return {w, h};
+ }
+ 
+-// The launcher's monitor (1 the primary display, 2.. the others in SDL's order, as
+-// sdl_window.cpp places the window), its desktop size as width / height; 0 when not known.
++// The launcher's monitor's desktop size as width / height; 0 when not known.
+ double ScreenAspect() {
+     if (!SDL_InitSubSystem(SDL_INIT_VIDEO)) {
+         LOG_WARNING(Loader, "rb4: no screen size ({})", SDL_GetError());
+         return 0.0;
+     }
+-    int count = 0;
+-    SDL_DisplayID* displays = SDL_GetDisplays(&count);
+-    const SDL_DisplayID primary = SDL_GetPrimaryDisplay();
+-    std::vector<SDL_DisplayID> ordered;
+-    if (primary != 0) ordered.push_back(primary);
+-    for (int i = 0; displays && i < count; ++i) {
+-        if (displays[i] != primary) ordered.push_back(displays[i]);
+-    }
+-    SDL_free(displays);
+-    const int monitor = g_launcher_monitor > 0 ? g_launcher_monitor : 1;
++    const SDL_DisplayID chosen = LauncherDisplay();
++    const SDL_DisplayMode* mode = SDL_GetDesktopDisplayMode(chosen != 0 ? chosen : SDL_GetPrimaryDisplay());
+     double aspect = 0.0;
+-    const SDL_DisplayMode* mode = monitor <= static_cast<int>(ordered.size())
+-                                      ? SDL_GetDesktopDisplayMode(ordered[monitor - 1])
+-                                      : nullptr;
+     if (mode && mode->w > 0 && mode->h > 0) {
+         aspect = static_cast<double>(mode->w) / mode->h;
+         LOG_INFO(Loader, "rb4: the screen is {}x{}", mode->w, mode->h);
+diff --git a/src/rb4/launcher_mode.h b/src/rb4/launcher_mode.h
+index fa08c066..e738707d 100644
+--- a/src/rb4/launcher_mode.h
++++ b/src/rb4/launcher_mode.h
+@@ -58,6 +58,8 @@ std::pair<int, int> LauncherRenderSize();
+ // The launcher's monitor choice (rb4_options.toml "monitor"): 1 the primary display, 2.. the
+ // others in SDL's order; 0 when there is none.
+ int LauncherMonitor();
++// The SDL_DisplayID of it, or of the last one when fewer are connected now; 0 when there is none.
++unsigned int LauncherDisplay();
+ 
+ // The launcher's picture options (Settings > Graphics > Image), read by ApplyLauncherOptions; as
+ // shadPS4 has them without the launcher. AMD FSR 1 and its sharpening are the emulator's own
+diff --git a/src/sdl_window.cpp b/src/sdl_window.cpp
+index c0ef8616..43b77217 100644
+--- a/src/sdl_window.cpp
++++ b/src/sdl_window.cpp
+@@ -115,31 +115,13 @@ WindowSDL::WindowSDL(s32 width_, s32 height_, Input::GameControllers* controller
+     SDL_PropertiesID props = SDL_CreateProperties();
+     SDL_SetStringProperty(props, SDL_PROP_WINDOW_CREATE_TITLE_STRING,
+                           std::string(window_title).c_str());
+-    // rb4: on the monitor chosen in the launcher (1 the primary display, 2.. the others in SDL's
+-    // order), else the default one. Fullscreen then covers that monitor.
++    // rb4: on the monitor chosen in the launcher, else the default one. Fullscreen then covers that
++    // monitor.
+     int position = SDL_WINDOWPOS_CENTERED;
+-    if (const int monitor = Rb4::LauncherMonitor(); monitor > 0) {
+-        int count = 0;
+-        SDL_DisplayID* displays = SDL_GetDisplays(&count);
+-        const SDL_DisplayID primary = SDL_GetPrimaryDisplay();
+-        std::vector<SDL_DisplayID> ordered;
+-        if (primary != 0) {
+-            ordered.push_back(primary);
+-        }
+-        for (int i = 0; displays && i < count; ++i) {
+-            if (displays[i] != primary) {
+-                ordered.push_back(displays[i]);
+-            }
+-        }
+-        SDL_free(displays);
+-        if (monitor <= static_cast<int>(ordered.size())) {
+-            position = static_cast<int>(SDL_WINDOWPOS_CENTERED_DISPLAY(ordered[monitor - 1]));
+-            LOG_INFO(Frontend, "rb4: the game's window on monitor {} (display {})", monitor,
+-                     ordered[monitor - 1]);
+-        } else {
+-            LOG_WARNING(Frontend, "rb4: monitor {} is not connected ({} displays)", monitor,
+-                        ordered.size());
+-        }
++    if (const SDL_DisplayID display = Rb4::LauncherDisplay(); display != 0) {
++        position = static_cast<int>(SDL_WINDOWPOS_CENTERED_DISPLAY(display));
++        LOG_INFO(Frontend, "rb4: the game's window on monitor {} (display {})",
++                 Rb4::LauncherMonitor(), display);
+     }
+     SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_X_NUMBER, position);
+     SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_Y_NUMBER, position);
+-- 
+2.43.0
+

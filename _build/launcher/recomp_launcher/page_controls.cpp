@@ -1311,6 +1311,8 @@ App::AxisState App::UpdateAxis(SDL_JoystickID id, SDL_JoystickType kind, bool ti
   } else if (entry.axis >= 0) {
     position = double(axes[size_t(entry.axis)] - entry.rest) / double(entry.full - entry.rest);
     position = std::clamp(tilt ? position / kTiltReachedAt : position, 0.0, 1.0);
+  } else if (tilt && IsPs3RockBandGuitar(id)) {
+    position = SDL_GetGamepadButton(gamepad, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER) ? 1.0 : 0.0;
   } else if (tilt) {
     position = std::clamp(-axes[SDL_GAMEPAD_AXIS_RIGHTY] / 32767.0, 0.0, 1.0);
   } else {

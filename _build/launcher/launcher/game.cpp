@@ -63,6 +63,11 @@ const GameTexts& GameTextsFor(uint32_t) {
                   "Antialiasing", "Smooths jagged edges. CMAA is the game's own.",
                   "Texture sharpness", "Clearer textures in the distance.",
                   "Ray tracing", "Stage lights cast real shadows. For RTX and RX 6000 cards or newer.",
+                  "Ray traced shadows", "Stage lights are blocked by what stands in their way.",
+                  "Ray traced ambient occlusion", "Soft shading where things meet, found with rays.",
+                  "Ray traced global illumination", "Light that bounces off the stage and the band.",
+                  "Ray traced reflections", "Smooth surfaces show what is around them.",
+                  "NVIDIA Reflex", "Less delay on GeForce cards. Boost keeps the card's speed up.",
                   "HDR", "Brighter lights on an HDR screen. Turn on HDR in Windows too.",
                   "HDR white", "How bright white is, in nits: menus, text and the highway.",
                   "HDR peak", "The brightest your screen gets, in nits.",
@@ -110,6 +115,13 @@ const GameTexts& GameTextsFor(uint32_t) {
           "Experimental. The stage lights' shadows, and the darker corners where things meet, are found with rays through "
           "the stage, the crowd and the band. It needs a graphics card with ray tracing (NVIDIA RTX, AMD RX 6000, Intel "
           "Arc, or newer) and makes the game slower; on another card it stays off. It applies the next time the game starts.",
+          "Off: only the spotlights' own shadow pictures (Shadows, above) are left. Off is faster.",
+          "Off: the game's own ambient occlusion is used (Ambient occlusion, above).",
+          "Off is faster, with darker corners.",
+          "Off: the game's own reflections, a picture of the place that does not show the band.",
+          "Automatic: On + Boost while ray tracing is on, else off. On: NVIDIA's driver times the game's pictures so that they wait less before the screen shows them. On + Boost also "
+          "keeps the graphics card from slowing down between pictures, which helps against stutter and uses more power. "
+          "For GeForce cards; on another it does nothing. It can change while the game runs (Settings, RB4PC Settings).",
           "Shows lights brighter than white on an HDR screen. HDR must be on in Windows (Settings > System > Display); "
           "without it the game stays in SDR. AMD FSR 1 and Sharpening do not apply in HDR.",
           "How bright white is in the menus, the text and the highway. 200 suits most rooms; higher for a bright one.",
@@ -150,6 +162,11 @@ const GameTexts& GameTextsFor(uint32_t) {
                          {"Off", "FXAA", "CMAA"},
                          {"Game's own", "Sharper", "Sharpest"},
                          {"Off", "On"},
+                         {"On", "Off"},
+                         {"On", "Off"},
+                         {"On", "Off"},
+                         {"On", "Off"},
+                         {"Automatic", "Off", "On", "On + Boost"},
                          {"Off", "On"},
                          {},
                          {},

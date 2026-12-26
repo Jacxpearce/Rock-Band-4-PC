@@ -1,0 +1,30 @@
+From 21c55b302c956d0716170079996fc2e45cabba69 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 26 Dec 2026 00:03:19 +0100
+Subject: [PATCH 196/199] rb4native: no limit of 2500 add-ons
+
+A PS4 lists 2500 at most, and add-ons beyond that were left out. The game asks how many there are
+and makes room for them, so all are listed now.
+---
+ src/rb4native/host/lib_appcontent.cpp | 5 +----
+ 1 file changed, 1 insertion(+), 4 deletions(-)
+
+diff --git a/src/rb4native/host/lib_appcontent.cpp b/src/rb4native/host/lib_appcontent.cpp
+index e225897c..48d6c23a 100644
+--- a/src/rb4native/host/lib_appcontent.cpp
++++ b/src/rb4native/host/lib_appcontent.cpp
+@@ -57,10 +57,7 @@ bool g_initialized = false;
+ std::vector<Addon> g_addons;
+ 
+ bool CanAdd(u32 service_label, const std::string& label) {
+-    if (g_addons.size() >= ORBIS_APP_CONTENT_INFO_LIST_MAX_SIZE) {
+-        Log("add-ons: too many, %s left out", label.c_str());
+-        return false;
+-    }
++    // (No limit: the PS4's list ends at 2500, but the game makes room for as many as it is told of.)
+     return std::none_of(g_addons.begin(), g_addons.end(), [&](const Addon& a) {
+         return a.service_label == service_label && a.label == label;
+     });
+-- 
+2.43.0
+

@@ -359,11 +359,14 @@ void LightPixel(uint entry, CSLightIdRange range)
    for (i = 0; i < uint(gNumDirectionalLights.x); ++i)
       DirectionalLight(s, i, light);
 
-#if !RAY_TRACING
-   float open = gAmbientOcclusion.SampleLevel(gAmbientOcclusionSampler, gDimensions.zw * float2(p + 1), 0.0f).x;
-   light.diffuse *= open;
-   light.specular *= open;
+#if RAY_TRACING
+   if (sRayNoOpen)
 #endif
+   {
+      float open = gAmbientOcclusion.SampleLevel(gAmbientOcclusionSampler, gDimensions.zw * float2(p + 1), 0.0f).x;
+      light.diffuse *= open;
+      light.specular *= open;
+   }
    for (i = 0; i < range.numLights[1]; ++i)
       PointLight(s, LightId(first + i), true, 1.0f, light);
    first += range.numLights[1];

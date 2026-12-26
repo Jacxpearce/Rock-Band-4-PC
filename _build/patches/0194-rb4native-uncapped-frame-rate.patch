@@ -1,0 +1,174 @@
+From 189c8e048d2f773dfafffc1782cf5bb4e69f7308 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 25 Dec 2026 10:45:41 -0500
+Subject: [PATCH] rb4native: an uncapped frame rate, for the game and for the
+ venue
+
+---
+ src/core/libraries/videoout/driver.cpp | 33 +++++++++++++++++---------
+ src/rb4/launcher_mode.cpp              |  2 +-
+ src/rb4/launcher_mode.h                |  4 ++++
+ src/rb4native/host/stage.cpp           | 15 ++++++++----
+ 4 files changed, 37 insertions(+), 17 deletions(-)
+
+diff --git a/src/core/libraries/videoout/driver.cpp b/src/core/libraries/videoout/driver.cpp
+index 1e2a0b77..59458e5f 100644
+--- a/src/core/libraries/videoout/driver.cpp
++++ b/src/core/libraries/videoout/driver.cpp
+@@ -396,25 +396,36 @@ void VideoOutDriver::SignalVblank() {
+ 
+ // rb4: PresentThread with V-Sync, where the driver tells when a picture is on the screen
+ // (rb4/frame_pacing.h): a picture is taken as soon as the game has it, and the next one, with the
+-// vertical blank the game sees, comes when this one is on the screen.
++// vertical blank the game sees, comes when this one is on the screen. And the uncapped frame rate, with
++// V-Sync or without: the next one comes at once then.
+ void VideoOutDriver::PresentThreadLowLatency(std::stop_token token,
+                                              std::chrono::nanoseconds vblank_period) {
+     using Clock = Rb4::FramePacing::Clock;
+-    // The screen's own refresh is a little off its name (74.99 Hz): it leads, within 3 %.
+-    const auto shortest = vblank_period * 97 / 100;
++    const bool uncapped = EmulatorSettings.GetVblankFrequency() >= Rb4::kUncappedFrameRate;
++    const bool follows_screen = Rb4::LauncherPicture().low_latency && presenter->GetSwapchain().CanWaitShown();
++    // Between two pictures, at least. (The screen's own refresh is a little off its name, 74.99 Hz: it
++    // leads, within 3 %.)
++    const auto least = vblank_period;
++    const auto shortest = uncapped ? least : least * 97 / 100;
++    if (uncapped) {
++        // How long a vertical blank waits for a picture: the game sees one with each picture.
++        vblank_period = std::chrono::milliseconds{4};
++    }
+     std::chrono::nanoseconds screen_period{};
+     if (const auto* mode = SDL_GetCurrentDisplayMode(
+             SDL_GetDisplayForWindow(presenter->GetWindow().GetSDLWindow()));
+         mode && mode->refresh_rate > 0.0f) {
+         screen_period = std::chrono::nanoseconds(s64(1e9 / mode->refresh_rate));
+     }
+-    Rb4::FramePacing pacing{std::max(vblank_period, screen_period), screen_period >= vblank_period};
+-    const auto one = std::max<Clock::duration>(vblank_period, screen_period);
++    Rb4::FramePacing pacing{std::max(least, screen_period), screen_period >= least};
++    const auto one = std::max<Clock::duration>(least, screen_period);
+     Clock::time_point shown{};
+     u32 pictures = 0, late = 0;
+     float longest = 0.0f;
+-    LOG_INFO(Lib_VideoOut, "rb4: V-Sync without a line of pictures: screen {:.2f} Hz, game {:.2f}",
+-             screen_period.count() ? 1e9 / screen_period.count() : 0.0, 1e9 / vblank_period.count());
++    LOG_INFO(Lib_VideoOut, "rb4: {}: screen {:.2f} Hz, game {:.2f}{}",
++             follows_screen ? "V-Sync without a line of pictures" : "pictures as they come",
++             screen_period.count() ? 1e9 / screen_period.count() : 0.0, 1e9 / least.count(),
++             uncapped ? " (uncapped)" : "");
+ 
+     auto start = Clock::now(), told = start;
+     while (!token.stop_requested()) {
+@@ -436,7 +447,7 @@ void VideoOutDriver::PresentThreadLowLatency(std::stop_token token,
+             Common::AccurateSleep(end - Clock::now(), nullptr, false);
+         }
+         if (request) {
+-            waits_shown = pacing.Depth();
++            waits_shown = follows_screen ? pacing.Depth() : 0;
+             Flip(request);
+             FRAME_END;
+             if (was_shown) {
+@@ -460,7 +471,7 @@ void VideoOutDriver::PresentThreadLowLatency(std::stop_token token,
+                 }
+             }
+             // (The screen shows them slower than this already, unless the game's rate is lower.)
+-            const auto next = told + (was_shown ? shortest : vblank_period);
++            const auto next = told + (was_shown ? shortest : least);
+             if (Clock::now() < next) {
+                 Common::AccurateSleep(next - Clock::now(), nullptr, false);
+             }
+@@ -508,8 +519,8 @@ void VideoOutDriver::PresentThread(std::stop_token token) {
+     Common::SetCurrentThreadRealtime(vblank_period);
+ 
+     // rb4: V-Sync without a line of pictures, where the driver can tell what is on the screen.
+-    if (presenter && Rb4::LauncherPicture().low_latency &&
+-        presenter->GetSwapchain().CanWaitShown()) {
++    if (presenter && (EmulatorSettings.GetVblankFrequency() >= Rb4::kUncappedFrameRate ||
++                      (Rb4::LauncherPicture().low_latency && presenter->GetSwapchain().CanWaitShown()))) {
+         PresentThreadLowLatency(token, vblank_period);
+         return;
+     }
+diff --git a/src/rb4/launcher_mode.cpp b/src/rb4/launcher_mode.cpp
+index 00dedcd6..9d793aff 100644
+--- a/src/rb4/launcher_mode.cpp
++++ b/src/rb4/launcher_mode.cpp
+@@ -657,7 +657,7 @@ void ApplyLauncherOptions() {
+     ReadPicture(options);
+     if (const auto* rate = get("rb4_frame_rate")) {
+         const int fps = std::atoi(rate->c_str());
+-        if (fps >= 60 && fps <= 360) {
++        if ((fps >= 60 && fps <= 360) || fps == int(kUncappedFrameRate)) {
+             EmulatorSettings.SetVblankFrequency(static_cast<u32>(fps));
+         }
+     }
+diff --git a/src/rb4/launcher_mode.h b/src/rb4/launcher_mode.h
+index 7929adc6..fa08c066 100644
+--- a/src/rb4/launcher_mode.h
++++ b/src/rb4/launcher_mode.h
+@@ -111,6 +111,10 @@ struct LauncherGraphics {
+ };
+ const LauncherGraphics& LauncherPicture();
+ 
++// rb4_frame_rate's value (and the vertical blank's rate then) for the launcher's "Uncapped": as many as the PC draws,
++// at most this many, since some of the game's clocks count milliseconds.
++inline constexpr unsigned kUncappedFrameRate = 1000;
++
+ // Reads them from rb4_options.toml again, after the game's own settings page wrote there: those that can change while
+ // the game runs do. LauncherPictureChanges counts, for whoever keeps something made with them.
+ void ReloadLauncherPicture();
+diff --git a/src/rb4native/host/stage.cpp b/src/rb4native/host/stage.cpp
+index 98770bbd..7e2a387b 100644
+--- a/src/rb4native/host/stage.cpp
++++ b/src/rb4native/host/stage.cpp
+@@ -82,8 +82,9 @@ constexpr Venue kVenues[] = {
+     {"Hall", "venue/small_club/small_club_vwhall/small_club_vwhall.scene"},
+ };
+ 
+-// 0: as the game does it, half of the frames.
+-constexpr std::array<int, 12> kRates{0, 24, 30, 45, 60, 75, 90, 120, 144, 160, 165, 240};
++// 0: as the game does it, half of the frames. kUncapped: in every frame of the game's.
++constexpr int kUncapped = 1000;
++constexpr std::array<int, 13> kRates{0, 24, 30, 45, 60, 75, 90, 120, 144, 160, 165, 240, kUncapped};
+ 
+ struct NamedFilter {
+     const char* name;
+@@ -251,6 +252,7 @@ void SetRate(u8* entity, const void* drawer, bool full) {
+ Targets* DrawVenue(Targets* result, void* drawer, u8* entity, DrawParams* params, const Targets* previous) {
+     auto* draw = Game<DrawScene>(kDrawScene);
+     const int fps = kRates[g_rate];
++    const bool limited = fps != 0 && fps != kUncapped;
+     const Filter filter = kFilters[g_filter].filter;
+     SetRate(entity, drawer, fps != 0);
+     const u64 before = previous && previous->size ? previous->data[0].drawn : 0;
+@@ -258,14 +260,14 @@ Targets* DrawVenue(Targets* result, void* drawer, u8* entity, DrawParams* params
+         if (IsOn(PlayOption::BlackBackground)) {
+             g_clock.scene = nullptr;
+             if (Rb4::Renderer::ShowPicture(TextureOf(params, before), nullptr)) return StayAt(result, previous);
+-        } else if (fps != 0 && !g_clock.Due(entity, fps) &&
++        } else if (limited && !g_clock.Due(entity, fps) &&
+                    Rb4::Renderer::ShowKept(TextureOf(params, before), filter, Seconds())) {
+             return StayAt(result, previous);
+         }
+     }
+     draw(result, drawer, entity, params, previous);
+     g_clock.scene = nullptr;
+-    if ((fps == 0 && filter == Filter::Off) || result->size != 1) return result;
++    if ((!limited && filter == Filter::Off) || result->size != 1) return result;
+     const void* texture = TextureOf(params, result->data[0].drawn);
+     static bool logged = false;
+     const bool kept = Rb4::Renderer::KeepScene(texture);
+@@ -342,7 +344,10 @@ const char* NameOf(StageChoice choice) {
+ std::string ChosenName(StageChoice choice) {
+     switch (choice) {
+     case StageChoice::Venue: return kVenues[g_venue].name;
+-    case StageChoice::VenueFps: return kRates[g_rate] ? std::to_string(kRates[g_rate]) + " fps" : "Default";
++    case StageChoice::VenueFps:
++        return kRates[g_rate] == 0           ? "Default"
++               : kRates[g_rate] == kUncapped ? "Uncapped"
++                                             : std::to_string(kRates[g_rate]) + " fps";
+     case StageChoice::Filter: return kFilters[g_filter].name;
+     default: return g_theme;
+     }
+-- 
+2.43.0
+

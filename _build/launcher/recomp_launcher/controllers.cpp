@@ -98,6 +98,10 @@ std::string GuidText(SDL_JoystickID id) {
   return guid;
 }
 
+constexpr char kPs3RockBandGuitarDirectInput[] =
+    "PS3 Rock Band guitar,a:b1,b:b2,back:b8,dpdown:h0.4,dpleft:h0.8,dpright:h0.2,dpup:h0.1,guide:b12,leftshoulder:b4,"
+    "leftstick:b10,lefttrigger:b6,leftx:a0,lefty:a1,rightshoulder:b5,rightstick:b11,rightx:a2,righty:a3,start:b9,x:b0,y:b3,";
+
 // Its mapping with yellow and blue put right. SDL's own has x:b2 and y:b3; any other (swapped already, as this runs
 // again) stays as it is.
 void MapPs3Guitar(SDL_JoystickID id) {
@@ -119,6 +123,20 @@ void MapPs3Guitar(SDL_JoystickID id) {
     Log("a PS3 Guitar Hero guitar: yellow and blue put right");
   } else {
     Log("a PS3 Guitar Hero guitar's mapping failed: %s", SDL_GetError());
+  }
+}
+
+// SDL's mapping is right where it has one.
+void MapPs3RockBandGuitar(SDL_JoystickID id) {
+  if (char* current = SDL_GetGamepadMappingForID(id)) {
+    SDL_free(current);
+    return;
+  }
+  const std::string mapping = GuidText(id) + "," + kPs3RockBandGuitarDirectInput;
+  if (SDL_SetGamepadMapping(id, mapping.c_str())) {
+    Log("a PS3 or Wii Rock Band guitar: given a mapping");
+  } else {
+    Log("a PS3 or Wii Rock Band guitar's mapping failed: %s", SDL_GetError());
   }
 }
 
@@ -197,6 +215,8 @@ void OpenControllers() {
   for (int i = 0; i < count; ++i) {
     if (IsPs3Guitar(joysticks[i])) {
       MapPs3Guitar(joysticks[i]);
+    } else if (IsPs3RockBandGuitar(joysticks[i])) {
+      MapPs3RockBandGuitar(joysticks[i]);
     }
   }
   SDL_free(joysticks);
@@ -266,6 +286,12 @@ void NavigateWith(SDL_JoystickID id) {
 
 bool IsPs3Guitar(SDL_JoystickID id) {
   return game::kHasWhammy && SDL_GetJoystickVendorForID(id) == 0x12BA && SDL_GetJoystickProductForID(id) == 0x0100;
+}
+
+bool IsPs3RockBandGuitar(SDL_JoystickID id) {
+  const Uint16 vendor = SDL_GetJoystickVendorForID(id), product = SDL_GetJoystickProductForID(id);
+  return game::kHasWhammy && ((vendor == 0x12BA && product == 0x0200) ||
+                              (vendor == 0x1BAD && (product == 0x0004 || product == 0x3010)));
 }
 
 std::string ControllersText() {

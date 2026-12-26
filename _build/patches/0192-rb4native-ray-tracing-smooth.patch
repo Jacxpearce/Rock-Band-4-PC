@@ -1,0 +1,930 @@
+From 52d87431803a6bdac2636600921a7d0abd5b8041 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 25 Dec 2026 08:57:50 -0500
+Subject: [PATCH] rb4native: ray tracing without stutter, its parts by
+ themselves, NVIDIA Reflex, the times of slow frames in the log
+
+---
+ src/core/libraries/videoout/driver.cpp        |  24 +++-
+ src/rb4/frame_pacing.h                        |  10 +-
+ src/rb4/launcher_mode.cpp                     |  14 ++
+ src/rb4/launcher_mode.h                       |   9 ++
+ src/rb4/renderer/gpu.cpp                      | 133 ++++++++++++++++--
+ src/rb4/renderer/gpu.h                        |  18 +++
+ src/rb4/renderer/raytrace.cpp                 |  97 ++++++++++---
+ src/rb4native/host/settings_page.cpp          |  12 +-
+ src/video_core/host_shaders/rb4_rt_light.comp |  19 ++-
+ .../renderer_vulkan/vk_instance.cpp           |   1 +
+ src/video_core/renderer_vulkan/vk_instance.h  |   5 +
+ src/video_core/renderer_vulkan/vk_presenter.h |   4 +
+ .../renderer_vulkan/vk_swapchain.cpp          |  52 +++++++
+ src/video_core/renderer_vulkan/vk_swapchain.h |  10 ++
+ 14 files changed, 367 insertions(+), 41 deletions(-)
+
+diff --git a/src/core/libraries/videoout/driver.cpp b/src/core/libraries/videoout/driver.cpp
+index dc94c83c..1e2a0b77 100644
+--- a/src/core/libraries/videoout/driver.cpp
++++ b/src/core/libraries/videoout/driver.cpp
+@@ -242,6 +242,7 @@ void VideoOutDriver::Flip(const Request& req) {
+     // Present the frame.
+     const auto begun = req.frame->begun; // (another picture may take the frame once it is presented)
+     presenter->Present(req.frame);
++    presenter->SleepForLatency();
+ 
+     // rb4: the game begins its next picture when it is told of this flip: on the PS4, once the
+     // picture is on the screen.
+@@ -407,7 +408,11 @@ void VideoOutDriver::PresentThreadLowLatency(std::stop_token token,
+         mode && mode->refresh_rate > 0.0f) {
+         screen_period = std::chrono::nanoseconds(s64(1e9 / mode->refresh_rate));
+     }
+-    Rb4::FramePacing pacing{std::max(vblank_period, screen_period)};
++    Rb4::FramePacing pacing{std::max(vblank_period, screen_period), screen_period >= vblank_period};
++    const auto one = std::max<Clock::duration>(vblank_period, screen_period);
++    Clock::time_point shown{};
++    u32 pictures = 0, late = 0;
++    float longest = 0.0f;
+     LOG_INFO(Lib_VideoOut, "rb4: V-Sync without a line of pictures: screen {:.2f} Hz, game {:.2f}",
+              screen_period.count() ? 1e9 / screen_period.count() : 0.0, 1e9 / vblank_period.count());
+ 
+@@ -435,7 +440,24 @@ void VideoOutDriver::PresentThreadLowLatency(std::stop_token token,
+             Flip(request);
+             FRAME_END;
+             if (was_shown) {
++                const auto now = Clock::now();
++                const auto gap = now - shown;
++                shown = now;
++                if (gap < std::chrono::seconds{1}) {
++                    late += gap > one * 3 / 2;
++                    longest = std::max(longest, std::chrono::duration<float, std::milli>(gap).count());
++                    if (++pictures == 1800) {
++                        LOG_INFO(Lib_VideoOut, "rb4: of 1800 pictures {} came late to the screen, the longest wait {:.1f} ms",
++                                 late, longest);
++                        pictures = late = 0;
++                        longest = 0.0f;
++                    }
++                }
++                const int before = pacing.Depth();
+                 pacing.Shown(Clock::now());
++                if (pacing.Depth() != before) {
++                    LOG_INFO(Lib_VideoOut, "rb4: pictures on their way to the screen: {}", pacing.Depth());
++                }
+             }
+             // (The screen shows them slower than this already, unless the game's rate is lower.)
+             const auto next = told + (was_shown ? shortest : vblank_period);
+diff --git a/src/rb4/frame_pacing.h b/src/rb4/frame_pacing.h
+index 21935fa1..c7f551c9 100644
+--- a/src/rb4/frame_pacing.h
++++ b/src/rb4/frame_pacing.h
+@@ -19,7 +19,8 @@ public:
+     using Clock = std::chrono::steady_clock;
+ 
+     // `period_`: between two pictures, the longer of the game's and the screen's.
+-    explicit FramePacing(Clock::duration period_) : period{period_} {}
++    // `even`: the screen is not faster than the game, so that each picture should be shown for one refresh.
++    FramePacing(Clock::duration period_, bool even) : period{period_}, most_late{even ? 3 : kWindow * 35 / 100} {}
+ 
+     // How many pictures may be on their way to the screen.
+     int Depth() const {
+@@ -34,11 +35,11 @@ public:
+             return;
+         }
+         late += gap > period * 3 / 2;
+-        if (++count < kWindow) {
++        // (60 pictures a second on a 75 Hz screen: a quarter of the gaps are two refreshes.)
++        const bool slow = late > most_late;
++        if (++count < kWindow && !(slow && depth == 1)) {
+             return;
+         }
+-        // (60 pictures a second on a 75 Hz screen: a quarter of the gaps are two refreshes.)
+-        const bool slow = late * 100 > count * 35;
+         count = late = 0;
+         if (depth == 1 && slow) {
+             depth = 2;
+@@ -52,6 +53,7 @@ public:
+ private:
+     static constexpr int kWindow = 120;
+     Clock::duration period;
++    int most_late; // in a window
+     Clock::time_point last{};
+     int depth = 1, count = 0, late = 0;
+     int rest = 2, left = 0; // windows at depth 2
+diff --git a/src/rb4/launcher_mode.cpp b/src/rb4/launcher_mode.cpp
+index 089d949f..00dedcd6 100644
+--- a/src/rb4/launcher_mode.cpp
++++ b/src/rb4/launcher_mode.cpp
+@@ -350,6 +350,15 @@ void ReadPicture(const std::unordered_map<std::string, std::string>& options) {
+         g.ambient_occlusion = !is("rb4_ambient_occlusion", "off");
+         g.volumetric_fog = !is("rb4_volumetric_fog", "off");
+         g.ray_tracing = is("rb4_ray_tracing", "on");
++        g.rt_shadows = !is("rb4_rt_shadows", "off");
++        g.rt_occlusion = !is("rb4_rt_occlusion", "off");
++        g.rt_bounce = !is("rb4_rt_bounce", "off");
++        g.rt_reflections = !is("rb4_rt_reflections", "off");
++        g.reflex = is("rb4_reflex", "off")     ? 0
++                   : is("rb4_reflex", "on")    ? 1
++                   : is("rb4_reflex", "boost") ? 2
++                   : g.ray_tracing             ? 2
++                                               : 0;
+         g.bloom = !is("rb4_bloom", "off");
+         g.depth_of_field = !is("rb4_depth_of_field", "off");
+         using Antialiasing = LauncherGraphics::Antialiasing;
+@@ -400,6 +409,11 @@ void ReloadLauncherPicture() {
+     now.bloom = g_graphics.bloom;
+     now.depth_of_field = g_graphics.depth_of_field;
+     now.texture_bias = g_graphics.texture_bias;
++    now.rt_shadows = g_graphics.rt_shadows;
++    now.rt_occlusion = g_graphics.rt_occlusion;
++    now.rt_bounce = g_graphics.rt_bounce;
++    now.rt_reflections = g_graphics.rt_reflections;
++    now.reflex = g_graphics.reflex;
+     using Antialiasing = LauncherGraphics::Antialiasing;
+     // Which of the two is in the shaders; none of them at any time.
+     static const Antialiasing made =
+diff --git a/src/rb4/launcher_mode.h b/src/rb4/launcher_mode.h
+index 4d5748a1..7929adc6 100644
+--- a/src/rb4/launcher_mode.h
++++ b/src/rb4/launcher_mode.h
+@@ -85,6 +85,15 @@ struct LauncherGraphics {
+     // rb4_ray_tracing: the stage lights' shadows and the open space around things by rays
+     // (rb4/renderer/raytrace.h).
+     bool ray_tracing = false;
++    // Its parts, each of which can change while the game runs: rb4_rt_shadows, rb4_rt_occlusion (the open space),
++    // rb4_rt_bounce (the light from around), rb4_rt_reflections.
++    bool rt_shadows = true;
++    bool rt_occlusion = true;
++    bool rt_bounce = true;
++    bool rt_reflections = true;
++    // rb4_reflex: NVIDIA Reflex: 0 off, 1 on, 2 with its boost. By itself ("auto") the last with ray tracing: a card
++    // that rests between pictures lowers its clock, and a picture then took four times as long (2026-12-25, RTX 4070 Ti).
++    int reflex = 0;
+     bool bloom = true;
+     bool depth_of_field = true;
+     // rb4_antialiasing: the game's CMAA, at every size; FXAA in its place; or none.
+diff --git a/src/rb4/renderer/gpu.cpp b/src/rb4/renderer/gpu.cpp
+index 6e9a217f..0f423632 100644
+--- a/src/rb4/renderer/gpu.cpp
++++ b/src/rb4/renderer/gpu.cpp
+@@ -471,6 +471,7 @@ u32 CountDiscards(const std::vector<u32>& spirv) {
+ 
+ vk::PipelineCache g_pipeline_cache;
+ std::atomic<size_t> g_num_pipelines = 0;
++thread_local bool g_building_known = false; // BuildKnown's thread
+ 
+ // Made once, by whichever thread needs it first: the engine's, or the one that builds what earlier
+ // runs used while the game starts (BuildKnown).
+@@ -596,6 +597,10 @@ struct Frame {
+     std::vector<BufferRef> memory; // Allocate's
+     size_t memory_index = 0, memory_used = 0;
+     u64 number = 0; // the timeline value its commands signal
++    std::chrono::steady_clock::time_point began;
++    vk::QueryPool moments;
++    u32 marked = 0; // a bit for each Moment
++    FrameTimes times;
+ };
+ std::array<Frame, kFramesInFlight> g_frames;
+ Frame* g_current = nullptr; // null between frames
+@@ -605,6 +610,71 @@ constexpr size_t kMemoryBlock = 16 << 20;
+ 
+ void Start();
+ 
++float Since(std::chrono::steady_clock::time_point then) {
++    return std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - then).count();
++}
++
++// A finished frame's times: a line for one that took much longer than those around it, and now and then a summary.
++void NoteTimes(const Frame& frame) {
++    std::array<u64, u32(Moment::Count)> at{};
++    // (Those not marked are not there, and it says so.)
++    (void)g_device.device.getQueryPoolResults(frame.moments, 0, u32(at.size()), sizeof(at), at.data(), sizeof(u64),
++                                              vk::QueryResultFlagBits::e64);
++    static const float period = g_device.physical.getProperties().limits.timestampPeriod;
++    const auto gpu = [&](Moment from, Moment to) {
++        const u32 both = 1u << u32(from) | 1u << u32(to);
++        return (frame.marked & both) == both
++                   ? float(at[u32(to)] - at[u32(from)]) * period * 1e-6f
++                   : 0.0f;
++    };
++    const float whole = gpu(Moment::Begin, Moment::End), build = gpu(Moment::Rays, Moment::Built),
++                rays = gpu(Moment::Built, Moment::RaysDone);
++    static u64 last_end = 0;
++    const float idle = last_end && at[0] > last_end ? float(at[0] - last_end) * period * 1e-6f : 0.0f;
++    last_end = at[u32(Moment::End)];
++    const FrameTimes& t = frame.times;
++    if (t.between > 1000.0f) { // loading, or the window was away
++        return;
++    }
++    static float usual = 13.0f; // follows the middle one
++    static u32 told = 0, count = 0;
++    static std::vector<float> between, wholes, builds, traces;
++    if (t.between > usual * 1.8f && t.between > usual + 5.0f && told < 30) {
++        ++told;
++        LOG_INFO(Render_Vulkan,
++                 "rb4 renderer: slow frame at {:.1f} s: {:.1f} ms, usually {:.1f}; waited {:.1f} for the GPU, drew for {:.1f}; GPU {:.1f} after {:.1f} without (rays: "
++                 "scene {:.1f}, light {:.1f}); CPU for the rays {:.1f}; {} built, {} new, {}k triangles; {} pipelines; "
++                 "{} KB uploaded; saving {:.1f}",
++                 t.at, t.between, usual, t.waited, t.drawing, whole, idle, build, rays, t.tracing, t.built, t.new_meshes,
++                 t.triangles / 1000, t.pipelines, t.uploaded / 1024, t.saving);
++    }
++    usual += t.between > usual ? 0.05f : -0.05f;
++    between.push_back(t.between);
++    wholes.push_back(whole);
++    if (frame.marked & 1u << u32(Moment::Rays)) {
++        builds.push_back(build);
++        traces.push_back(rays);
++    }
++    if (++count < 1800) {
++        return;
++    }
++    count = told = 0;
++    const auto line = [](std::vector<float>& all) {
++        if (all.empty()) {
++            return std::string{"-"};
++        }
++        std::ranges::sort(all);
++        const auto share = [&](float part) { return all[size_t(part * float(all.size() - 1))]; };
++        std::string text = fmt::format("{:.1f} / {:.1f} / {:.1f}", share(0.5f), share(0.99f), all.back());
++        all.clear();
++        return text;
++    };
++    LOG_INFO(Render_Vulkan,
++             "rb4 renderer: 1800 frames to {:.1f} s, ms (half of them / 99 % / all below): between {}; GPU {}; rays' scene {}; "
++             "rays' light {}",
++             t.at, line(between), line(wholes), line(builds), line(traces));
++}
++
+ vk::CommandBuffer Commands() {
+     if (!g_current) {
+         BeginFrame();
+@@ -1367,6 +1437,9 @@ void MakePipeline(const PipelineKey& key, Pipeline& made) {
+                   key.vertex->hash, key.pixel ? key.pixel->hash : 0, vk::to_string(result.result));
+     } else {
+         made.handle = result.value;
++        if (g_current && !g_building_known) {
++            ++g_current->times.pipelines;
++        }
+         ++g_num_pipelines;
+         Remember(fmt::format("draw {:x} {} {:x} {} {} {} {} {} {:x} {} {}", key.vertex->hash,
+                              int(key.vertex->clip_distances), key.pixel ? key.pixel->hash : 0,
+@@ -1399,6 +1472,7 @@ void MakeCompute(Program& program) {
+ // Builds every pipeline the lists name, so that drawing with one for the first time does not stall
+ // the game: the release's list, then this player's.
+ void BuildKnown() {
++    g_building_known = true;
+     const auto started = std::chrono::steady_clock::now();
+     size_t built = 0;
+     for (const auto& path : {g_device.known_pipelines, KeptList()}) {
+@@ -1465,6 +1539,9 @@ void Start() {
+                                         .level = vk::CommandBufferLevel::ePrimary,
+                                         .commandBufferCount = 2}),
+                                    "allocateCommandBuffers");
++        frame.moments = Check(g_device.device.createQueryPool(
++                                  {.queryType = vk::QueryType::eTimestamp, .queryCount = u32(Moment::Count)}),
++                              "createQueryPool");
+         frame.uploads = buffers[0];
+         frame.commands = buffers[1];
+     }
+@@ -1490,19 +1567,22 @@ void SavePipelineCache() {
+         return;
+     }
+     saved = counted;
+-    const auto data = g_device.device.getPipelineCacheData(g_pipeline_cache);
+-    if (data.result != vk::Result::eSuccess) {
+-        return;
+-    }
+-    std::error_code error;
+-    auto part = g_device.pipeline_cache;
+-    part += ".part";
+-    std::ofstream file{part, std::ios::binary | std::ios::trunc};
+-    file.write(reinterpret_cast<const char*>(data.value.data()), s64(data.value.size()));
+-    file.close();
+-    if (file) {
+-        std::filesystem::rename(part, g_device.pipeline_cache, error);
+-    }
++    // Megabytes from the driver and to the disk: not on the thread that draws. The next is 300 frames away at least.
++    std::thread{[] {
++        const auto data = g_device.device.getPipelineCacheData(g_pipeline_cache);
++        if (data.result != vk::Result::eSuccess) {
++            return;
++        }
++        std::error_code error;
++        auto part = g_device.pipeline_cache;
++        part += ".part";
++        std::ofstream file{part, std::ios::binary | std::ios::trunc};
++        file.write(reinterpret_cast<const char*>(data.value.data()), s64(data.value.size()));
++        file.close();
++        if (file) {
++            std::filesystem::rename(part, g_device.pipeline_cache, error);
++        }
++    }}.detach();
+ }
+ 
+ void RecordUploads(vk::CommandBuffer commands) {
+@@ -1511,6 +1591,9 @@ void RecordUploads(vk::CommandBuffer commands) {
+         std::scoped_lock lock{g_upload_mutex};
+         uploads.swap(g_uploads);
+     }
++    for (const auto& u : uploads) {
++        g_current->times.uploaded += u.staging ? u.staging->size : 0;
++    }
+     for (const auto& u : uploads) {
+         if (u.image) {
+             const UseInfo unknown{vk::ImageLayout::eUndefined, Stage2::eAllCommands, {}};
+@@ -2118,6 +2201,14 @@ void TraceLights() {
+ 
+ } // namespace
+ 
++FrameTimes& ThisFrame() {
++    return g_current->times;
++}
++void Mark(Moment moment) {
++    g_current->marked |= 1u << u32(moment);
++    g_current->commands.writeTimestamp2(Stage2::eAllCommands, g_current->moments, u32(moment));
++}
++
+ void Dispatch(u32 x, u32 y, u32 z) {
+     Program* const program = g_stages[kCompute].program;
+     if (!program || x == 0 || y == 0 || z == 0) {
+@@ -2177,12 +2268,17 @@ void BeginFrame() {
+     }
+     const u64 number = g_frame;
+     Frame& frame = g_frames[number % kFramesInFlight];
++    const auto began = std::chrono::steady_clock::now();
+     if (frame.number != 0) {
+         const vk::SemaphoreWaitInfo wait{
+             .semaphoreCount = 1, .pSemaphores = &g_timeline, .pValues = &frame.number};
+         Check(g_device.device.waitSemaphores(wait, UINT64_MAX), "waitSemaphores");
+         EmptyGrave(frame.number);
++        NoteTimes(frame);
+     }
++    frame.times = {.waited = Since(began)};
++    frame.began = std::chrono::steady_clock::now();
++    frame.marked = 0;
+     Check(g_device.device.resetCommandPool(frame.pool), "resetCommandPool");
+     for (const auto pool : frame.descriptor_pools) {
+         Check(g_device.device.resetDescriptorPool(pool), "resetDescriptorPool");
+@@ -2194,6 +2290,8 @@ void BeginFrame() {
+         .flags = vk::CommandBufferUsageFlagBits::eOneTimeSubmit};
+     Check(frame.commands.begin(once), "begin");
+     g_current = &frame;
++    frame.commands.resetQueryPool(frame.moments, 0, u32(Moment::Count));
++    Mark(Moment::Begin);
+     StartDump();
+ }
+ 
+@@ -2206,6 +2304,7 @@ void EndFrame(const ImageRef& picture) {
+         Require(*picture, Use::Sampled);
+     }
+     OrderPasses();
++    Mark(Moment::End);
+     Check(frame.commands.end(), "end");
+     Check(frame.uploads.begin({.flags = vk::CommandBufferUsageFlagBits::eOneTimeSubmit}), "begin");
+     RecordUploads(frame.uploads);
+@@ -2223,10 +2322,18 @@ void EndFrame(const ImageRef& picture) {
+         std::scoped_lock lock{*g_device.submit_mutex};
+         Check(g_device.queue.submit(submit), "submit");
+     }
++    frame.times.drawing = Since(frame.began);
+     g_current = nullptr;
+     ++g_frame;
+     FinishDump();
++    const auto saving = std::chrono::steady_clock::now();
+     SavePipelineCache();
++    static auto last = saving;
++    static const auto first = saving;
++    frame.times.at = Since(first) / 1000.0f;
++    frame.times.saving = Since(saving);
++    frame.times.between = Since(last);
++    last = std::chrono::steady_clock::now();
+ }
+ 
+ void CopyToMemory(const ImageRef& image, std::vector<u8>& pixels) {
+diff --git a/src/rb4/renderer/gpu.h b/src/rb4/renderer/gpu.h
+index 465cb94c..694b8b21 100644
+--- a/src/rb4/renderer/gpu.h
++++ b/src/rb4/renderer/gpu.h
+@@ -55,6 +55,24 @@ BufferRef CreateBuffer(BufferUse use, const void* data, size_t size);
+ // Replaces a storage buffer's contents, for the commands of this frame and later ones.
+ void UpdateBuffer(const BufferRef& buffer, const void* data, size_t size);
+ 
++// What a frame's time went to, for the log's "slow frame" lines and its summaries (gpu.cpp, NoteTimes).
++struct FrameTimes {
++    float between = 0; // ms, from the end of the frame before to this one's
++    float waited = 0;  // for the GPU, at its beginning
++    float drawing = 0; // from there to its end
++    float at = 0;      // s, since the first
++    float tracing = 0; // the CPU's part of the rays
++    float saving = 0;  // the driver's pipelines
++    u32 built = 0, new_meshes = 0, triangles = 0; // the rays' scene
++    u32 pipelines = 0; // made while drawing
++    size_t uploaded = 0; // bytes
++};
++FrameTimes& ThisFrame();
++// The GPU's clock, at these points of a frame.
++enum class Moment : u32 { Begin, Rays, Built, RaysDone, End, Count };
++void Mark(Moment moment);
++
++
+ // For ray tracing: memory only the GPU writes, a buffer's address, and something to destroy once the
+ // GPU is done with this frame.
+ BufferRef CreateMemory(BufferUse use, size_t size);
+diff --git a/src/rb4/renderer/raytrace.cpp b/src/rb4/renderer/raytrace.cpp
+index 6f7ca744..7f8cf468 100644
+--- a/src/rb4/renderer/raytrace.cpp
++++ b/src/rb4/renderer/raytrace.cpp
+@@ -27,7 +27,11 @@ using Access2 = vk::AccessFlagBits2;
+ 
+ constexpr u32 kInstanceStride = 120;
+ constexpr u32 kMaxInstances = 4096;
+-constexpr u32 kMaxNewMeshes = 96; // built a frame: a venue's come over a few
++// Built a frame of the meshes seen for the first time, after the first of them: a cut to another side of a venue brings
++// a hundred, which over a few frames cost none of them its time.
++constexpr u32 kNewTriangles = 40000;
++// A skeleton's structure is made anew after this many poses; between them it is only fitted to the next one.
++constexpr u32 kPosesFitted = 120;
+ constexpr u64 kScratchAlignment = 256; // no GPU asks for more
+ 
+ template <typename T>
+@@ -73,12 +77,14 @@ struct Build {
+     vk::AccelerationStructureTypeKHR type;
+     u32 count = 0;
+     u64 scratch = 0;
++    bool fitted = false; // from what it is, to where its vertices are now
+ };
+ 
+ vk::AccelerationStructureBuildGeometryInfoKHR InfoOf(const Build& b) {
+     return {.type = b.type,
+             .flags = b.flags,
+-            .mode = vk::BuildAccelerationStructureModeKHR::eBuild,
++            .mode = b.fitted ? vk::BuildAccelerationStructureModeKHR::eUpdate
++                             : vk::BuildAccelerationStructureModeKHR::eBuild,
+             .geometryCount = 1,
+             .pGeometries = &b.geometry};
+ }
+@@ -112,6 +118,9 @@ void Record(vk::CommandBuffer commands, std::vector<Build>& builds) {
+     for (size_t i = 0; i < builds.size(); ++i) {
+         auto info = InfoOf(builds[i]);
+         info.dstAccelerationStructure = builds[i].structure->handle;
++        if (builds[i].fitted) {
++            info.srcAccelerationStructure = info.dstAccelerationStructure;
++        }
+         info.scratchData.deviceAddress = at;
+         at += (builds[i].scratch + kScratchAlignment - 1) & ~(kScratchAlignment - 1);
+         infos.push_back(info);
+@@ -139,7 +148,10 @@ struct Skin { // a skinned draw's vertices as last posed, and their structure
+     Gpu::BufferRef positions;
+     u32 capacity = 0;
+     StructureRef structure;
+-    u64 structure_size = 0;
++    vk::AccelerationStructureBuildSizesInfoKHR sizes;
++    u32 poses = 0;    // since it was made
++    u32 last = 0;     // the scene it was posed for
++    float away = 0;   // from the camera, m
+ };
+ struct Captured {
+     SceneDraw draw;
+@@ -148,9 +160,16 @@ struct Captured {
+     std::shared_ptr<Skin> skin;
+     u32 turn = 0; // of the scene's draws of the same skinned mesh
+     bool posed = false;
++    bool keeps = false; // the pose it had
+ };
+ std::vector<Captured> g_scene;
+ bool g_traced = false; // the next draw begins another scene
++u32 g_scenes = 0;
++
++// How many scenes a skeleton keeps a pose: the crowd's far ones move by less than their shadow's edge in them.
++u32 PoseLasts(const Skin& skin) {
++    return skin.away < 8.0f ? 1 : skin.away < 16.0f ? 2 : 4;
++}
+ 
+ // A mesh as long as its buffers are there: its structure (a skinned one has one a draw, in its Skin), and
+ // its place in the learned colors.
+@@ -248,7 +267,8 @@ bool InView(const Placed& p, const float* camera) {
+ Build MeshBuild(const SceneDraw& d, u64 positions, u32 stride, bool moves) {
+     Build b{};
+     b.type = vk::AccelerationStructureTypeKHR::eBottomLevel;
+-    b.flags = moves ? vk::BuildAccelerationStructureFlagBitsKHR::ePreferFastBuild
++    b.flags = moves ? vk::BuildAccelerationStructureFlagBitsKHR::ePreferFastBuild |
++                          vk::BuildAccelerationStructureFlagBitsKHR::eAllowUpdate
+                     : vk::BuildAccelerationStructureFlagBitsKHR::ePreferFastTrace;
+     vk::AccelerationStructureGeometryTrianglesDataKHR triangles{
+         .vertexFormat = vk::Format::eR32G32B32Sfloat,
+@@ -279,6 +299,7 @@ struct LightPush {
+     float reach;
+     u32 frame, num_points, num_spots;
+     float bounces, reflections;
++    u32 shadows;
+ };
+ struct ResolvePush {
+     std::array<float, 12> old; // the last view and projection's rows x, y and w
+@@ -393,6 +414,7 @@ void Capture(const SceneDraw& draw) {
+     if (g_traced) {
+         g_scene.clear();
+         g_traced = false;
++        ++g_scenes;
+     }
+     if (!draw.vertices || !draw.indices || draw.index_count < 3 || draw.vertex_count == 0 ||
+         g_scene.size() >= kMaxInstances) {
+@@ -441,6 +463,7 @@ void Capture(const SceneDraw& draw) {
+             mesh.skins[c.turn] = std::make_shared<Skin>();
+         }
+         c.skin = mesh.skins[c.turn];
++        c.keeps = c.skin->structure && g_scenes - c.skin->last < PoseLasts(*c.skin);
+     }
+     g_scene.push_back(std::move(c));
+ }
+@@ -448,14 +471,16 @@ void Capture(const SceneDraw& draw) {
+ void Pose(vk::CommandBuffer commands) {
+     bool bound = false;
+     for (auto& c : g_scene) {
+-        if (!c.skin || c.posed) {
++        if (!c.skin || c.posed || c.keeps) {
+             continue;
+         }
+         c.posed = true;
+         Skin& skin = *c.skin;
++        skin.last = g_scenes;
+         if (skin.capacity < c.draw.vertex_count) {
+             skin.capacity = c.draw.vertex_count;
+             skin.positions = Gpu::CreateMemory(Gpu::BufferUse::Storage, u64(skin.capacity) * 12);
++            skin.structure = {};
+         }
+         const auto& program = ThePrograms().skin;
+         if (!bound) {
+@@ -489,27 +514,47 @@ void Place(const float* camera, std::vector<Build>& builds) {
+     std::set<const Skin*> posed;
+     std::map<MeshKey, std::vector<Transform>> drawn; // the meshes without a skeleton
+     std::vector<Transform> bodies;                   // where the skeletons stand
+-    size_t new_meshes = 0;
++    u32 new_triangles = 0;
++    const float eye[3] = {camera[43], camera[47], camera[51]};
+     for (const auto& c : g_scene) {
+         const auto& d = c.draw;
+         Mesh& mesh = g_meshes[KeyOf(d)];
+         if (c.skin) {
+             Skin& skin = *c.skin;
+-            Build b = MeshBuild(d, Gpu::AddressOf(skin.positions), 12, true);
+-            const auto sizes = SizesOf(b);
+-            if (!skin.structure || skin.structure_size < sizes.accelerationStructureSize) {
+-                skin.structure_size = sizes.accelerationStructureSize;
+-                skin.structure =
+-                    NewStructure(vk::AccelerationStructureTypeKHR::eBottomLevel, skin.structure_size);
++            if (!c.transforms.empty()) {
++                const auto& t = c.transforms[0];
++                const float x = t[3] - eye[0], y = t[7] - eye[1], z = t[11] - eye[2];
++                skin.away = std::sqrt(x * x + y * y + z * z);
+             }
+-            b.structure = skin.structure;
+-            b.scratch = sizes.buildScratchSize;
+-            builds.push_back(std::move(b));
+             posed.insert(&skin);
++            if (!skin.structure) { // also a crowd's come over a few frames
++                if (new_triangles != 0 && new_triangles + d.index_count / 3 > kNewTriangles) {
++                    continue;
++                }
++                new_triangles += d.index_count / 3;
++            }
++            if (c.posed) {
++                Build b = MeshBuild(d, Gpu::AddressOf(skin.positions), 12, true);
++                // (The same mesh all along: a Skin is one draw's.)
++                if (!skin.structure) {
++                    skin.sizes = SizesOf(b);
++                    skin.structure = NewStructure(vk::AccelerationStructureTypeKHR::eBottomLevel,
++                                                  skin.sizes.accelerationStructureSize);
++                    // The crowd's are not all made anew in the same frame.
++                    static u32 spread = 0;
++                    skin.poses = spread++ * 7 % kPosesFitted;
++                } else {
++                    b.fitted = ++skin.poses % kPosesFitted != 0;
++                }
++                b.structure = skin.structure;
++                b.scratch = b.fitted ? skin.sizes.updateScratchSize : skin.sizes.buildScratchSize;
++                builds.push_back(std::move(b));
++            }
+         } else if (!mesh.structure) {
+-            if (new_meshes++ >= kMaxNewMeshes) {
++            if (new_triangles != 0 && new_triangles + d.index_count / 3 > kNewTriangles) {
+                 continue;
+             }
++            new_triangles += d.index_count / 3;
+             Build b = MeshBuild(d, Gpu::AddressOf(d.vertices), Gpu::VertexStride(d.vertex_type), false);
+             const auto sizes = SizesOf(b);
+             b.structure = mesh.structure = NewStructure(vk::AccelerationStructureTypeKHR::eBottomLevel,
+@@ -596,6 +641,8 @@ Traced Trace(vk::CommandBuffer commands, const TraceInputs& in) {
+     if (g_scene.empty() || !in.camera_data) {
+         return {};
+     }
++    const auto began = std::chrono::steady_clock::now();
++    Gpu::Mark(Gpu::Moment::Rays);
+     Pose(commands);
+     std::vector<Build> builds;
+     Place(in.camera_data, builds);
+@@ -682,6 +729,14 @@ Traced Trace(vk::CommandBuffer commands, const TraceInputs& in) {
+     // Its scratch memory is the others'.
+     Record(commands, top_build);
+ 
++    Gpu::Mark(Gpu::Moment::Built);
++    auto& times = Gpu::ThisFrame();
++    times.built = u32(builds.size());
++    for (const auto& b : builds) {
++        times.triangles += b.count;
++        times.new_meshes += !(b.flags & vk::BuildAccelerationStructureFlagBitsKHR::ePreferFastBuild);
++    }
++
+     // The learned colors: a new mesh starts with none.
+     static Gpu::BufferRef learned;
+     if (!learned) {
+@@ -733,12 +788,14 @@ Traced Trace(vk::CommandBuffer commands, const TraceInputs& in) {
+     std::vector<Bound> bound{in.linear_depth, in.normals, in.stencil, in.colors, in.emissive, in.function_table,
+                              in.points, in.spots, in.light_ids, in.ranges, info, meshes, in.camera, in.lights};
+     bound.insert(bound.end(), outputs.begin(), outputs.end());
+-    const LightPush push{.reach = in.open_space ? 0.5f : 0.0f,
++    const auto& picture = LauncherPicture();
++    const LightPush push{.reach = in.open_space && picture.rt_occlusion ? 0.5f : 0.0f,
+                          .frame = pictures.frame,
+                          .num_points = std::min(in.num_points, 256u),
+                          .num_spots = std::min(in.num_spots, 256u),
+-                         .bounces = 1.0f,
+-                         .reflections = 1.0f};
++                         .bounces = picture.rt_bounce ? 1.0f : 0.0f,
++                         .reflections = picture.rt_reflections ? 1.0f : 0.0f,
++                         .shadows = picture.rt_shadows};
+     Run(commands, programs.light, kLightTypes, top->handle, bound, push, (width + 7) / 8, (height + 7) / 8);
+ 
+     // With the frames before.
+@@ -751,6 +808,8 @@ Traced Trace(vk::CommandBuffer commands, const TraceInputs& in) {
+         {rays, old_rays, new_bounce, new_reflection, old_bounce, old_reflection, in.camera, to_bounce,
+          to_reflection},
+         resolve, (width + 7) / 8, (height + 7) / 8);
++    Gpu::Mark(Gpu::Moment::RaysDone);
++    times.tracing = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - began).count();
+     pictures.old_far = in.camera_data[1];
+     std::copy_n(in.camera_data + 24, 8, pictures.old.begin());
+     std::copy_n(in.camera_data + 36, 4, pictures.old.begin() + 8);
+diff --git a/src/rb4native/host/settings_page.cpp b/src/rb4native/host/settings_page.cpp
+index fa3043a0..6b408db9 100644
+--- a/src/rb4native/host/settings_page.cpp
++++ b/src/rb4native/host/settings_page.cpp
+@@ -150,6 +150,9 @@ bool Enabled(const Row& row) {
+ const std::vector<Value> kOffOn = {{"off", "Off"}, {"on", "On"}};
+ const std::vector<Value> kFalseTrue = {{"false", "Off"}, {"true", "On"}};
+ 
++// The parts of the ray tracing, once it runs.
++const auto kRays = [] { return Rb4::LauncherPicture().ray_tracing; };
++
+ const std::vector<Category>& Categories() {
+     static const std::vector<Category> categories = [] {
+         std::vector<Category> all;
+@@ -182,13 +185,20 @@ const std::vector<Category>& Categories() {
+                           }
+                           SaveVisuals();
+                       }},
++                 {Row::Header, "Ray Tracing (RTX)"},
++                 {Row::Toggle, "Ray Tracing", "rb4_ray_tracing", kOffOn, "off", true},
++                 {Row::Toggle, "RT Shadows", "rb4_rt_shadows", kOffOn, "on", .enabled = kRays},
++                 {Row::Toggle, "RT Ambient Occlusion", "rb4_rt_occlusion", kOffOn, "on", .enabled = kRays},
++                 {Row::Toggle, "RT Global Illumination", "rb4_rt_bounce", kOffOn, "on", .enabled = kRays},
++                 {Row::Toggle, "RT Reflections", "rb4_rt_reflections", kOffOn, "on", .enabled = kRays},
++                 {Row::Choice, "Reflex", "rb4_reflex",
++                  {{"auto", "Automatic"}, {"off", "Off"}, {"on", "On"}, {"boost", "On + Boost"}}, "auto"},
+                  {Row::Header, "After a Restart"},
+                  {Row::Choice, "Shadows", "rb4_shadows",
+                   {{"off", "Off"}, {"low", "Low"}, {"medium", "Medium"}, {"high", "High"}, {"ultra", "Ultra"}}, "high", true},
+                  {Row::Toggle, "Ambient Occlusion", "rb4_ambient_occlusion", kOffOn, "on", true},
+                  {Row::Choice, "Antialiasing", "rb4_antialiasing",
+                   {{"off", "Off"}, {"fxaa", "FXAA"}, {"cmaa", "CMAA"}}, "cmaa", true},
+-                 {Row::Toggle, "Ray Tracing", "rb4_ray_tracing", kOffOn, "off", true},
+                  {Row::Reset, "Reset to Default"},
+              },
+              [] { Rb4::ReloadLauncherPicture(); }});
+diff --git a/src/video_core/host_shaders/rb4_rt_light.comp b/src/video_core/host_shaders/rb4_rt_light.comp
+index 30776b73..e3ab3f93 100644
+--- a/src/video_core/host_shaders/rb4_rt_light.comp
++++ b/src/video_core/host_shaders/rb4_rt_light.comp
+@@ -60,7 +60,8 @@ layout(binding = 14, std140) uniform Lights {
+     vec4 dimensions; // zw: a pixel's size
+     vec4 tile_counts;
+ };
+-// xy: a bit for each light; z: the normal, the depth slice and the openness; w: the depth, 0 for none.
++// xy: a bit for each light; z: the normal, the depth slice, whether the open space was not looked at (bit 20), and
++// the openness; w: the depth, 0 for none.
+ layout(binding = 15, rgba32ui) uniform writeonly uimage2D result;
+ layout(binding = 16, rgba16f) uniform writeonly image2D bounce;     // the light from around
+ layout(binding = 17, rgba16f) uniform writeonly image2D reflection; // w: 0 where the ray met nothing
+@@ -72,6 +73,7 @@ layout(push_constant) uniform Push {
+     uint num_spots;
+     float bounces;     // 0: none
+     float reflections; // 0: none
++    uint shadows;      // 0: none
+ };
+ 
+ const uint kSlices = 8;
+@@ -305,7 +307,7 @@ void main() {
+     const Range range = ranges[tile.x + uint(tile_counts.x) * (tile.y + uint(tile_counts.y) * slice)];
+     const uint first = range.start + range.num_probes;
+     const uint tile_points = range.num_lights[0];
+-    const uint count = tile_points + range.num_lights[2];
++    const uint count = shadows != 0 ? tile_points + range.num_lights[2] : 0;
+     uvec2 seen = uvec2(~0u);
+     for (uint i = 0; i < count; ++i) {
+         const uint id = light_ids[(first + i) >> 1] >> (((first + i) & 1) * 16) & 0xFFFF;
+@@ -340,6 +342,16 @@ void main() {
+             continue;
+         }
+         const vec3 light = ToWorld(position, 1.0);
++        // Its far side, out of a spot light's cone or at the light's end: nothing to hide. (Skin and hair let light
++        // through their edges.)
++        const vec3 facing = deferred ? normal : normalize(light - from);
++        vec3 unused_light;
++        float unused_bulb;
++        const vec3 arrives = spot ? SpotAt(id * kSpotWords, from, facing, unused_light, unused_bulb)
++                                  : PointAt(id * kPointWords, from, facing, unused_light, unused_bulb);
++        if (max(arrives.r, max(arrives.g, arrives.b)) < 0.002) {
++            continue;
++        }
+         vec3 a, b;
+         Axes(normalize(light - from), a, b);
+         const vec2 on_bulb = Disc(turn, float(id)) * bulb;
+@@ -410,5 +422,6 @@ void main() {
+ 
+     const uint packed_normal = packUnorm4x8(vec4(xz * 0.5 + 0.5, 0.0, clamp(open, 0.0, 1.0)));
+     imageStore(result, ivec2(q),
+-               uvec4(seen, packed_normal | slice << 16 | uint(g.w * 2.0 - 1.0 >= 0.0) << 19, floatBitsToUint(depth)));
++               uvec4(seen, packed_normal | slice << 16 | uint(g.w * 2.0 - 1.0 >= 0.0) << 19 | uint(reach <= 0.0) << 20,
++                     floatBitsToUint(depth)));
+ }
+diff --git a/src/video_core/renderer_vulkan/vk_instance.cpp b/src/video_core/renderer_vulkan/vk_instance.cpp
+index 51ea1955..87ce1f19 100644
+--- a/src/video_core/renderer_vulkan/vk_instance.cpp
++++ b/src/video_core/renderer_vulkan/vk_instance.cpp
+@@ -348,6 +348,7 @@ bool Instance::CreateDevice() {
+                    feature_chain.get<vk::PhysicalDevicePresentWaitFeaturesKHR>().presentWait &&
+                    add_extension(VK_KHR_PRESENT_ID_EXTENSION_NAME) &&
+                    add_extension(VK_KHR_PRESENT_WAIT_EXTENSION_NAME);
++    low_latency = present_wait && add_extension(VK_NV_LOW_LATENCY_2_EXTENSION_NAME);
+     // rb4: ray traced lighting (rb4/renderer/raytrace.h), only when the launcher asks for it.
+     const auto structures = feature_chain.get<vk::PhysicalDeviceAccelerationStructureFeaturesKHR>();
+     ray_tracing =
+diff --git a/src/video_core/renderer_vulkan/vk_instance.h b/src/video_core/renderer_vulkan/vk_instance.h
+index e1846fd8..29eea9da 100644
+--- a/src/video_core/renderer_vulkan/vk_instance.h
++++ b/src/video_core/renderer_vulkan/vk_instance.h
+@@ -274,6 +274,10 @@ public:
+     }
+ 
+     /// Returns true when VK_KHR_present_id and VK_KHR_present_wait are supported.
++    /// rb4: NVIDIA Reflex (VK_NV_low_latency2).
++    bool IsLowLatencySupported() const {
++        return low_latency;
++    }
+     bool IsPresentWaitSupported() const {
+         return present_wait;
+     }
+@@ -554,6 +558,7 @@ private:
+     bool shader_clock{};
+     bool present_wait{};
+     bool ray_tracing{};
++    bool low_latency{};
+     bool supports_memory_budget{};
+     bool supports_block_texel_view{};
+     u64 total_memory_budget{};
+diff --git a/src/video_core/renderer_vulkan/vk_presenter.h b/src/video_core/renderer_vulkan/vk_presenter.h
+index e736100f..86940ed8 100644
+--- a/src/video_core/renderer_vulkan/vk_presenter.h
++++ b/src/video_core/renderer_vulkan/vk_presenter.h
+@@ -55,6 +55,10 @@ public:
+         return fsr_settings;
+     }
+ 
++    // rb4: NVIDIA Reflex (rb4_reflex), before the game is told to begin its next picture.
++    void SleepForLatency() {
++        swapchain.SleepForLatency();
++    }
+     // rb4: the present thread's pacing (rb4/frame_pacing.h).
+     Swapchain& GetSwapchain() {
+         return swapchain;
+diff --git a/src/video_core/renderer_vulkan/vk_swapchain.cpp b/src/video_core/renderer_vulkan/vk_swapchain.cpp
+index 280751f2..bafd6a0c 100644
+--- a/src/video_core/renderer_vulkan/vk_swapchain.cpp
++++ b/src/video_core/renderer_vulkan/vk_swapchain.cpp
+@@ -8,6 +8,7 @@
+ #include "core/emulator_settings.h"
+ #include "imgui/renderer/imgui_core.h"
+ #include "sdl_window.h"
++#include "rb4/launcher_mode.h"
+ #include "video_core/renderer_vulkan/vk_instance.h"
+ #include "video_core/renderer_vulkan/vk_swapchain.h"
+ 
+@@ -51,7 +52,9 @@ void Swapchain::Create(u32 width_, u32 height_) {
+     const vk::SharingMode sharing_mode =
+         exclusive ? vk::SharingMode::eExclusive : vk::SharingMode::eConcurrent;
+     const auto format = needs_hdr ? SURFACE_FORMAT_HDR : surface_format;
++    const vk::SwapchainLatencyCreateInfoNV latency_info = {.latencyModeEnable = true};
+     const vk::SwapchainCreateInfoKHR swapchain_info = {
++        .pNext = instance.IsLowLatencySupported() ? &latency_info : nullptr,
+         .surface = surface,
+         .minImageCount = image_count,
+         .imageFormat = format.format,
+@@ -75,6 +78,8 @@ void Swapchain::Create(u32 width_, u32 height_) {
+                vk::to_string(swapchain_result));
+     swapchain = chain;
+     first_id = present_id + 1;
++    latency_mode = 0;
++    SetLatencyMode();
+ 
+     SetupImages();
+     RefreshSemaphores();
+@@ -148,7 +153,13 @@ bool Swapchain::Present() {
+         .pImageIndices = &image_index,
+     };
+ 
++    // (The game's thread draws from the last picture's sleep to here.)
++    MarkLatency(vk::LatencyMarkerNV::eSimulationEnd, id);
++    MarkLatency(vk::LatencyMarkerNV::eRendersubmitStart, id);
++    MarkLatency(vk::LatencyMarkerNV::eRendersubmitEnd, id);
++    MarkLatency(vk::LatencyMarkerNV::ePresentStart, id);
+     auto result = instance.GetPresentQueue().presentKHR(present_info);
++    MarkLatency(vk::LatencyMarkerNV::ePresentEnd, id);
+     if (result == vk::Result::eErrorOutOfDateKHR || result == vk::Result::eSuboptimalKHR) {
+         needs_recreation = true;
+     } else {
+@@ -161,6 +172,47 @@ bool Swapchain::Present() {
+     return !needs_recreation;
+ }
+ 
++void Swapchain::SetLatencyMode() {
++    const int wanted = instance.IsLowLatencySupported() ? Rb4::LauncherPicture().reflex : 0;
++    if (wanted == latency_mode) {
++        return;
++    }
++    const vk::LatencySleepModeInfoNV mode{.lowLatencyMode = wanted != 0, .lowLatencyBoost = wanted == 2};
++    const auto result = instance.GetDevice().setLatencySleepModeNV(swapchain, mode);
++    LOG_INFO(Render_Vulkan, "rb4: NVIDIA Reflex {}: {}",
++             wanted == 2 ? "on, with boost" : wanted ? "on" : "off", vk::to_string(result));
++    latency_mode = wanted;
++}
++
++void Swapchain::MarkLatency(vk::LatencyMarkerNV marker, u64 picture) {
++    if (latency_mode != 0) {
++        instance.GetDevice().setLatencyMarkerNV(swapchain, {.presentID = picture, .marker = marker});
++    }
++}
++
++void Swapchain::SleepForLatency() {
++    SetLatencyMode();
++    if (latency_mode == 0 || needs_recreation) {
++        return;
++    }
++    const auto device = instance.GetDevice();
++    if (!latency_semaphore) {
++        const vk::SemaphoreTypeCreateInfo type{.semaphoreType = vk::SemaphoreType::eTimeline};
++        const auto made = device.createSemaphore({.pNext = &type});
++        if (made.result != vk::Result::eSuccess) {
++            return;
++        }
++        latency_semaphore = made.value;
++    }
++    ++latency_value;
++    if (device.latencySleepNV(swapchain, {.signalSemaphore = latency_semaphore, .value = latency_value}) ==
++        vk::Result::eSuccess) {
++        (void)device.waitSemaphores(
++            {.semaphoreCount = 1, .pSemaphores = &latency_semaphore, .pValues = &latency_value}, 100'000'000);
++    }
++    MarkLatency(vk::LatencyMarkerNV::eSimulationStart, present_id + 1);
++}
++
+ bool Swapchain::CanWaitShown() const {
+     return instance.IsPresentWaitSupported() && present_mode == vk::PresentModeKHR::eFifo;
+ }
+diff --git a/src/video_core/renderer_vulkan/vk_swapchain.h b/src/video_core/renderer_vulkan/vk_swapchain.h
+index 69a1ea36..63bc4d26 100644
+--- a/src/video_core/renderer_vulkan/vk_swapchain.h
++++ b/src/video_core/renderer_vulkan/vk_swapchain.h
+@@ -46,6 +46,10 @@ public:
+     /// rb4: waits until that picture is on the screen, at most `timeout_ns`: whether it is.
+     bool WaitShown(u64 picture, u64 timeout_ns) const;
+ 
++    /// rb4: NVIDIA Reflex (VK_NV_low_latency2), as rb4_reflex has it: the driver waits here until the next picture is
++    /// best begun, and with its boost keeps the graphics card's clock up. Nothing where the driver has none.
++    void SleepForLatency();
++
+     vk::SurfaceKHR GetSurface() const {
+         return surface;
+     }
+@@ -124,7 +128,13 @@ private:
+ private:
+     const Instance& instance;
+     const Frontend::WindowSDL& window;
++    void MarkLatency(vk::LatencyMarkerNV marker, u64 picture);
++    void SetLatencyMode();
++
+     vk::SwapchainKHR swapchain{};
++    vk::Semaphore latency_semaphore;
++    u64 latency_value = 0;
++    int latency_mode = 0; // LauncherGraphics::reflex, as told to the driver
+     vk::SurfaceKHR surface{};
+     vk::SurfaceFormatKHR surface_format;
+     vk::Format view_format;
+-- 
+2.43.0
+

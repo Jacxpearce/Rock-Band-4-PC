@@ -36,6 +36,9 @@ void NavigateWith(SDL_JoystickID id);
 // As the SDK's guitar_ps3_protocol (recomp change 71, thirdparty/rexglue-sdk/src/input/sdl/sdl_input_driver.cpp),
 // repeated here: its yellow and blue swapped back in SDL's mapping, and its bar at rest at the middle of its axis.
 bool IsPs3Guitar(SDL_JoystickID id);
+// A PS3 or Wii Rock Band guitar: 12BA:0200, 1BAD:0004, 1BAD:3010. Its tilt is a button, SDL's right shoulder, and its
+// effects switch the right stick's Y (RB4.exe's input/hid_instrument.cpp).
+bool IsPs3RockBandGuitar(SDL_JoystickID id);
 inline constexpr int kPs3GuitarWhammyRest = 128;
 inline constexpr int kPs3GuitarWhammyFull = 32767;
 

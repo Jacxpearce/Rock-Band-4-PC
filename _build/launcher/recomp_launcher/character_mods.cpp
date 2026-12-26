@@ -1959,6 +1959,56 @@ bool AddSettingsRow(Bytes& scene) {
   return true;
 }
 
+// "Quit Game" at the bottom of the main menu, from Get More Songs' section (after HideMenuStore, which put it away):
+// below Training where it rests and in the animation, and chosen again. Its own items stay away, closed: RB4.exe closes
+// the game when a section with this configuration is chosen (quit_prompt.cpp). All of it or nothing.
+constexpr const char* kQuitItem = "Quit Game";
+constexpr const char* kQuitConfiguration = "rb4pc_quit_game";
+bool AddQuitItem(Bytes& scene) {
+  // Words of a section's button, from its name, and the heights between sections: closed, and under an open one's four items.
+  enum : size_t { kId = 1, kZ = 0x1F, kLabel = 0x41, kDisabled = 0x42, kConfiguration = 0x44 };
+  constexpr float kSpacing = 64, kOpenSpacing = 244;
+  SceneBlock b;
+  if (!ReadSceneBlock(scene, b)) return false;
+  for (const char* name : {"button_3", "button_6", "main_menu_store", "third_open"}) if (!b.Has(name)) return false;
+  const auto find = [&](const char* name) -> size_t {  // as in AddSettingsRow
+    const uint32_t n = b.Name(name);
+    for (size_t i = 0; i + 80 < b.data.size(); ++i)
+      if (b.data[i] == n && b.data[i + 2] == 6 && b.data[i + 3] == 5 && b.data[i + 4] == 2 && b.data[i + 5] == 3 && b.data[i + 6] == 4) return i;
+    return 0;
+  };
+  const size_t ours = find("button_3"), last = find("button_6");
+  if (!ours || !last || b.data[ours + kLabel] != b.Name("main_menu_store") || b.data[ours + kDisabled] != 1 ||
+      b.data[ours + kConfiguration] != b.Name("third_open"))
+    return false;
+
+  const std::string rest(b.after.begin(), b.after.end());
+  const Reader r(b.after, false);
+  const size_t anim = rest.find("menu_configurations.propanim");
+  if (anim == std::string::npos) return false;
+  const auto words = BlockNames(rest, r, anim);
+  if (!words.count("Transform") || !words.count("z")) return false;
+  constexpr size_t kKeys = 7, kKey = 20, kOpen = 6;  // the last key: Training open
+  const auto keys = [&](size_t object) -> size_t {
+    Bytes target;
+    for (uint32_t v : {1u, b.data[object + kId], words.at("Transform"), 1u, 0u, 0u, words.at("z")}) PutU32(target, v);
+    const size_t o = rest.find(std::string(target.begin(), target.end()), anim);
+    return o == std::string::npos || r.U32At(o - kKeys * kKey - 4) != kKeys ? 0 : o - kKeys * kKey;
+  };
+  const size_t our_keys = keys(ours), last_keys = keys(last);
+  if (!our_keys || !last_keys) return false;
+  for (size_t k = 0; k < kKeys; ++k) {
+    const float z = r.F32At(last_keys + k * kKey + 4) - (k == kOpen ? kOpenSpacing : kSpacing);
+    std::memcpy(&b.after[our_keys + k * kKey + 4], &z, 4);
+  }
+  b.data[ours + kZ] = Word(Number(b.data[last + kZ]) - kSpacing);
+  b.data[ours + kDisabled] = 0;
+  b.data[ours + kLabel] = b.Name(kQuitItem);
+  b.data[ours + kConfiguration] = b.Name(kQuitConfiguration);
+  scene = WriteSceneBlock(b);
+  return true;
+}
+
 // A page of our own from the game's page for a practice's speed: its list, its rows the Start menu's (checkboxes,
 // sliders, headers and the rest), each of their parts bound to a column of the rows that RB4.exe fills in.
 bool MakeSettingsPage(Bytes& scene, const std::string& section, const std::string& title) {
@@ -2278,8 +2328,8 @@ constexpr const char* kTrackPage = R"(
   (view {$this get_auto_list_view})
   (enter
     {$this setup_confirm_actions 'Track'
-      ({rb4pc_option 9} {rb4pc_option 10} {rb4pc_option 11} {rb4pc_option 12} 'Note Colors' {rb4pc_highway}
-       overshell_return)})
+      ({rb4pc_option 9} {rb4pc_option 10} {rb4pc_option 11} {rb4pc_option 12} {rb4pc_option 16} 'Note Colors'
+       {rb4pc_highway} overshell_return)})
   (SELECT_MSG
     {local $list_data {($objId UIListCom) get_data_in_column token}}
     {switch $list_data
@@ -2287,9 +2337,10 @@ constexpr const char* kTrackPage = R"(
       (('Track Shine: On' 'Track Shine: Off') {rb4pc_option 10 {$this get_ui_list} 1})
       (('Full Combo Marker: On' 'Full Combo Marker: Off') {rb4pc_option 11 {$this get_ui_list} 2})
       (('Solo Callouts: On' 'Solo Callouts: Off') {rb4pc_option 12 {$this get_ui_list} 3})
+      (('Streak Pattern: On' 'Streak Pattern: Off') {rb4pc_option 16 {$this get_ui_list} 4})
       ('Note Colors' {$this show_state 92})
       (overshell_return {$this show_state 93})
-      {rb4pc_highway 1 {$this get_ui_list} 5}}
+      {rb4pc_highway 1 {$this get_ui_list} 6}}
     {$this trigger_select_effects})
   (on_cancel {$this show_state 93} {$this trigger_cancel_effects})
   (on_start ($user) {$this leave_options} {$this trigger_start_effects})))";
@@ -2398,9 +2449,10 @@ bool AddStartMenuPage(Bytes& file) {
   return true;
 }
 
-// The song's title and artist (shown when a song starts, faded out 3 seconds later) stay for the whole song: the two
-// texts' fade out, from 1 at its first frame to 0 at its 30th, ends at 1. Both or, should anything not be as expected,
-// nothing.
+// The song's title and artist (shown when a song starts, faded out 3 seconds later) stay for the whole song. Of the two
+// texts' fade out, from 1 at its first frame to 0 at its 30th, the end is 1; and the state it plays in, which goes over
+// to the next in 4 seconds and from there to the one that hides them, takes longer than any song. All of it or, should
+// anything not be as expected, nothing.
 bool KeepSongTitle(Bytes& entity) {
   const std::string text(entity.begin(), entity.end());
   const auto words = [](std::initializer_list<uint32_t> list) {
@@ -2408,18 +2460,28 @@ bool KeepSongTitle(Bytes& entity) {
     for (uint32_t v : list) for (int i = 0; i < 4; ++i) s.push_back(char(v >> (8 * i)));
     return s;
   };
-  constexpr uint32_t kOne = 0x3F800000, kFrame30 = 0x41F00000;
+  constexpr uint32_t kOne = 0x3F800000, kFrame30 = 0x41F00000, kFour = 0x40800000, kMillion = 0x49742400;
+  const auto find_all = [&](const std::string& what, size_t from, size_t to) {
+    std::vector<size_t> found;
+    for (size_t at = text.find(what, from); at < to; at = text.find(what, at + 1)) found.push_back(at);
+    return found;
+  };
   const std::string name = "animate_out.propanim";
   const size_t anim = text.find("PropAnimResource" + words({uint32_t(name.size())}) + name);
   const size_t end = anim == std::string::npos ? anim : text.find("StateGraphResource", anim);
-  if (end == std::string::npos) return false;
+  const size_t states = text.find("text_animation.state");
+  const size_t states_end = states == std::string::npos ? states : text.find("WaveformResource", states);
+  if (end == std::string::npos || states_end == std::string::npos) return false;
   // Two keys, each its frame, value, two tangents and kind.
-  const std::string keys = words({2, 0, kOne, 0, 0, 1, kFrame30, 0, 0, 0, 1});
-  std::vector<size_t> found;
-  for (size_t at = text.find(keys, anim); at < end; at = text.find(keys, at + 1)) found.push_back(at);
-  if (found.size() != 2) return false;
-  const std::string one = words({kOne});
-  for (const size_t at : found) std::copy(one.begin(), one.end(), entity.begin() + ptrdiff_t(at + 7 * 4));
+  const auto keys = find_all(words({2, 0, kOne, 0, 0, 1, kFrame30, 0, 0, 0, 1}), anim, end);
+  const auto times = find_all(words({kFour}), states, states_end);  // the time, and what it is without a driver
+  if (keys.size() != 2 || times.size() != 2 || times[1] - times[0] != 28) return false;
+  const auto put = [&](size_t at, uint32_t value) {
+    const std::string bytes = words({value});
+    std::copy(bytes.begin(), bytes.end(), entity.begin() + ptrdiff_t(at));
+  };
+  for (const size_t at : keys) put(at + 7 * 4, kOne);
+  for (const size_t at : times) put(at, kMillion);
   return true;
 }
 
@@ -2635,6 +2697,7 @@ std::vector<std::pair<std::string, Bytes>> ScreenFixes(const ArkIndex& index, bo
     if (!store) Log("main menu: Get More Songs was not found, left as it is");
     const bool settings = store && AddSettings(index, scene, out);
     if (!settings) Log("main menu: RB4PC Settings was not added");
+    if (!store || !AddQuitItem(scene)) Log("main menu: Quit Game was not added");
     if (gradient || store) out.emplace_back(menu, std::move(scene));
   }
   const std::string start = "ui/overshell/slot_states/slot_states.dta_dta_ps4";
@@ -2698,7 +2761,7 @@ void ReadState(const fs::path& folder, Character& c) {
 
 // What the built files hold beyond the characters (ScreenFixes): a new one rebuilds them once.
 constexpr const char* kStampFile = "rb4_mods.txt";
-constexpr const char* kFilesVersion = "screen fixes 14";
+constexpr const char* kFilesVersion = "screen fixes 16";
 std::string FilesStamp(bool song_title, ButtonArt buttons) {
   return std::string(kFilesVersion) + (song_title ? ", song title" : "") +
          (buttons == ButtonArt::kColours ? ", buttons without letters" : buttons == ButtonArt::kSteamDeck ? ", Steam Deck buttons" : buttons == ButtonArt::kSwitch ? ", Switch buttons" : "");

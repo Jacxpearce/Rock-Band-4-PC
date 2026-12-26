@@ -97,11 +97,11 @@ inline constexpr bool kShadowQuality = false;
 
 // The frame rate row (Display, Smoothness): rb4_frame_rate, the PS4's vertical blank rate that the game presents on
 // (src/rb4/launcher_mode.cpp in the emulator). 60 as on the console; above it, rates the monitor reaches. The game
-// times songs by their audio, so a higher rate only draws more often.
+// times songs by their audio, so a higher rate only draws more often. 1000 (kUncappedFrameRate there): uncapped.
 inline constexpr const char* kFrameRateCvar = "rb4_frame_rate";
 inline constexpr bool kFrameRateIsBool = false;
-inline constexpr std::array<FrameRate, 8> kFrameRates{
-    {{60, 60}, {75, 75}, {90, 90}, {120, 120}, {144, 144}, {160, 160}, {165, 165}, {240, 240}}};
+inline constexpr std::array<FrameRate, 9> kFrameRates{
+    {{60, 60}, {75, 75}, {90, 90}, {120, 120}, {144, 144}, {160, 160}, {165, 165}, {240, 240}, {1000, 0}}};
 inline constexpr int kFrameRateDefault = 60;
 
 // No MSAA switch and no ultrawide switch of the game's own.
@@ -178,6 +178,8 @@ inline constexpr std::array<const char*, 2> kOnOffValues{"on", "off"};
 inline constexpr std::array<const char*, 3> kAntialiasingValues{"off", "fxaa", "cmaa"};
 inline constexpr std::array<const char*, 3> kTextureSharpnessValues{"game", "sharper", "sharpest"};
 inline constexpr std::array<const char*, 2> kHdrValues{"off", "on"};
+// NVIDIA Reflex (RB4.exe's vk_swapchain.cpp).
+inline constexpr std::array<const char*, 4> kReflexValues{"auto", "off", "on", "boost"};
 inline constexpr std::array<const char*, 5> kHdrWhiteValues{"100", "150", "200", "250", "300"};
 inline constexpr std::array<const char*, 6> kHdrPeakValues{"400", "600", "800", "1000", "1500", "2000"};
 // Settings > General > Launcher logo: the Home page's (recomp_launcher/resources.h's IDR_LOGO_COLOR and those after it).
@@ -189,7 +191,7 @@ inline constexpr std::array<const char*, 2> kGuitarTimingValues{"game", "casual"
 // Settings > General > Guitar effects switch (RB4.exe's launcher_mode.cpp): the switch of a Rock Band guitar, or one
 // position for every guitar.
 inline constexpr std::array<const char*, 6> kGuitarEffectsValues{"switch", "none", "wah", "echo", "vibe", "chorus"};
-inline constexpr std::array<Choice, 30> kChoices{{
+inline constexpr std::array<Choice, 35> kChoices{{
     {.cvar = "rb4_player1_instrument", .values = kInstrumentValues, .default_value = "controller", .group = ToggleGroup::kControlsGlyphs, .quoted = true},
     {.cvar = "rb4_player2_instrument", .values = kInstrumentValues, .default_value = "controller", .group = ToggleGroup::kControlsGlyphs, .quoted = true},
     {.cvar = "rb4_player3_instrument", .values = kInstrumentValues, .default_value = "controller", .group = ToggleGroup::kControlsGlyphs, .quoted = true},
@@ -214,6 +216,11 @@ inline constexpr std::array<Choice, 30> kChoices{{
     {.cvar = "rb4_texture_sharpness", .values = kTextureSharpnessValues, .default_value = "game", .group = ToggleGroup::kQuality, .quoted = true},
     // RB4.exe's (rb4/renderer/raytrace.h).
     {.cvar = "rb4_ray_tracing", .values = kHdrValues, .default_value = "off", .group = ToggleGroup::kQuality, .quoted = true},
+    {.cvar = "rb4_rt_shadows", .values = kOnOffValues, .default_value = "on", .group = ToggleGroup::kQuality, .quoted = true, .shown_row = "rb4_ray_tracing", .shown_values = "on"},
+    {.cvar = "rb4_rt_occlusion", .values = kOnOffValues, .default_value = "on", .group = ToggleGroup::kQuality, .quoted = true, .shown_row = "rb4_ray_tracing", .shown_values = "on"},
+    {.cvar = "rb4_rt_bounce", .values = kOnOffValues, .default_value = "on", .group = ToggleGroup::kQuality, .quoted = true, .shown_row = "rb4_ray_tracing", .shown_values = "on"},
+    {.cvar = "rb4_rt_reflections", .values = kOnOffValues, .default_value = "on", .group = ToggleGroup::kQuality, .quoted = true, .shown_row = "rb4_ray_tracing", .shown_values = "on"},
+    {.cvar = "rb4_reflex", .values = kReflexValues, .default_value = "auto", .group = ToggleGroup::kQuality, .quoted = true},
     {.cvar = "rb4_hdr", .values = kHdrValues, .default_value = "off", .group = ToggleGroup::kQuality, .quoted = true},
     {.cvar = "rb4_hdr_white", .values = kHdrWhiteValues, .default_value = "200", .group = ToggleGroup::kQuality, .shown_row = "rb4_hdr", .shown_values = "on"},
     {.cvar = "rb4_hdr_peak", .values = kHdrPeakValues, .default_value = "1000", .group = ToggleGroup::kQuality, .shown_row = "rb4_hdr", .shown_values = "on"},

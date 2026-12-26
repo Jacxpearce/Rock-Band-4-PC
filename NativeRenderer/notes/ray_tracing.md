@@ -11,6 +11,9 @@ Off by default. Needs `VK_KHR_acceleration_structure` and `VK_KHR_ray_query`; th
 
 In a captured song scene (2026-12-22) 4 point and 17 spot lights added, none with a shadow map. The units are meters, z up.
 
+7. **What it costs** (measured on an RTX 4070 Ti, 1080p, 2026-12-25; `rb4recomp.log` has the times of every 1800 frames, and of up to 30 slow ones among them): a skeleton's structure is fitted to its new pose, made anew every 120; beyond 8 m from the camera it keeps a pose for 2 frames, beyond 16 m for 4. Meshes seen for the first time are built 40000 triangles a frame. A light that gives a place nothing (behind the surface, out of its cone) sends no ray. NVIDIA Reflex's boost (`rb4_reflex`, by itself while ray tracing is on) matters the most: without it the card lowers its clock between pictures and takes four times as long.
+8. **Its parts** can be turned off while the game runs: `rb4_rt_shadows`, `rb4_rt_occlusion` (then the engine's own, bit 20 of the rays' z), `rb4_rt_bounce`, `rb4_rt_reflections`.
+
 Not done: materials with cut-out transparency (hair, nets) are not in the scene; a ray that meets skin or hair sees one brown; one bounce only; transparent things are not in the scene.
 
 Checked with lavapipe and the validation layers (a floor, boxes, one of them skinned, a spot and a point light) against the CPU: shadows, the bounced light at points of the floor (path traced), what a mirror floor meets, and which meshes stay when they are not drawn. Skin, makeup and hair compile and validate; they were not drawn in that test.
